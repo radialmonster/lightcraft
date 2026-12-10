@@ -143,9 +143,7 @@ pub(crate) fn color(c: craft_raw::ColorData) -> ColorData {
 fn kelvin_presets(k: &craft_raw::kelvin::KelvinPresets) -> Option<crate::kelvin_presets::KelvinPresets> {
     use crate::kelvin_presets::KelvinPresets;
     match (k.neutral_pair(), k.neutral_lights()) {
-        (Some([warm, cool]), Some(lights)) => {
-            KelvinPresets::from_neutral_lights(lights.map(|[x, y]| Xy::new(x, y)), [warm, cool])
-        }
+        (Some([warm, cool]), Some(lights)) => KelvinPresets::from_neutral_lights(lights.map(|[x, y]| Xy::new(x, y)), [warm, cool]),
         (Some([a, d65]), None) => KelvinPresets::from_neutral_pair(a, d65),
         (None, _) => KelvinPresets::new(k.points().iter().copied()),
     }
