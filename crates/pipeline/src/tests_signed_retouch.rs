@@ -168,7 +168,6 @@ fn defringe_and_red_eye_commute_with_the_clamp() {
         if name == "defringe" {
             assert_eq!(differ, 0, "defringe commutes with the clamp");
         }
-        eprintln!("{name}: {differ} pixels differ after the clamp");
     }
 }
 
@@ -180,11 +179,8 @@ fn spots_in_a_signed_shadow_match_their_surroundings() {
     let src = scene();
     for (name, s) in cases().into_iter().filter(|(n, _)| matches!(*n, "remove" | "heal" | "clone" | "fill")) {
         let (_, out) = linear(&src, &s, true);
-        let info = SourceInfo { raw: true, ..Default::default() };
-        eprintln!("{name}: noise at black {:?}", crate::black_noise(&src, &info, &plan(&src, &info, &s, &RenderRequest::fit(N, N))));
         let inside = mean_in(&out, |d| d < 12.0);
         let around = mean_in(&out, |d| (30.0..50.0).contains(&d));
-        eprintln!("{name}: inside {inside:?}, around {around:?}");
         for c in 0..3 {
             assert!((inside[c] - around[c]).abs() < 0.0015, "{name}: inside {inside:?}, around {around:?}");
         }
@@ -206,7 +202,6 @@ fn one_outlier_does_not_move_the_heal() {
     assert!(b.data.iter().flatten().all(|v| v.is_finite()));
     let ring = |img: &Rgb32f| mean_in(img, |d| (5.0..12.0).contains(&d));
     let (ma, mb) = (ring(&a), ring(&b));
-    eprintln!("heal without the outlier {ma:?}, with it {mb:?}");
     for c in 0..3 {
         assert!((ma[c] - mb[c]).abs() < 2e-4, "one sample moved the heal: {ma:?} vs {mb:?}");
     }
