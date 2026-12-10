@@ -468,6 +468,8 @@ struct CacheEntry {
     lin: Option<(u64, Arc<Rgb32f>)>,
     /// The joint colour NR's noise model of the whole frame ([`colour_noise`]), keyed by [`Plan::noise_key`].
     colour_noise: Option<(u64, nrc_joint::JointNoise)>,
+    /// The noise at black the signed spot heal works in ([`black_noise`]), keyed by [`Plan::noise_key`] too.
+    black_noise: Option<(u64, Option<f32>)>,
     planes: local::Planes,
 }
 
@@ -901,12 +903,14 @@ fn render_impl(
     lap("sample", &mut t);
 
     let mut colour_noise = cached.as_ref().and_then(|e| e.colour_noise).filter(|(k, _)| *k == plan.noise_key);
+    let mut black = cached.as_ref().and_then(|e| e.black_noise).filter(|(k, _)| *k == plan.noise_key);
     let lin = match cached.as_ref().and_then(|e| e.lin.clone()).filter(|(k, _)| *k == lin_key) {
         Some((_, img)) => img,
         None => {
             // Without a cache the resampled buffer is ours: work on it in place.
             let mut img = if shared.is_some() { (*sampled).clone() } else { Arc::unwrap_or_clone(sampled.clone()) };
-            lin_cpu(&mut img, info, &plan, black_noise(src_img, info, &plan));
+            let (_, b) = *black.get_or_insert_with(|| (plan.noise_key, black_noise(src_img, info, &plan)));
+            lin_cpu(&mut img, info, &plan, b);
             if colour_noise.is_none() {
                 colour_noise = self::colour_noise(src_img, info, &plan).map(|n| (plan.noise_key, n));
             }
@@ -934,7 +938,7 @@ fn render_impl(
     }
     lap("prepare", &mut t);
     if let Some((a, c)) = shared {
-        c.put(CacheEntry { src: a.clone(), geo, sampled, lin: Some((lin_key, lin)), colour_noise, planes });
+        c.put(CacheEntry { src: a.clone(), geo, sampled, lin: Some((lin_key, lin)), colour_noise, black_noise: black, planes });
     }
     if let Some(input) = input {
         return curve_input::finish(&prep, s, frame, info, req, input);

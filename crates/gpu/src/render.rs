@@ -36,6 +36,8 @@ struct Entry {
     lin: Option<(u64, Arc<Buf>)>,
     /// The joint colour NR's noise model of the whole frame, keyed by `Plan::noise_key`.
     colour_noise: Option<(u64, JointNoise)>,
+    /// The noise at black the signed spot heal works in (`lightcraft_pipeline::black_noise`), keyed by `Plan::noise_key` too.
+    black_noise: Option<(u64, Option<f32>)>,
     planes: Planes,
 }
 
@@ -812,13 +814,14 @@ pub fn render(
 
     // 2. white balance, defringe, spots, noise reduction
     let mut colour_noise = cached.as_ref().and_then(|e| e.colour_noise).filter(|(k, _)| *k == plan.noise_key);
+    let mut black_noise = cached.as_ref().and_then(|e| e.black_noise).filter(|(k, _)| *k == plan.noise_key);
     let lin = match cached.as_ref().and_then(|e| e.lin.clone()).filter(|(k, _)| *k == plan.lin_key) {
         Some((_, b)) => b,
         None => {
             if colour_noise.is_none() {
                 colour_noise = lightcraft_pipeline::colour_noise(src, info, &plan).map(|n| (plan.noise_key, n));
             }
-            let black = lightcraft_pipeline::black_noise(src, info, &plan);
+            let (_, black) = *black_noise.get_or_insert_with(|| (plan.noise_key, lightcraft_pipeline::black_noise(src, info, &plan)));
             Arc::new(linear(&mut cx, &sampled, info, &plan, &mut host, colour_noise.as_ref().map(|c| &c.1), black))
         }
     };
@@ -836,7 +839,7 @@ pub fn render(
     }
     lap("planes", &mut t, &mut cx);
     if let Some(c) = stages {
-        c.put(Entry { src: src.clone(), geo: plan.geo, sampled, lin: Some((plan.lin_key, lin.clone())), colour_noise, planes });
+        c.put(Entry { src: src.clone(), geo: plan.geo, sampled, lin: Some((plan.lin_key, lin.clone())), colour_noise, black_noise, planes });
     }
 
     // 4. masks
