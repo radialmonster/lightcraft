@@ -383,7 +383,13 @@ pub struct StageCache {
 
 impl Default for StageCache {
     fn default() -> Self {
-        StageCache { entries: Mutex::new(Vec::new()), capacity: 2, ext: Mutex::new(None), kept: Mutex::new(None), proxies: local::FrameProxies::default() }
+        StageCache {
+            entries: Mutex::new(Vec::new()),
+            capacity: 2,
+            ext: Mutex::new(None),
+            kept: Mutex::new(None),
+            proxies: local::FrameProxies::default(),
+        }
     }
 }
 
