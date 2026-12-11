@@ -397,8 +397,12 @@ pub const BRIGHT_KEY_TAIL: f32 = 0.02;
 /// blurred over about 1 % of its long edge so single specular pixels don't set it). The same small
 /// render for a whole render, a zoomed window, a preview and an export, so they all key alike.
 /// `None` when the frame holds no finite luminance.
+///
+/// Sampled from `src` on every call rather than through [`frame_proxy`]'s cache: that cache knows
+/// a source only by its fingerprint (512 sampled pixels), and two sources that differ elsewhere
+/// must not share a key.
 pub(crate) fn frame_bright_key(src: &Rgb32f, info: &SourceInfo, s: &DevelopSettings, frame: &Frame, proxy_w: usize, proxy_h: usize) -> Option<f32> {
-    let mut img = Rgb32f::clone(&frame_proxy(src, frame, proxy_w, proxy_h));
+    let mut img = frame.sample(src, proxy_w, proxy_h);
     crate::local_tone::apply_in(&mut img, info, s, frame);
     white_balance(&mut img, info, s);
     let sigma = (0.01 * proxy_w.max(proxy_h) as f64).max(1.0) as f32;
