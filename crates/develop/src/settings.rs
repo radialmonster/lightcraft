@@ -129,7 +129,8 @@ pub enum Process {
     V17,
     /// V17, with Highlights keyed to the frame's own bright tones (a bright percentile of the
     /// whole frame's log luminance, so a low-key frame's highlights take it) and Whites on a raw's
-    /// camera curve moving the scene white point as on the generic raw curve (issue #1371).
+    /// camera curve moving the scene white point as on the generic raw curve. Global Blacks
+    /// moves in even steps on both raw paths (issue #1371).
     V18,
 }
 

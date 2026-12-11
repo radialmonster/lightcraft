@@ -157,6 +157,14 @@ fn camera_tone_and_relative_wb() {
             check(&format!("camera tone V18 {name} highlights {hl} whites {wh}"), img, &info, &v18, &RenderRequest::fit(320, 240));
         }
     }
+    for blacks in [-25.0, 50.0] {
+        let mut v18 = DevelopSettings { process: Process::V18.version(), ..DevelopSettings::default() };
+        v18.light.blacks = blacks;
+        v18.light.contrast = 30.0;
+        for raw in [&info, &SourceInfo { camera_tone: None, ..info.clone() }] {
+            check(&format!("V18 Blacks {blacks} camera={}", raw.camera_tone.is_some()), &dark, raw, &v18, &RenderRequest::fit(320, 240));
+        }
+    }
     // Apple ProRAW's profile tone curve in Lightroom's chain: per channel, hue-preserving
     let proraw = SourceInfo { proraw: Some(proraw_tone()), relative_wb: false, ..info.clone() };
     let mut lr = DevelopSettings { process: Process::V17.version(), ..s.clone() };

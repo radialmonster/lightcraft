@@ -14,7 +14,9 @@
   menu (which now offers 800 % and 1600 %) and `view.navigate` all reach it, so you can check single pixels
   (issue #2652).
 
-### Highlights and Whites act on every photo's own highlights (process 18)
+### Highlights, Whites and Blacks in process 18
+- Blacks now darkens or lifts raw shadows in more even steps, with or without a camera look.
+  Apple ProRAW keeps its own tone controls.
 - Highlights now finds each photo's own bright tones: on a dark, low-key or night photo (or one taken down with
   Exposure) it moves the brightest parts of that photo, where it used to wait for tones near the sensor's white and
   barely changed anything (issue #1371). Photos whose highlights already reach near white respond as before.
