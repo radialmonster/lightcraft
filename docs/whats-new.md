@@ -14,6 +14,14 @@
   menu (which now offers 800 % and 1600 %) and `view.navigate` all reach it, so you can check single pixels
   (issue #2652).
 
+### Highlights and Whites act on every photo's own highlights (process 18)
+- Highlights now finds each photo's own bright tones: on a dark, low-key or night photo (or one taken down with
+  Exposure) it moves the brightest parts of that photo, where it used to wait for tones near the sensor's white and
+  barely changed anything (issue #1371). Photos whose highlights already reach near white respond as before.
+- On raws with a camera look, Whites now moves the brightest scene tones as far as it does on other raws, instead of
+  only nudging the tones right next to white.
+- New photos (and Reset) get it; photos you already edited keep their look until Photo ▸ Update to Current Process.
+
 ### Untouched raws keep their camera's preview
 - A raw you haven't edited that was imported before its camera's white balance moved to Kelvin shows the camera's
   preview again, as its thumbnail and as the loupe's first picture, instead of a render of the whole raw
