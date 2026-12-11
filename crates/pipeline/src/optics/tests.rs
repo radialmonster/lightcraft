@@ -1,10 +1,12 @@
 use super::*;
 
-// An empty image (no pixel to sample) has a fingerprint, its dimensions' (indexing its first pixel panicked)
+// Empty images must still be safe to measure and distinct by dimensions.
 #[test]
-fn an_empty_image_has_a_fingerprint() {
-    assert_eq!(fingerprint(&Rgb32f::new(0, 0)), fingerprint(&Rgb32f::new(0, 0)));
-    assert_ne!(fingerprint(&Rgb32f::new(0, 3)), fingerprint(&Rgb32f::new(3, 0)));
+fn an_empty_image_has_a_measurement_key() {
+    let key = |img: &Rgb32f| crate::upright::analysis_key(img, &Default::default(), &Default::default());
+    assert_eq!(key(&Rgb32f::new(0, 0)), key(&Rgb32f::new(0, 0)));
+    assert_ne!(key(&Rgb32f::new(0, 3)), key(&Rgb32f::new(3, 0)));
+    assert_eq!(estimate_lateral_ca(&Rgb32f::new(0, 0)), [0.0; 2]);
 }
 
 /// splitmix64: deterministic pseudo-random numbers for the warp tests.
@@ -241,13 +243,63 @@ fn ca_grid(w: usize, h: usize, ar: f64, ab: f64) -> Rgb32f {
 }
 
 #[test]
+fn whole_frame_measurements_follow_the_decode_and_clear_with_the_view() {
+    use crate::{RenderRequest, SourceInfo, SourceKey, StageCache, plan_cached};
+    use std::sync::Arc;
+
+    let blank = Arc::new(Rgb32f::new(256, 256));
+    let mut grid = ca_grid(256, 256, 0.005, -0.004);
+    // Give Upright a long edge and leave the old fingerprint's 512 samples black.
+    for row in grid.data.chunks_exact_mut(grid.width) {
+        row[35..43].fill([0.0; 3]);
+    }
+    for i in 0..512usize {
+        grid.data[(i.wrapping_mul(2_654_435_761) ^ i) % 65536] = [0.0; 3];
+    }
+    let grid = Arc::new(grid);
+    let expected = estimate_lateral_ca(&grid);
+    assert_ne!(expected, estimate_lateral_ca(&blank));
+    let mut s = DevelopSettings::default();
+    s.optics.remove_ca = true;
+    s.geometry.upright = lightcraft_develop::Upright::Auto;
+    let req = RenderRequest::fit(256, 256);
+    let cache = StageCache::default();
+    let measure = |img: &Arc<Rgb32f>, info: &SourceInfo, settings: &DevelopSettings| {
+        plan_cached(img, info, settings, &req, &cache);
+        let ca = cache.ca.lock().unwrap().as_ref().unwrap().value;
+        let lines = cache.upright.lock().unwrap().as_ref().unwrap().value.clone();
+        (ca, lines)
+    };
+    let key = SourceKey { content: 1, max_edge: 256, outliers: false, camera_profile: None, denoise: None, reduced: false, from_proxy: false };
+    for source_key in [None, Some(key)] {
+        let mut info = SourceInfo { source_key, ..Default::default() };
+        let (flat, empty) = measure(&blank, &info, &s);
+        assert!(empty.vertical.is_empty());
+        if let Some(k) = &mut info.source_key {
+            k.outliers = true;
+        }
+        let (ca, lines) = measure(&grid, &info, &s);
+        assert_ne!(ca, flat);
+        assert_eq!(ca.map(f64::to_bits), expected.map(f64::to_bits));
+        assert!(!lines.vertical.is_empty());
+        let mut drag = s.clone();
+        drag.optics.defringe_purple_amount = 5.0;
+        let same = if info.source_key.is_some() { Arc::new((*grid).clone()) } else { grid.clone() };
+        assert!(Arc::ptr_eq(&lines, &measure(&same, &info, &drag).1));
+        cache.clear();
+        assert!(cache.ca.lock().unwrap().is_none());
+        assert!(cache.upright.lock().unwrap().is_none());
+    }
+}
+
+#[test]
 fn ca_estimate_recovers_scale() {
     let img = ca_grid(600, 400, 0.004, -0.003);
-    let [r, b] = estimate_lateral_ca_uncached(&img);
+    let [r, b] = estimate_lateral_ca(&img);
     assert!((r - 0.004).abs() < 0.0008, "red {r}");
     assert!((b + 0.003).abs() < 0.0008, "blue {b}");
     let clean = ca_grid(600, 400, 0.0, 0.0);
-    let [r, b] = estimate_lateral_ca_uncached(&clean);
+    let [r, b] = estimate_lateral_ca(&clean);
     assert!(r.abs() < 0.0005 && b.abs() < 0.0005, "{r} {b}");
 }
 
