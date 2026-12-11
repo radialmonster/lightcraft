@@ -373,11 +373,13 @@ pub struct StageCache {
     capacity: usize,
     /// Another renderer's per-view state (the GPU renderer keeps its device-resident stages here).
     ext: Mutex<Option<Arc<dyn Any + Send + Sync>>>,
+    /// Small renders of whole frames the frame measurements read ([`plan_cached`]).
+    pub(crate) proxies: local::FrameProxies,
 }
 
 impl Default for StageCache {
     fn default() -> Self {
-        StageCache { entries: Mutex::new(Vec::new()), capacity: 2, ext: Mutex::new(None) }
+        StageCache { entries: Mutex::new(Vec::new()), capacity: 2, ext: Mutex::new(None), proxies: local::FrameProxies::default() }
     }
 }
 
@@ -385,6 +387,7 @@ impl StageCache {
     /// Drop everything (e.g. when memory is needed).
     pub fn clear(&self) {
         self.lock().clear();
+        self.proxies.clear();
         *self.ext.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
@@ -432,7 +435,7 @@ impl StageCache {
                 add(Arc::as_ptr(p) as usize, size(p));
             }
         }
-        total
+        total + self.proxies.bytes()
     }
 
     /// Number of cached output sizes.
@@ -541,8 +544,22 @@ const AIRLIGHT_PROXY_EDGE: usize = 384;
 /// Shadows neighbourhood from ([`local::frame_context`]).
 const CONTEXT_PROXY_EDGE: usize = 512;
 
-/// Resolve `s` against `src` for `req` (see [`Plan`]).
+/// Resolve `s` against `src` for `req` (see [`Plan`]). The whole-frame measurements (the bright
+/// key, a window's airlight and ProRAW neighbourhood) sample their small renders from `src` on
+/// every call; [`plan_cached`] keeps them with a view's [`StageCache`].
 pub fn plan<'a>(src: &Rgb32f, info: &SourceInfo, s: &'a DevelopSettings, req: &RenderRequest) -> Plan<'a> {
+    plan_with(local::ProxySource::Direct(src), info, s, req)
+}
+
+/// [`plan`] with the small renders of the whole frame (and the bright key measured on them) kept
+/// in `cache`, known by the source's identity: a slider drag on one view resamples nothing. The
+/// same plan, bit for bit, as [`plan`].
+pub fn plan_cached<'a>(src: &Arc<Rgb32f>, info: &SourceInfo, s: &'a DevelopSettings, req: &RenderRequest, cache: &StageCache) -> Plan<'a> {
+    plan_with(local::ProxySource::Stored(src, &cache.proxies), info, s, req)
+}
+
+fn plan_with<'a>(proxies: local::ProxySource<'_>, info: &SourceInfo, s: &'a DevelopSettings, req: &RenderRequest) -> Plan<'a> {
+    let src = proxies.image();
     let mut settings: Cow<'a, DevelopSettings> = match profiles::effective(s) {
         Cow::Borrowed(b) => upright::resolve(src, info, b),
         Cow::Owned(o) => Cow::Owned(upright::resolve(src, info, &o).into_owned()),
@@ -578,7 +595,7 @@ pub fn plan<'a>(src: &Rgb32f, info: &SourceInfo, s: &'a DevelopSettings, req: &R
         .then(|| {
             let (pw, ph) = frame.fit(BRIGHT_KEY_PROXY_EDGE, BRIGHT_KEY_PROXY_EDGE);
             let key_frame = geometry::Frame { downscale: Downscale::Smooth.filter(), ..frame.clone() };
-            local::frame_bright_key(src, info, s, &key_frame, pw, ph)
+            local::frame_bright_key(proxies, info, s, &key_frame, pw, ph)
         })
         .flatten();
     let (frame, w, h) = match req.window {
@@ -590,11 +607,11 @@ pub fn plan<'a>(src: &Rgb32f, info: &SourceInfo, s: &'a DevelopSettings, req: &R
             };
             if s.section_enabled("effects") && (s.effects.dehaze != 0.0 || s.masks.iter().any(|m| m.adjust.dehaze != 0.0)) {
                 let (pw, ph) = proxy(AIRLIGHT_PROXY_EDGE);
-                fixed_air = Some(local::frame_airlight(src, info, s, &frame, pw, ph));
+                fixed_air = Some(local::frame_airlight(proxies, info, s, &frame, pw, ph));
             }
             if lr_tone && local::plane_sigmas(s, px_per_long, native_long as f64, req.quality, true).base.is_some() {
                 let (pw, ph) = proxy(CONTEXT_PROXY_EDGE);
-                frame_context = Some(local::frame_context(src, info, s, &frame, pw, ph));
+                frame_context = Some(local::frame_context(proxies, info, s, &frame, pw, ph));
             }
             // (spots grow the rendered window of 8-bit renders, the lens blur that of every
             // render; a grown window is cut back to the request)
@@ -853,7 +870,10 @@ fn render_impl(
         Src::Borrowed(r) => r,
         Src::Shared(a) => a,
     };
-    let plan = plan(src_img, info, s, req);
+    let plan = match (&src, cache) {
+        (Src::Shared(a), Some(c)) => plan_cached(a, info, s, req, c),
+        _ => plan(src_img, info, s, req),
+    };
     let Plan { ref frame, w, h, px_per_long, detail_scale, geo, lin_key, .. } = plan;
     let s = &*plan.settings;
 

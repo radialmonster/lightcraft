@@ -282,3 +282,91 @@ fn bright_key_tells_apart_sources_that_differ_off_the_fingerprint() {
     let kb = crate::plan(&b, &info, &s, &req).bright_key.unwrap();
     assert!(kb > ka + 1.0, "the brighter source keys brighter: {ka} vs {kb}");
 }
+
+/// A 640 × 400 frame with smooth gradients and some texture, for the frame-proxy store.
+fn textured() -> Rgb32f {
+    Rgb32f::from_fn(640, 400, |x, y| {
+        let g = 0.002 * 1.012f32.powi(x as i32) * (1.0 + 0.3 * (y as f32 / 400.0));
+        let n = if (x * 7 + y * 13) % 5 == 0 { 1.4 } else { 1.0 };
+        [g * n, g * 0.9 * n, g * 0.7]
+    })
+}
+
+/// Two renders of one source through one view's cache that differ only in Exposure sample the
+/// bright key's small render once, and key alike.
+#[test]
+fn bright_key_proxy_is_sampled_once_per_source_and_view() {
+    use std::sync::atomic::Ordering;
+    let src = std::sync::Arc::new(textured());
+    let info = camera_look();
+    let cache = crate::StageCache::default();
+    let req = RenderRequest::fit(320, 320);
+    let mut keys = Vec::new();
+    for ev in [0.01, -0.01, 0.01] {
+        let s = settings(Process::V18, &[("light.highlights", -60.0), ("light.exposure", ev)]);
+        crate::render_cached(&src, &info, &s, &req, &cache);
+        keys.push(crate::plan_cached(&src, &info, &s, &req, &cache).bright_key.unwrap());
+    }
+    assert_eq!(cache.proxies.samples.load(Ordering::Relaxed), 1, "one small render for every Exposure");
+    assert!(keys.iter().all(|k| k.to_bits() == keys[0].to_bits()), "{keys:?}");
+    assert!(cache.bytes() >= 256 * 160 * 12, "the small render counts in the cache's bytes");
+    // a different white balance measures again, on the same small render
+    let s = settings(Process::V18, &[("light.highlights", -60.0), ("wb.temp", 3800.0)]);
+    let warm = crate::plan_cached(&src, &info, &s, &req, &cache).bright_key.unwrap();
+    assert_eq!(warm.to_bits(), crate::plan(&src, &info, &s, &req).bright_key.unwrap().to_bits());
+    assert_eq!(cache.proxies.samples.load(Ordering::Relaxed), 1);
+}
+
+/// Two sources with the same pixels are told apart by identity: each gets its own small render,
+/// and both key alike; a source that differs off the fingerprint keys differently through one cache.
+#[test]
+fn frame_proxies_know_sources_by_identity() {
+    use std::sync::atomic::Ordering;
+    let info = camera_look();
+    let s = settings(Process::V18, &[("light.highlights", -60.0)]);
+    let req = RenderRequest::fit(256, 256);
+    let cache = crate::StageCache::default();
+    let a = std::sync::Arc::new(textured());
+    let b = std::sync::Arc::new(textured());
+    let ka = crate::plan_cached(&a, &info, &s, &req, &cache).bright_key.unwrap();
+    let kb = crate::plan_cached(&b, &info, &s, &req, &cache).bright_key.unwrap();
+    assert_eq!(cache.proxies.samples.load(Ordering::Relaxed), 2, "one small render per source");
+    assert_eq!(ka.to_bits(), kb.to_bits());
+    let base = |x: usize| 0.0004 * 1.02f32.powi(x as i32 % 200);
+    let dim = std::sync::Arc::new(Rgb32f::from_fn(256, 256, |x, _| [base(x); 3]));
+    let bright = std::sync::Arc::new(Rgb32f::from_fn(256, 256, |x, _| if x % 16 != 0 { [base(x) * 16.0; 3] } else { [base(x); 3] }));
+    let kd = crate::plan_cached(&dim, &info, &s, &req, &cache).bright_key.unwrap();
+    let kbr = crate::plan_cached(&bright, &info, &s, &req, &cache).bright_key.unwrap();
+    assert!(kbr > kd + 1.0, "the brighter source keys brighter: {kd} vs {kbr}");
+}
+
+/// A plan through a view's cache measures the bright key, a window's airlight and its ProRAW
+/// neighbourhood bit for bit as a plan sampling the source directly, the first time and from the store.
+#[test]
+fn cached_plan_measures_the_frame_as_the_uncached_plan() {
+    let src = std::sync::Arc::new(textured());
+    let s = settings(Process::V18, &[("light.highlights", -60.0), ("light.shadows", 30.0), ("effects.dehaze", 25.0)]);
+    let win = crate::PixelWindow { x: 300, y: 200, w: 400, h: 300 };
+    let req = RenderRequest { window: Some(win), ..RenderRequest::fit(1280, 1280) };
+    let cache = crate::StageCache::default();
+    // (a camera curve keys the frame; Apple ProRAW reads the neighbourhood instead)
+    let (mut keyed, mut context) = (false, false);
+    for info in [camera_look(), crate::tests_proraw::proraw_info()] {
+        let direct = crate::plan(&src, &info, &s, &req);
+        keyed |= direct.bright_key.is_some();
+        context |= direct.frame_context.is_some();
+        assert!(direct.fixed_air.is_some());
+        for _ in 0..2 {
+            let cached = crate::plan_cached(&src, &info, &s, &req, &cache);
+            assert_eq!(cached.bright_key.map(f32::to_bits), direct.bright_key.map(f32::to_bits));
+            assert_eq!(cached.fixed_air.map(f32::to_bits), direct.fixed_air.map(f32::to_bits));
+            let bits = |p: &Option<lightcraft_raster::Plane>| {
+                p.as_ref().map(|p| (p.width, p.height, p.data.iter().map(|x| x.to_bits()).collect::<Vec<_>>()))
+            };
+            assert!(bits(&cached.frame_context) == bits(&direct.frame_context));
+        }
+    }
+    assert!(keyed && context);
+    // bright key, airlight and context: three small renders
+    assert_eq!(cache.proxies.samples.load(std::sync::atomic::Ordering::Relaxed), 3);
+}
