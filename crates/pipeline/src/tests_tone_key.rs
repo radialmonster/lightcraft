@@ -267,3 +267,18 @@ const LOCKED: [[u16; 3]; 144] = [
     [6, 6, 6], [231, 231, 231], [4574, 4574, 4574], [22777, 22777, 22777],
     [252, 92, 23], [3814, 1465, 371], [0, 1127, 1688], [7032, 869, 6816],
 ];
+
+/// Two sources of one size whose sampled fingerprint pixels match but whose other pixels differ
+/// get their own bright keys, whichever renders first.
+#[test]
+fn bright_key_tells_apart_sources_that_differ_off_the_fingerprint() {
+    let base = |x: usize| 0.0004 * 1.02f32.powi(x as i32 % 200);
+    let a = Rgb32f::from_fn(256, 256, |x, _| [base(x); 3]);
+    let b = Rgb32f::from_fn(256, 256, |x, _| if x % 16 != 0 { [base(x) * 16.0; 3] } else { [base(x); 3] });
+    let info = camera_look();
+    let s = settings(Process::V18, &[("light.highlights", -60.0)]);
+    let req = RenderRequest::fit(256, 256);
+    let ka = crate::plan(&a, &info, &s, &req).bright_key.unwrap();
+    let kb = crate::plan(&b, &info, &s, &req).bright_key.unwrap();
+    assert!(kb > ka + 1.0, "the brighter source keys brighter: {ka} vs {kb}");
+}
