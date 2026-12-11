@@ -162,18 +162,22 @@ fn v18_whites_move_the_camera_curves_bright_region() {
 
 /// Highlights and camera-curve Whites both at −100 (or mixed) keep a smooth ramp in order: the
 /// Whites move is keyed on the luminance Highlights leaves, so the two compose rather than add.
+/// Checked on 16-bit output over 6-pixel spans (about 0.15 EV of input), well above rounding.
 #[test]
 fn v18_highlights_and_whites_together_keep_tones_in_order() {
     let ramp = Rgb32f::from_fn(480, 320, |x, _| {
         let v = 0.0002 * 1.0175f32.powi(x as i32);
         [v, v, v]
     });
+    let req = RenderRequest { depth: OutputDepth::U16, ..RenderRequest::fit(480, 480) };
     for (hl, wh) in [(-100.0, -100.0), (-100.0, 100.0), (100.0, -100.0), (100.0, 100.0)] {
         for info in [raw(), camera_look()] {
-            let l = luma(&ramp, &info, &settings(Process::V18, &[("light.highlights", hl), ("light.whites", wh)]));
-            let row = &l[160 * 480..161 * 480];
-            let worst = row.windows(2).map(|p| p[1] - p[0]).fold(f32::INFINITY, f32::min);
-            assert!(worst > -1.0, "a brighter input renders darker at Highlights {hl}, Whites {wh}: step {worst}");
+            let s = settings(Process::V18, &[("light.highlights", hl), ("light.whites", wh)]);
+            let deep = render(&ramp, &info, &s, &req).deep.unwrap();
+            let DeepSamples::U16(v) = deep.samples else { panic!("16-bit samples") };
+            let g: Vec<i32> = (0..deep.width).map(|x| i32::from(v[(160 * deep.width + x) * 3 + 1])).collect();
+            let worst = g.windows(7).map(|w| w[6] - w[0]).min().unwrap();
+            assert!(worst > -64, "a brighter input renders darker at Highlights {hl}, Whites {wh}: 6 px step {worst} of 65535");
         }
     }
 }
