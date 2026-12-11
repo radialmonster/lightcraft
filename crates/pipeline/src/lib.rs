@@ -100,9 +100,24 @@ impl CameraColor {
     }
 }
 
+/// Exact decode identity. The content is the engine's Hash128 payload, without a dependency on preview.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SourceKey {
+    pub content: u128,
+    pub max_edge: usize,
+    pub outliers: bool,
+    pub camera_profile: Option<String>,
+    /// Product key and amount (f32 bits), absent for the plain picture.
+    pub denoise: Option<(String, u32)>,
+    pub reduced: bool,
+    pub from_proxy: bool,
+}
+
 /// Facts about the source the settings are interpreted against.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SourceInfo {
+    /// Leave unset for unknown or derived pixels. Cached renders then use allocation identity.
+    pub source_key: Option<SourceKey>,
     /// Lens corrections embedded in the file (DNG opcodes), relative to the EXIF-oriented source.
     pub lens: Option<lightcraft_develop::EmbeddedLens>,
     /// Raw sources use absolute Kelvin white balance; rendered sources use a relative scale around
@@ -138,6 +153,7 @@ pub struct SourceInfo {
 impl Default for SourceInfo {
     fn default() -> Self {
         Self {
+            source_key: None,
             raw: false,
             as_shot_temp: 6500.0,
             as_shot_tint: 0.0,
@@ -349,15 +365,53 @@ pub fn native_output_size(src_w: usize, src_h: usize, s: &DevelopSettings) -> (f
 
 /// The geometric frame `render` uses for `src` (lens data, automatic CA estimate included).
 pub fn frame_for(src: &Rgb32f, info: &SourceInfo, s: &DevelopSettings, apply_crop: bool) -> geometry::Frame {
+    frame_with(local::ProxySource::Direct(src), info, s, apply_crop)
+}
+
+fn frame_with(source: local::ProxySource<'_>, info: &SourceInfo, s: &DevelopSettings, apply_crop: bool) -> geometry::Frame {
+    let src = source.image();
     let mut frame = geometry::Frame::with_lens(src.width, src.height, s, apply_crop, info.lens.as_ref());
     if s.optics.remove_ca && s.section_enabled("optics") {
-        frame.add_lateral_ca(optics::estimate_lateral_ca(src));
+        let estimate = || optics::estimate_lateral_ca(src);
+        let ca = match source {
+            local::ProxySource::Direct(_) => estimate(),
+            local::ProxySource::Stored(img, cache) => Measurement::get(&cache.ca, img, info, (), estimate),
+        };
+        frame.add_lateral_ca(ca);
         if apply_crop {
             // The estimated CA moves the colour planes too: keep the crop inside every one of them.
             frame.constrain_to_image(s.geometry.constrain_crop);
         }
     }
     frame
+}
+
+/// One measurement per view. A weak reference prevents address reuse without retaining the pixels.
+struct Measurement<K, V> {
+    source: Weak<Rgb32f>,
+    key: Option<SourceKey>,
+    inputs: K,
+    value: V,
+}
+
+type Memo<K, V> = Mutex<Option<Measurement<K, V>>>;
+
+impl<K: PartialEq, V: Clone> Measurement<K, V> {
+    fn get(memo: &Memo<K, V>, src: &Arc<Rgb32f>, info: &SourceInfo, inputs: K, measure: impl FnOnce() -> V) -> V {
+        let source = Arc::downgrade(src);
+        let lock = || memo.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(m) = lock().as_ref()
+            && m.inputs == inputs
+            && m.key == info.source_key
+            && (m.key.is_some() || m.source.ptr_eq(&source))
+        {
+            return m.value.clone();
+        }
+        // Analysis can run parallel image operations. Never hold the lock across them.
+        let value = measure();
+        *lock() = Some(Self { source, key: info.source_key.clone(), inputs, value: value.clone() });
+        value
+    }
 }
 
 /// Intermediate results of recent renders of one view, reused by [`render_cached`].
@@ -369,6 +423,8 @@ pub fn frame_for(src: &Rgb32f, info: &SourceInfo, s: &DevelopSettings, apply_cro
 /// resampling and noise reduction, and so on. Holds the last few output sizes (a draft-size and a
 /// full-size render of the same view both stay warm).
 pub struct StageCache {
+    ca: Memo<(), [f64; 2]>,
+    upright: Memo<upright::AnalysisKey, Arc<upright::Analysis>>,
     entries: Mutex<Vec<CacheEntry>>,
     capacity: usize,
     /// Another renderer's per-view state (the GPU renderer keeps its device-resident stages here).
@@ -384,6 +440,8 @@ pub struct StageCache {
 impl Default for StageCache {
     fn default() -> Self {
         StageCache {
+            ca: Mutex::new(None),
+            upright: Mutex::new(None),
             entries: Mutex::new(Vec::new()),
             capacity: 2,
             ext: Mutex::new(None),
@@ -398,8 +456,15 @@ impl StageCache {
     pub fn clear(&self) {
         self.lock().clear();
         self.proxies.clear();
+        self.clear_measurements();
         *self.ext.lock().unwrap_or_else(|e| e.into_inner()) = None;
         *self.kept.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    /// Release whole-source analyses without discarding the rendered stages.
+    pub fn clear_measurements(&self) {
+        *self.ca.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *self.upright.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
     /// Keep `source` alive with this view (replacing the one kept before), or keep none. For a
@@ -454,6 +519,9 @@ impl StageCache {
             for p in planes.chain(pl.texture.iter().map(|x| &x.1)).chain(pl.sharpen.iter().map(|x| &x.1)).chain(pl.dark.iter().map(|x| &x.1)) {
                 add(Arc::as_ptr(p) as usize, size(p));
             }
+        }
+        if let Some(m) = self.upright.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            total += (m.value.vertical.capacity() + m.value.horizontal.capacity()) * size_of::<upright::Segment>();
         }
         total + self.proxies.bytes()
     }
@@ -578,14 +646,14 @@ pub fn plan<'a>(src: &Rgb32f, info: &SourceInfo, s: &'a DevelopSettings, req: &R
 /// in `cache`, known by the source's identity: a slider drag on one view resamples nothing. The
 /// same plan, bit for bit, as [`plan`].
 pub fn plan_cached<'a>(src: &Arc<Rgb32f>, info: &SourceInfo, s: &'a DevelopSettings, req: &RenderRequest, cache: &StageCache) -> Plan<'a> {
-    plan_with(local::ProxySource::Stored(src, &cache.proxies), info, s, req)
+    plan_with(local::ProxySource::Stored(src, cache), info, s, req)
 }
 
 fn plan_with<'a>(proxies: local::ProxySource<'_>, info: &SourceInfo, s: &'a DevelopSettings, req: &RenderRequest) -> Plan<'a> {
     let src = proxies.image();
     let mut settings: Cow<'a, DevelopSettings> = match profiles::effective(s) {
-        Cow::Borrowed(b) => upright::resolve(src, info, b),
-        Cow::Owned(o) => Cow::Owned(upright::resolve(src, info, &o).into_owned()),
+        Cow::Borrowed(b) => upright::resolve_with(proxies, info, b),
+        Cow::Owned(o) => Cow::Owned(upright::resolve_with(proxies, info, &o).into_owned()),
     };
     visualize::adjust_settings(req.overlay, &mut settings);
     // a window must not choose a spot's source from the pixels it happens to hold: fix them
@@ -598,7 +666,7 @@ fn plan_with<'a>(proxies: local::ProxySource<'_>, info: &SourceInfo, s: &'a Deve
         }
     }
     let s = &*settings;
-    let mut frame = frame_for(src, info, s, req.apply_crop);
+    let mut frame = frame_with(proxies, info, s, req.apply_crop);
     frame.downscale = req.downscale.filter();
     let (full_w, full_h) = req.size(&frame);
     // sizes and scale are those of the whole output; a window only narrows what is drawn

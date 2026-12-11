@@ -76,7 +76,9 @@ pub fn budget() -> usize {
 /// follow at once; sessions apply their cache share with [`crate::Session::set_memory_budget`].
 pub fn set_budget(bytes: usize) -> usize {
     let b = bytes.max(64 << 20);
-    BUDGET.store(b, Ordering::Relaxed);
+    if BUDGET.swap(b, Ordering::Relaxed) > b {
+        trim_measurements();
+    }
     apply(b);
     b
 }
@@ -270,9 +272,28 @@ pub fn set_release_hook(f: fn()) {
     let _ = RELEASE.set(f);
 }
 
-/// Return freed memory to the system now (after large temporaries were dropped: a decode, an
-/// import). No-op without a hook.
+// The frontend owns the view caches. Keep only weak handles for the idle memory trim.
+static VIEWS: Mutex<Vec<std::sync::Weak<lightcraft_pipeline::StageCache>>> = Mutex::new(Vec::new());
+
+pub(crate) fn track_stages(stages: &std::sync::Arc<lightcraft_pipeline::StageCache>) {
+    let mut views = VIEWS.lock().unwrap_or_else(|e| e.into_inner());
+    views.retain(|v| v.strong_count() != 0);
+    let view = std::sync::Arc::downgrade(stages);
+    if !views.iter().any(|v| v.ptr_eq(&view)) {
+        views.push(view);
+    }
+}
+
+fn trim_measurements() {
+    let views = VIEWS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    for view in views.iter().filter_map(std::sync::Weak::upgrade) {
+        view.clear_measurements();
+    }
+}
+
+/// Drop view measurements and return freed memory to the system after a decode or import.
 pub fn release() {
+    trim_measurements();
     if let Some(f) = RELEASE.get() {
         f();
     }

@@ -15,8 +15,6 @@
 //! `FixVignetteRadial`, and the raw readers' equivalent of a camera's own correction, e.g. Panasonic / Leica RW2
 //! distortion), or a lens database profile in the same form (`lightcraft_lensdb`).
 
-use std::sync::Mutex;
-
 use lightcraft_color::perceptual::{oklab_from_2020, oklab_to_2020};
 use lightcraft_develop::{DevelopSettings, EmbeddedLens, EmbeddedVignette, EmbeddedWarp, EmbeddedWarpStage};
 use lightcraft_geom::{Affine, Homography, Interval, Orientation, Point, Real};
@@ -416,41 +414,8 @@ pub fn reorient_lens(lens: &EmbeddedLens, o: Orientation, w: f64, h: f64) -> Emb
 /// Estimate lateral chromatic aberration: the radial magnification of the red and blue planes relative to green
 /// (`[α_R, α_B]`, dimensionless; red edges sit at `r·(1 + α_R)`). Strong, radially oriented green edges are
 /// located in each plane with sub-pixel 1-D matching of normalized edge profiles; a weighted, outlier-trimmed
-/// least-squares fit of displacement = α·r gives the scale. Results are cached per image.
+/// least-squares fit of displacement = α·r gives the scale. Cached by the view when planning a render.
 pub fn estimate_lateral_ca(img: &Rgb32f) -> [f64; 2] {
-    static CACHE: Mutex<Vec<(u64, [f64; 2])>> = Mutex::new(Vec::new());
-    let key = fingerprint(img);
-    if let Ok(c) = CACHE.lock()
-        && let Some((_, v)) = c.iter().find(|(k, _)| *k == key)
-    {
-        return *v;
-    }
-    let v = estimate_lateral_ca_uncached(img);
-    if let Ok(mut c) = CACHE.lock() {
-        c.push((key, v));
-        if c.len() > 16 {
-            c.remove(0);
-        }
-    }
-    v
-}
-
-/// Cheap content fingerprint of an image (dimensions + 512 sampled pixels), for analysis caches.
-pub(crate) fn fingerprint(img: &Rgb32f) -> u64 {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325 ^ ((img.width as u64) << 32 | img.height as u64);
-    let n = img.data.len();
-    for i in 0..512usize {
-        // (an empty image has no pixels to sample: its dimensions are the fingerprint)
-        let Some(p) = img.data.get((i.wrapping_mul(2_654_435_761) ^ i) % n.max(1)) else { break };
-        for c in *p {
-            h ^= c.to_bits() as u64;
-            h = h.wrapping_mul(0x0100_0000_01b3);
-        }
-    }
-    h
-}
-
-fn estimate_lateral_ca_uncached(img: &Rgb32f) -> [f64; 2] {
     let (w, h) = (img.width, img.height);
     if w < 32 || h < 32 {
         return [0.0; 2];

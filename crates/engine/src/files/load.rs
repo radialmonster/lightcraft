@@ -264,6 +264,7 @@ fn load_bytes_now(
             img,
             twin,
             SourceInfo {
+                source_key: None,
                 raw: true,
                 as_shot_temp: temp,
                 as_shot_tint: tint,

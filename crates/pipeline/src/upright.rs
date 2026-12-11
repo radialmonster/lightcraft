@@ -15,8 +15,9 @@
 //! Coordinates: centred, `(p − centre) / (long edge / 2)` of the lens-corrected image, so results are independent
 //! of the analysis resolution. Results map lens-corrected → transformed coordinates.
 
+use crate::local::ProxySource;
 use std::borrow::Cow;
-use std::sync::Mutex;
+use std::sync::Arc;
 
 use lightcraft_develop::{Crop, DevelopSettings, Geometry, Upright};
 use lightcraft_geom::{Homography, Point};
@@ -858,23 +859,13 @@ pub fn solve_guided(guides: &[Segment]) -> Homography {
 const ANALYSIS_LONG: usize = 1024;
 
 /// Analyse a source: the lens-corrected (optics applied, no perspective/crop) image at [`ANALYSIS_LONG`] px,
-/// segment detection and vanishing points. Cached per source + optics settings.
+/// segment detection and vanishing points. Cached by the view during render planning.
 pub fn analyze_source(src: &Rgb32f, info: &SourceInfo, s: &DevelopSettings) -> Analysis {
-    static CACHE: Mutex<Vec<(u64, Analysis)>> = Mutex::new(Vec::new());
-    let key = analysis_key(src, info, s);
-    if let Ok(c) = CACHE.lock()
-        && let Some((_, a)) = c.iter().find(|(k, _)| *k == key)
-    {
-        return a.clone();
-    }
-    let a = analyze(&detect_segments(&analysis_plane(src, info, s)));
-    if let Ok(mut c) = CACHE.lock() {
-        c.push((key, a.clone()));
-        if c.len() > 8 {
-            c.remove(0);
-        }
-    }
-    a
+    analyze(&detect_segments(&analysis_plane(src, info, s)))
+}
+
+fn cached_analysis(src: &Arc<Rgb32f>, info: &SourceInfo, s: &DevelopSettings, cache: &crate::StageCache) -> Arc<Analysis> {
+    crate::Measurement::get(&cache.upright, src, info, analysis_key(src, info, s), || Arc::new(analyze_source(src, info, s)))
 }
 
 /// [`analysis_plane`] at `long` px on its long edge (the evaluation examples read a larger one).
@@ -917,17 +908,30 @@ pub fn analyze_plane_at(lum: &Plane, size: usize) -> Analysis {
     analyze(&detect_segments(lum))
 }
 
-/// What an analysis depends on: the source (by its sampled fingerprint), the optics and
-/// orientation settings, whether the optics section is on, and the lens the frame is corrected for
-/// (`info.lens`, which [`analysis_plane`] reads through the frame).
-pub(crate) fn analysis_key(src: &Rgb32f, info: &SourceInfo, s: &DevelopSettings) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut more = std::collections::hash_map::DefaultHasher::new();
-    format!("{:?}", info.lens).hash(&mut more);
-    s.section_enabled("optics").hash(&mut more);
-    crate::optics::fingerprint(src)
-        ^ lightcraft_develop::DevelopSettings { optics: s.optics, orientation: s.orientation, ..Default::default() }.hash64().rotate_left(17)
-        ^ more.finish().rotate_left(29)
+/// The inputs to Frame::with_lens and automatic CA after analysis_luminance resets geometry and crop.
+#[derive(Debug, PartialEq)]
+pub(crate) struct AnalysisKey {
+    size: (usize, usize),
+    orientation: lightcraft_geom::Orientation,
+    lens: Option<lightcraft_develop::EmbeddedLens>,
+    enabled: bool,
+    profile: bool,
+    remove_ca: bool,
+    corrections: [u64; 7],
+}
+
+pub(crate) fn analysis_key(src: &Rgb32f, info: &SourceInfo, s: &DevelopSettings) -> AnalysisKey {
+    let o = &s.optics;
+    AnalysisKey {
+        size: (src.width, src.height),
+        orientation: s.orientation,
+        lens: info.lens,
+        enabled: s.section_enabled("optics"),
+        profile: o.lens_profile,
+        remove_ca: o.remove_ca,
+        corrections: [o.distortion, o.vignetting, o.vignetting_midpoint, o.ca_red, o.ca_blue, o.profile_distortion, o.profile_vignetting]
+            .map(f64::to_bits),
+    }
 }
 
 /// The image an analysis reads: the lens-corrected source (optics applied, no perspective or crop)
@@ -939,7 +943,7 @@ pub(crate) fn analysis_plane(src: &Rgb32f, info: &SourceInfo, s: &DevelopSetting
 /// The crop angle (degrees, clockwise +) Auto straighten levels `src` by, if it finds a horizon or
 /// plumb lines it can trust ([`crate::straighten`]). Used by the crop panel's Auto straighten. It
 /// reads the horizon and the segments from the same analysis image, built here (not through
-/// [`analyze_source`]'s cache: it runs once per click).
+/// the view cache: it runs once per click).
 pub fn level_degrees(src: &Rgb32f, info: &SourceInfo, s: &DevelopSettings) -> Option<f64> {
     crate::straighten::level_plane(&analysis_plane(src, info, s))
 }
@@ -954,12 +958,19 @@ pub fn auto_transform(src: &Rgb32f, info: &SourceInfo, s: &DevelopSettings, mode
 
 /// Fill in a missing automatic Upright transform (settings from XMP/CLI that name a mode but carry no analysis).
 pub fn resolve<'a>(src: &Rgb32f, info: &SourceInfo, s: &'a DevelopSettings) -> Cow<'a, DevelopSettings> {
+    resolve_with(ProxySource::Direct(src), info, s)
+}
+
+pub(crate) fn resolve_with<'a>(src: ProxySource<'_>, info: &SourceInfo, s: &'a DevelopSettings) -> Cow<'a, DevelopSettings> {
     let g = &s.geometry;
     if matches!(g.upright, Upright::Off | Upright::Guided) || g.upright_transform.is_some() || !s.section_enabled("geometry") {
         return Cow::Borrowed(s);
     }
     let mut e = s.clone();
-    e.geometry.upright_transform = Some(auto_transform(src, info, s, g.upright));
+    e.geometry.upright_transform = Some(match src {
+        ProxySource::Direct(img) => auto_transform(img, info, s, g.upright),
+        ProxySource::Stored(img, cache) => solve(g.upright, &cached_analysis(img, info, s, cache)),
+    });
     Cow::Owned(e)
 }
 

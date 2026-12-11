@@ -279,6 +279,7 @@ pub fn decode(bytes: &[u8]) -> Result<(Rgb32f, Option<CameraTone>, Option<Source
     let mut img = d.image;
     img.data.iter_mut().for_each(|c| *c = c.map(|v| v * scale));
     let info = stored_facts(&head, bytes).map(|(f, mattes)| SourceInfo {
+        source_key: None,
         raw: f.raw,
         as_shot_temp: f.as_shot_temp,
         as_shot_tint: f.as_shot_tint,
@@ -657,6 +658,7 @@ pub fn mark_source_checked(dir: &Path) -> Result<(), String> {
 pub fn load(path: &Path) -> Result<crate::media::DecodedSource, String> {
     let b = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
     decode(&b).map(|(image, camera_tone, info)| crate::media::DecodedSource {
+        decode_edge: Some(image.width.max(image.height)),
         image: Arc::new(image),
         info,
         camera_tone,

@@ -430,7 +430,7 @@ pub(crate) fn frame_bright_key(
                 local_tone: info.local_tone.as_ref().filter(|_| crate::local_tone::enabled(info, s)).map(Arc::downgrade),
                 wb: wb_matrix_for(info, s).map(|m| m.map(|r| r.map(f32::to_bits))),
             };
-            store.bright_key(inputs, measure)
+            store.proxies.bright_key(inputs, measure)
         }
     }
 }
@@ -483,7 +483,7 @@ pub(crate) enum ProxySource<'a> {
     /// Sampled from the source on every call (exports, the CLI, renders without a stage cache).
     Direct(&'a Rgb32f),
     /// From a view's store ([`crate::StageCache`]), which knows the source by its identity.
-    Stored(&'a Arc<Rgb32f>, &'a FrameProxies),
+    Stored(&'a Arc<Rgb32f>, &'a crate::StageCache),
 }
 
 impl ProxySource<'_> {
@@ -499,7 +499,7 @@ impl ProxySource<'_> {
     fn proxy(&self, frame: &Frame, w: usize, h: usize) -> Rgb32f {
         match self {
             ProxySource::Direct(src) => frame.sample(src, w, h),
-            ProxySource::Stored(src, store) => Rgb32f::clone(&store.proxy(src, frame, w, h)),
+            ProxySource::Stored(src, store) => Rgb32f::clone(&store.proxies.proxy(src, frame, w, h)),
         }
     }
 }

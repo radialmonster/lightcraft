@@ -231,6 +231,7 @@ impl RenderJob {
 
     /// Reuse `stages` across this view's renders.
     pub fn with_stages(mut self, stages: Arc<StageCache>) -> Self {
+        crate::memory::track_stages(&stages);
         self.stages = Some(stages);
         self
     }
@@ -417,7 +418,8 @@ impl RenderJob {
         match source {
             Ok(source) => {
                 // the plain picture, or (Denoise amount above 0 and a denoised picture cached) the mix the amount asks for
-                let src = &source.image_for(self.settings.denoise_amount());
+                let amount = self.settings.denoise_amount();
+                let src = &source.image_for(amount);
                 // …with AI Defringe's correction
                 let corrected = match &self.ai_defringe {
                     Some(a) => match a.apply(src) {
@@ -432,8 +434,10 @@ impl RenderJob {
                     // (a correction that changed no pixel hands back the source itself: not kept, it is the media cache's)
                     st.keep_source(corrected.clone().filter(|c| !std::sync::Arc::ptr_eq(c, src)));
                 }
+                let mut info = source.info_or(self.info);
+                // AI Defringe can change pixels independently of the decode. Use the corrected allocation then.
+                info.source_key = self.source_key.filter(|_| corrected.is_none()).and_then(|key| source.measurement_key(key, src, amount));
                 let src = corrected.as_ref().unwrap_or(src);
-                let info = source.info_or(self.info);
                 if let Some(input) = self.curve_input {
                     // (an over-budget brush mask fails here, as below, rather than sampling a mask missing its later strokes)
                     let rendered = lightcraft_pipeline::curve_input::render(src, &info, &self.settings, &self.request, self.stages.as_deref(), input);
