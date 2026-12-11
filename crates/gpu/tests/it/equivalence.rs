@@ -147,6 +147,16 @@ fn camera_tone_and_relative_wb() {
         lifted.light.exposure = 2.0;
         check(&format!("camera tone {p:?} exposure +2"), &src, &info, &lifted, &RenderRequest::fit(320, 240));
     }
+    // process V18 (issue #1371): Highlights keyed to the frame's bright tones (a dark frame moves its
+    // ramp), Whites on the camera curve as a scene move, both signs
+    let dark = Arc::new(Rgb32f::from_fn(src.width, src.height, |x, y| src.data[y * src.width + x].map(|v| v / 16.0)));
+    for (hl, wh) in [(-80.0, 0.0), (70.0, 0.0), (0.0, -90.0), (0.0, 80.0), (-50.0, 60.0)] {
+        let mut v18 = DevelopSettings { process: Process::V18.version(), ..DevelopSettings::default() };
+        (v18.light.highlights, v18.light.whites, v18.light.exposure) = (hl, wh, -1.0);
+        for (name, img) in [("bright", &src), ("dark", &dark)] {
+            check(&format!("camera tone V18 {name} highlights {hl} whites {wh}"), img, &info, &v18, &RenderRequest::fit(320, 240));
+        }
+    }
     // Apple ProRAW's profile tone curve in Lightroom's chain: per channel, hue-preserving
     let proraw = SourceInfo { proraw: Some(proraw_tone()), relative_wb: false, ..info.clone() };
     let mut lr = DevelopSettings { process: Process::V17.version(), ..s.clone() };

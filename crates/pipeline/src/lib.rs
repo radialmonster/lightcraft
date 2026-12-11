@@ -332,6 +332,8 @@ pub(crate) struct Prepared {
     pub masks: Vec<masks::Evaluated>,
     /// Output pixels per unit of the source long edge.
     pub px_per_long: f64,
+    /// The whole frame's bright key ([`Plan::bright_key`]).
+    pub bright_key: Option<f32>,
 }
 
 /// Output size for a source of `src_w × src_h` under `s`, fitting `max_w × max_h`.
@@ -523,7 +525,15 @@ pub struct Plan<'a> {
     /// reduced size, for a windowed render (whose pixels hold a small part of it; see
     /// [`local::frame_context`]).
     pub frame_context: Option<Plane>,
+    /// The whole frame's bright key from process V18 (log2 luminance over grey before Exposure that
+    /// its brightest tones reach, [`local::frame_bright_key`]): Highlights, and Whites on a camera
+    /// curve, act on the frame's own bright tones ([`finish::ToneKey`]). `None` when unused.
+    pub bright_key: Option<f32>,
 }
+
+/// Long edge of the small render the whole frame's bright key is measured on (every render, windowed
+/// or not, whatever its size, so thumbnails, previews, zoomed views and exports key alike).
+const BRIGHT_KEY_PROXY_EDGE: usize = 256;
 
 /// Long edge of the small render a windowed render estimates the whole frame's airlight from.
 const AIRLIGHT_PROXY_EDGE: usize = 384;
@@ -562,6 +572,14 @@ pub fn plan<'a>(src: &Rgb32f, info: &SourceInfo, s: &'a DevelopSettings, req: &R
     let mut frame_context = None;
     let mut keep = None;
     let full = (frame.clone(), full_w, full_h);
+    // (at the same size for every output size, so a thumbnail keys as the export does)
+    let bright_key = finish::ToneKey::needed(s, info)
+        .then(|| {
+            let k = BRIGHT_KEY_PROXY_EDGE as f64 / full_w.max(full_h).max(1) as f64;
+            let (pw, ph) = (((full_w as f64 * k).round() as usize).max(1), ((full_h as f64 * k).round() as usize).max(1));
+            local::frame_bright_key(src, info, s, &frame, pw, ph)
+        })
+        .flatten();
     let (frame, w, h) = match req.window {
         Some(win) => {
             let win = win.clamped(full_w, full_h);
@@ -651,6 +669,7 @@ pub fn plan<'a>(src: &Rgb32f, info: &SourceInfo, s: &'a DevelopSettings, req: &R
         full,
         lr_tone,
         frame_context,
+        bright_key,
     }
 }
 
@@ -1062,5 +1081,7 @@ mod tests_proraw;
 mod tests_sharpen;
 #[cfg(test)]
 mod tests_tone;
+#[cfg(test)]
+mod tests_tone_key;
 #[cfg(test)]
 mod tests_window;

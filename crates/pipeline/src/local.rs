@@ -364,7 +364,7 @@ pub(crate) fn prepare(img: Arc<Rgb32f>, plan: &Plan<'_>, q: Quality, planes: &mu
     };
     let ev = s.light.exposure as f32;
     let masks = timed("masks", || masks::evaluate(&s.masks, frame, img.width, img.height, &img, &log_l, ev, mattes));
-    Prepared { img, log_l, base, clarity_blur, texture_blur, sharpen_blur, dark, chroma_blur, air, masks, px_per_long }
+    Prepared { img, log_l, base, clarity_blur, texture_blur, sharpen_blur, dark, chroma_blur, air, masks, px_per_long, bright_key: plan.bright_key }
 }
 
 /// The airlight of the whole output frame, estimated on a small render of it (`proxy_w` px wide).
@@ -386,6 +386,37 @@ pub(crate) fn frame_context(src: &Rgb32f, info: &SourceInfo, s: &DevelopSettings
     white_balance(&mut img, info, s);
     let sigma = (crate::proraw::LR_CONTEXT_SIGMA as f64 * frame.px_per_long(proxy_w)).max(1.0) as f32;
     gaussian(&img.map(log_lum), sigma)
+}
+
+/// Fraction of the frame's pixels at or above its bright key ([`frame_bright_key`]).
+pub const BRIGHT_KEY_TAIL: f32 = 0.02;
+
+/// The whole output frame's bright key from process V18: the log2 luminance over middle grey (before
+/// Exposure) that the brightest [`BRIGHT_KEY_TAIL`] of the frame reaches, measured on a small render
+/// of the whole frame (`proxy_w` × `proxy_h`, white-balanced, with the camera's local tone mapping,
+/// blurred over about 1 % of its long edge so single specular pixels don't set it). The same small
+/// render for a whole render, a zoomed window, a preview and an export, so they all key alike.
+/// `None` when the frame holds no finite luminance.
+pub(crate) fn frame_bright_key(src: &Rgb32f, info: &SourceInfo, s: &DevelopSettings, frame: &Frame, proxy_w: usize, proxy_h: usize) -> Option<f32> {
+    let mut img = Rgb32f::clone(&frame_proxy(src, frame, proxy_w, proxy_h));
+    crate::local_tone::apply_in(&mut img, info, s, frame);
+    white_balance(&mut img, info, s);
+    let sigma = (0.01 * proxy_w.max(proxy_h) as f64).max(1.0) as f32;
+    let blurred = gaussian(&img.map(log_lum), sigma);
+    bright_percentile(&blurred.data, BRIGHT_KEY_TAIL)
+}
+
+/// The value at or above which the top `tail` of the finite `values` lie (`None`: no finite values).
+pub(crate) fn bright_percentile(values: &[f32], tail: f32) -> Option<f32> {
+    let mut v: Vec<f32> = values.iter().copied().filter(|x| x.is_finite()).collect();
+    if v.is_empty() {
+        return None;
+    }
+    let tail = if tail.is_finite() { tail.clamp(0.0, 1.0) } else { 0.0 };
+    let rank = (((v.len() - 1) as f32) * (1.0 - tail)).round() as usize;
+    let rank = rank.min(v.len() - 1);
+    let (_, x, _) = v.select_nth_unstable_by(rank, f32::total_cmp);
+    Some(*x)
 }
 
 /// [`frame_context`] at the pixels of a `w` × `h` window at `view` of the whole output (bilinear,
