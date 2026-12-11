@@ -732,7 +732,8 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let whs = pf(F_WH_SCENE);
     if (whs != 0.0) {
-        delta += whs * sstep(pf(F_WH_LO), pf(F_WH_HI), l1);
+        // on the luminance Highlights and Shadows leave, as the CPU (`local_tone_delta`)
+        delta += whs * sstep(pf(F_WH_LO), pf(F_WH_HI), l1 + delta);
     }
     if (lt[6] != 0.0) {
         delta += lt[6] * 0.8 * sstep(0.5, 3.0, l1);

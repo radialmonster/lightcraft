@@ -160,6 +160,38 @@ fn v18_whites_move_the_camera_curves_bright_region() {
     assert!(up > v17_up, "Whites +100 lifts the bright region more than V17: {up} vs {v17_up}");
 }
 
+/// Highlights and camera-curve Whites both at −100 (or mixed) keep a smooth ramp in order: the
+/// Whites move is keyed on the luminance Highlights leaves, so the two compose rather than add.
+#[test]
+fn v18_highlights_and_whites_together_keep_tones_in_order() {
+    let ramp = Rgb32f::from_fn(480, 320, |x, _| {
+        let v = 0.0002 * 1.0175f32.powi(x as i32);
+        [v, v, v]
+    });
+    for (hl, wh) in [(-100.0, -100.0), (-100.0, 100.0), (100.0, -100.0), (100.0, 100.0)] {
+        for info in [raw(), camera_look()] {
+            let l = luma(&ramp, &info, &settings(Process::V18, &[("light.highlights", hl), ("light.whites", wh)]));
+            let row = &l[160 * 480..161 * 480];
+            let worst = row.windows(2).map(|p| p[1] - p[0]).fold(f32::INFINITY, f32::min);
+            assert!(worst > -1.0, "a brighter input renders darker at Highlights {hl}, Whites {wh}: step {worst}");
+        }
+    }
+}
+
+/// The bright key is measured on the same proxy whatever the output size and downscale filter, so
+/// a thumbnail keys as an export does.
+#[test]
+fn bright_key_is_the_same_for_a_thumbnail_and_an_export() {
+    let src = scene(1.0 / 16.0);
+    let info = camera_look();
+    let s = settings(Process::V18, &[("light.highlights", -60.0)]);
+    let key = |req: &RenderRequest| crate::plan(&src, &info, &s, req).bright_key;
+    let thumb = key(&RenderRequest::fit(128, 128));
+    let export = key(&RenderRequest { downscale: crate::Downscale::Sharp, ..RenderRequest::fit(6000, 6000) });
+    assert!(thumb.is_some());
+    assert_eq!(thumb, export);
+}
+
 /// 16-bit samples of V4, V10 and V17 renders with Highlights and Whites set, on a bright and a
 /// low-key frame, three sources: captured on main at 2fced8cdc (before process V18 existed).
 fn locked_samples() -> Vec<[u16; 3]> {
