@@ -992,7 +992,9 @@ fn local_tone_delta(p: &Prepared, fp: &FinishParams, index: usize, base: f32, l1
         delta += shadows * 1.7 * shadow_weight * shadow_weight.sqrt() + highlights * 1.7 * highlight_weight;
     }
     if fp.wh_scene != 0.0 {
-        delta += fp.wh_scene * smooth(fp.wh_ramp[0], fp.wh_ramp[1], l1);
+        // keyed on the luminance Highlights and Shadows leave, so the two moves compose: each keeps
+        // tones in order, and so does one after the other (both at -100 would not if added on l1)
+        delta += fp.wh_scene * smooth(fp.wh_ramp[0], fp.wh_ramp[1], l1 + delta);
     }
     if l_wh != 0.0 {
         delta += l_wh * 0.8 * smooth(0.5, 3.0, l1);

@@ -572,12 +572,13 @@ pub fn plan<'a>(src: &Rgb32f, info: &SourceInfo, s: &'a DevelopSettings, req: &R
     let mut frame_context = None;
     let mut keep = None;
     let full = (frame.clone(), full_w, full_h);
-    // (at the same size for every output size, so a thumbnail keys as the export does)
+    // (the same proxy size and filter for every output size and quality, from the frame's own
+    // aspect, so a thumbnail keys as the export does)
     let bright_key = finish::ToneKey::needed(s, info)
         .then(|| {
-            let k = BRIGHT_KEY_PROXY_EDGE as f64 / full_w.max(full_h).max(1) as f64;
-            let (pw, ph) = (((full_w as f64 * k).round() as usize).max(1), ((full_h as f64 * k).round() as usize).max(1));
-            local::frame_bright_key(src, info, s, &frame, pw, ph)
+            let (pw, ph) = frame.fit(BRIGHT_KEY_PROXY_EDGE, BRIGHT_KEY_PROXY_EDGE);
+            let key_frame = geometry::Frame { downscale: Downscale::Smooth.filter(), ..frame.clone() };
+            local::frame_bright_key(src, info, s, &key_frame, pw, ph)
         })
         .flatten();
     let (frame, w, h) = match req.window {
