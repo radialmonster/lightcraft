@@ -184,6 +184,17 @@ impl Session {
     /// (all or nothing), then commit one undoable op, labelled `label(count)`, that points the
     /// photos (and their virtual copies) at the new paths. Undo moves the files back.
     pub(crate) fn apply_file_plans(&mut self, fs: &dyn MoveFs, plans: &[RenamePlan], label: &dyn Fn(usize) -> String) -> Result<usize> {
+        // Never move a path from an obsolete preview. It may already belong to another photo.
+        let mut sources = HashSet::new();
+        for plan in plans {
+            if let Some(from) = &plan.from_path
+                && (!sources.insert(Path::new(from))
+                    || plan.to_path.is_none()
+                    || !matches!(self.catalog.photo(PhotoId(plan.id)).map(|p| &p.source), Some(Source::File { path }) if path == from))
+            {
+                return Err(EngineError::Other(format!("The rename plan for {from} is no longer valid. Plan the rename again.")));
+            }
+        }
         // A partly completed rename can already have the requested photo name. Repair
         // its sidecars before treating that empty move list as a successful retry.
         self.repair_sidecars_with(fs)?;
@@ -221,6 +232,7 @@ impl Session {
             .collect();
         let shares = self.stem_shares(fs, &moves);
         let steps = self.commits();
+        self.remember_file_moves(&moves, &op, &shares)?;
         if let Err(e) = move_all_shared(fs, &moves, &shares) {
             let message = self.follow_stuck(&op, e, true).0;
             self.keep_stem_shares(steps, shares);
@@ -233,7 +245,6 @@ impl Session {
             let (moved_back, corrections) = self.move_back_after_rejection(fs, &moves, &shares, targets, !partial);
             // (a step left by a partly applied batch finishes its rollback on undo: the moves it makes follow these
             // decisions; a step that was not committed is not there to take them)
-            self.keep_stem_shares(steps, shares);
             if partial && let Some(rest) = self.undo.last().map(|step| step.op.clone()) {
                 // (what is left of the rollback must follow the files as far as they went back, not move them again)
                 let rest = rest_after_move_back(rest, &moved_back, corrections);
@@ -241,6 +252,7 @@ impl Session {
                     step.op = rest;
                 }
             }
+            self.keep_stem_shares(steps, shares);
             if let Err(e) = moved_back {
                 // sidecars left apart from their photo are repaired later: with the partial step (undo retries them) or,
                 // when the catalog changed nothing, with the next rename
@@ -264,6 +276,7 @@ impl Session {
         if self.commits() != steps
             && let Some(entry) = self.undo.last_mut()
         {
+            super::moves::repair_inverse_names(&mut entry.op);
             entry.stem_shares = shares;
         }
     }
@@ -333,7 +346,8 @@ impl Session {
             self.commit(label, fix)?;
             return Ok(Vec::new());
         }
-        let inverse = self.apply_catalog(fix.clone())?;
+        let mut inverse = self.apply_catalog(fix.clone())?;
+        super::moves::repair_inverse_names(&mut inverse);
         self.pending_log.push(fix);
         Ok(match inverse {
             Op::Batch { ops } => ops,
@@ -354,6 +368,9 @@ impl Session {
         let to: HashSet<&str> = e.stuck.iter().map(|m| m.1.as_str()).collect();
         let mut keep = Vec::new();
         set_file_ops_to(op, &to, &mut keep);
+        for op in &mut keep {
+            super::moves::repair_inverse_names(op);
+        }
         let list: Vec<String> = e.stuck.iter().map(|(a, b)| format!("{a} → {b}")).collect();
         let n = e.stuck.len();
         let s = if n == 1 { "" } else { "s" };

@@ -78,6 +78,19 @@ impl FakeFs {
         })
     }
     /// The listing: (exact path, contents), sorted.
+    fn rename_entry(&self, a: &Path, b: &Path, respell: bool) -> std::io::Result<()> {
+        let nth = self.renames.get();
+        self.renames.set(nth + 1);
+        if self.fail_renames.borrow().contains(&nth) || self.fail.borrow().iter().any(|f| Self::norm(a).contains(&f.replace('\\', "/"))) {
+            return Err(std::io::Error::other("injected failure"));
+        }
+        if self.exists(b) && !(respell && self.same_file(a, b)) {
+            return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "exists"));
+        }
+        let i = self.idx(a).ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "no such file"))?;
+        self.files.borrow_mut()[i].0 = Self::norm(b);
+        Ok(())
+    }
     pub fn listing(&self) -> Vec<(String, String)> {
         let mut v: Vec<_> = self.files.borrow().iter().map(|(p, c)| (p.replace('\\', "/"), String::from_utf8_lossy(c).to_string())).collect();
         v.sort();
@@ -100,17 +113,10 @@ impl MoveFs for FakeFs {
         self.idx(a).is_some() && self.idx(a) == self.idx(b)
     }
     fn rename_no_replace(&self, a: &Path, b: &Path) -> std::io::Result<()> {
-        let nth = self.renames.get();
-        self.renames.set(nth + 1);
-        if self.fail_renames.borrow().contains(&nth) || self.fail.borrow().iter().any(|f| Self::norm(a).contains(&f.replace('\\', "/"))) {
-            return Err(std::io::Error::other("injected failure"));
-        }
-        if self.exists(b) {
-            return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "exists"));
-        }
-        let i = self.idx(a).ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "no such file"))?;
-        self.files.borrow_mut()[i].0 = Self::norm(b);
-        Ok(())
+        self.rename_entry(a, b, false)
+    }
+    fn respell(&self, a: &Path, b: &Path) -> std::io::Result<()> {
+        self.rename_entry(a, b, true)
     }
     fn copy_no_replace(&self, a: &Path, b: &Path) -> std::io::Result<()> {
         if self.fail.borrow().iter().any(|f| Self::norm(a).contains(&f.replace('\\', "/"))) {
@@ -319,7 +325,7 @@ fn case_only_renames_never_replace_another_file() {
     move_file_with(&fs, "/p/IMG_2.JPG", "/p/img_2.JPG").unwrap();
     assert_eq!(fs.listing(), vec![("/p/img_2.JPG".into(), "x".into())]);
 
-    // case-insensitive: the "existing" target is the photo itself → renamed via a temp name
+    // case-insensitive: the "existing" target is the photo itself → renamed in one step
     let fs = FakeFs::new(true, &[("/p/IMG_1.JPG", "first"), ("/p/IMG_1.xmp", "sc1")]);
     let mut s = Session::new();
     s.catalog.apply(Op::AddPhoto { photo: Box::new(file_photo(1, "/p/IMG_1.JPG")) }).unwrap();

@@ -1328,6 +1328,10 @@ impl Session {
         // from several renames of a photo) is decided by the library as it is now.
         let mut shares = self.stem_shares(fs, &moves);
         rename::overlay_shares(&mut shares, &entry.stem_shares);
+        if let Err(e) = self.remember_file_moves(&moves, op, &shares) {
+            undo_folder();
+            return Err(e);
+        }
         if let Err(mut e) = rename::move_all_shared(fs, &moves, &shares) {
             entry.retry_sidecars.append(&mut e.pending_sidecars);
             if e.stuck.is_empty() {
@@ -1341,7 +1345,10 @@ impl Session {
             return Err(EngineError::Other(format!("can't move the files back: {message}")));
         }
         match self.apply_catalog(op.clone()) {
-            Ok(inv) => {
+            Ok(mut inv) => {
+                if !moves.is_empty() {
+                    rename::repair_inverse_names(&mut inv);
+                }
                 match folder {
                     Some(f) if f.on_disk => cmd::browse::follow_folder(self, &f.from, &f.to),
                     Some(f) => relocate::follow_located(self, &f.from, &f.to),
@@ -1370,6 +1377,12 @@ impl Session {
                     EngineError::Catalog(CatalogError::PartlyApplied { cause, remaining }) => EngineError::Catalog(CatalogError::PartlyApplied {
                         cause,
                         remaining: Box::new(rename::rest_after_move_back(*remaining, &moved_back, corrections)),
+                    }),
+                    // A rejected history op cannot be retried to undo its
+                    // own corrections. Give those changes to the opposite stack.
+                    EngineError::Catalog(cause) if !corrections.is_empty() => EngineError::Catalog(CatalogError::PartlyApplied {
+                        cause: Box::new(cause),
+                        remaining: Box::new(Op::Batch { ops: corrections }),
                     }),
                     e => {
                         corrections.append(&mut entry.retry_inverse);

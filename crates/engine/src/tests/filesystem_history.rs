@@ -774,6 +774,12 @@ fn three_photos_whose_old_names_are_empty(redo: bool, through_rename: bool) {
         })
         .collect();
     assert_eq!(kinds, [("relink", 3), ("move", 2), ("move", 1)], "{ops:?}");
+    let recovery_is_redo = !through_rename && !redo;
+    file_history_step(&mut s, &fs, recovery_is_redo).unwrap();
+    assert_eq!(moved(fs.listing()), ["/p/a.jpg", "/p/c.jpg", "/p/e.jpg"]);
+    file_history_step(&mut s, &fs, !recovery_is_redo).unwrap();
+    assert_eq!(moved(fs.listing()), ["/p/b.jpg", "/p/d.jpg", "/p/e.jpg"]);
+    assert_eq!(memory_library(&store).catalog.to_snapshot(), s.catalog.to_snapshot());
 }
 
 #[test]
@@ -888,21 +894,80 @@ fn partial_rollback_follows_a_stranded_original_and_recovers_it() {
 #[test]
 fn refused_catalog_rename_with_stranded_file_can_be_undone() {
     use crate::rename::tests::FakeFs;
-    let store = lightcraft_catalog::MemStore::new();
-    let mut s = memory_library(&store);
-    let fs = FakeFs::new(false, &[("/p/a.jpg", "A")]);
+    for command in ["rename", "undo", "redo"] {
+        let store = lightcraft_catalog::MemStore::new();
+        let mut s = memory_library(&store);
+        let fs = FakeFs::new(false, &[("/p/a.jpg", "A")]);
+        let before = fs.listing();
+        let photo = Photo::new(PhotoId(1), Source::File { path: "/p/a.jpg".into() }, "a.jpg", "JPEG", 16, 16, "");
+        s.commit("Photo", Op::AddPhoto { photo: Box::new(photo) }).unwrap();
+        s.persist().unwrap();
+        s.undo.clear();
+        let mut plans = s.plan_rename_with(&fs, &[PhotoId(1)], "Trip", 1);
+        plans[0].to.clear();
+        *fs.fail_renames.borrow_mut() = vec![1];
+        if command == "rename" {
+            s.execute_fn("photo.rename", |s| Ok(json!(s.apply_rename_with(&fs, &plans)?))).unwrap_err();
+        } else {
+            let entry = crate::UndoEntry {
+                label: "Rename".into(),
+                op: Op::SetFile { id: PhotoId(1), file_name: String::new(), source: Source::File { path: plans[0].to_path.clone().unwrap() } },
+                folder: None,
+                retry_inverse: vec![],
+                retry_sidecars: vec![],
+                stem_shares: Default::default(),
+            };
+            if command == "undo" {
+                s.undo.push(entry)
+            } else {
+                s.redo.push(entry)
+            }
+            file_history_step(&mut s, &fs, command == "redo").unwrap_err();
+        }
+        assert_ne!(fs.listing(), before);
+        assert_file_catalog_and_journal(&s, &fs, &store);
+        file_history_step(&mut s, &fs, command == "undo").unwrap();
+        assert_eq!(fs.listing(), before);
+        assert_file_catalog_and_journal(&s, &fs, &store);
+        file_history_step(&mut s, &fs, command != "undo").unwrap();
+        assert_ne!(fs.listing(), before);
+        assert_file_catalog_and_journal(&s, &fs, &store);
+    }
+}
+
+#[test]
+fn stale_rename_never_takes_a_replacement_file() {
+    use crate::rename::tests::FakeFs;
+    let fs = FakeFs::new(false, &[("/p/a.jpg", "replacement"), ("/p/b.jpg", "A")]);
+    let mut s = Session::new();
+    let source = |name: &str| Source::File { path: format!("/p/{name}") };
+    let id = PhotoId(1);
+    let photo = Photo::new(id, source("a.jpg"), "a.jpg", "JPEG", 16, 16, "");
+    s.commit("Add", Op::AddPhoto { photo: Box::new(photo) }).unwrap();
+    let plans = s.plan_rename_with(&fs, &[id], "Trip", 1);
+    s.commit("Relink", Op::Relink { id, file_name: "b.jpg".into(), source: source("b.jpg"), format: None }).unwrap();
     let before = fs.listing();
-    let photo = Photo::new(PhotoId(1), Source::File { path: "/p/a.jpg".into() }, "a.jpg", "JPEG", 16, 16, "");
-    s.commit("Photo", Op::AddPhoto { photo: Box::new(photo) }).unwrap();
-    s.persist().unwrap();
-    s.undo.clear();
-    let mut plans = s.plan_rename_with(&fs, &[PhotoId(1)], "Trip", 1);
-    plans[0].to.clear();
-    *fs.fail_renames.borrow_mut() = vec![1];
-    s.execute_fn("photo.rename", |s| Ok(json!(s.apply_rename_with(&fs, &plans)?))).unwrap_err();
-    assert_ne!(fs.listing(), before);
-    assert_file_catalog_and_journal(&s, &fs, &store);
-    file_history_step(&mut s, &fs, false).unwrap();
+    assert!(s.apply_rename_with(&fs, &plans).is_err());
     assert_eq!(fs.listing(), before);
-    assert_file_catalog_and_journal(&s, &fs, &store);
+}
+
+#[test]
+fn case_only_failure_never_strands_original_or_packet_under_a_temporary_name() {
+    use crate::rename::tests::FakeFs;
+    for first in 0..5 {
+        let fs = FakeFs::new(true, &[("/p/a.jpg", "A"), ("/p/a.xmp", "X")]);
+        let mut s = Session::new();
+        let photo = Photo::new(PhotoId(1), Source::File { path: "/p/a.jpg".into() }, "a.jpg", "JPEG", 16, 16, "");
+        s.commit("Add", Op::AddPhoto { photo: Box::new(photo) }).unwrap();
+        s.undo.clear();
+        let before = fs.listing();
+        let plans = s.plan_rename_with(&fs, &[PhotoId(1)], "A", 1);
+        *fs.fail_renames.borrow_mut() = vec![first, first + 1];
+        let _ = s.apply_rename_with(&fs, &plans);
+        fs.fail_renames.borrow_mut().clear();
+        if !s.undo.is_empty() {
+            s.undo_step_with(&fs).unwrap();
+        }
+        assert_eq!(fs.listing(), before, "first failure at {first}");
+    }
 }

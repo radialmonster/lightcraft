@@ -24,6 +24,10 @@ pub(crate) trait MoveFs {
     fn same_file(&self, a: &Path, b: &Path) -> bool;
     /// Rename `a` to `b`, failing (never replacing) when `b` exists.
     fn rename_no_replace(&self, a: &Path, b: &Path) -> std::io::Result<()>;
+    /// Rename a single directory entry in place, changing only its case.
+    fn respell(&self, a: &Path, b: &Path) -> std::io::Result<()> {
+        self.rename_no_replace(a, b)
+    }
     /// Copy `a` to a new file `b` (an independent copy, never a link), failing when `b` exists.
     fn copy_no_replace(&self, a: &Path, b: &Path) -> std::io::Result<()>;
     fn remove_file(&self, p: &Path) -> std::io::Result<()>;
@@ -123,19 +127,42 @@ impl MoveFs for RealFs {
         }
     }
 
+    fn respell(&self, a: &Path, b: &Path) -> std::io::Result<()> {
+        // A hard link or a symlink to the same inode is a distinct entry.
+        if !is_respelling(self, a, b) || (self.listed(a) && self.listed(b)) {
+            return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, b.display().to_string()));
+        }
+        std::fs::rename(a, b)
+    }
+
     fn rename_no_replace(&self, a: &Path, b: &Path) -> std::io::Result<()> {
         if self.exists(b) {
             return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, format!("{} already exists", b.display())));
         }
-        // A hard link fails when `b` exists — even if it appeared since the check above — so
-        // nothing is ever replaced. Volumes without hard links (FAT, some network shares) fall back
-        // to a plain rename after the check.
+        // A single no-replace rename has no crash window with two names and
+        // cannot clobber a file that arrives after the check above.
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            use rustix::fs::{CWD, RenameFlags, renameat_with};
+            match renameat_with(CWD, a, CWD, b, RenameFlags::NOREPLACE) {
+                Ok(()) => return Ok(()),
+                Err(rustix::io::Errno::XDEV) => return move_across_volumes(self, a, b),
+                Err(rustix::io::Errno::NOSYS | rustix::io::Errno::INVAL | rustix::io::Errno::NOTSUP) => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+        // Older systems and volumes without exclusive rename can still link exclusively.
         match std::fs::hard_link(a, b) {
             Ok(()) => std::fs::remove_file(a).inspect_err(|_| {
                 // both names are the same file: dropping the new one loses nothing
                 let _ = std::fs::remove_file(b);
             }),
+            Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => move_across_volumes(self, a, b),
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            Err(e) => Err(e),
+            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(e),
+            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
             Err(_) => std::fs::rename(a, b)
                 .or_else(|e| if e.kind() == std::io::ErrorKind::CrossesDevices { move_across_volumes(self, a, b) } else { Err(e) }),
         }
@@ -163,12 +190,11 @@ impl MoveFs for RealFs {
         if !checked.is_file() {
             return Err(std::io::Error::other(format!("{} is not a regular file", a.display())));
         }
-        let copied = (|| {
-            let mut from = open_regular(a, &checked)?;
-            let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&partial)?;
-            crate::import_move::copy_in_chunks(&mut from, &mut f)?;
-            f.sync_all()
-        })();
+        // Only clean up a partial we actually created. Another writer may have won the name.
+        let mut from = open_regular(a, &checked)?;
+        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&partial)?;
+        let copied = crate::import_move::copy_in_chunks(&mut from, &mut f).and_then(|_| f.sync_all());
+        drop(f);
         let placed = copied.and_then(|()| self.rename_no_replace(&partial, b));
         if placed.is_err() {
             let _ = std::fs::remove_file(&partial);
@@ -316,6 +342,13 @@ impl MoveFs for ListedSources<'_> {
         }
         moved
     }
+    fn respell(&self, a: &Path, b: &Path) -> std::io::Result<()> {
+        let moved = self.inner.respell(a, b);
+        if moved.is_ok() {
+            self.arrived(b);
+        }
+        moved
+    }
     fn copy_no_replace(&self, a: &Path, b: &Path) -> std::io::Result<()> {
         let copied = self.inner.copy_no_replace(a, b);
         if copied.is_ok() {
@@ -391,7 +424,7 @@ fn read_full(r: &mut impl std::io::Read, buf: &mut [u8]) -> std::io::Result<usiz
 }
 
 /// `from` → `to` differs only in letter case and `to` is that very file (a case-insensitive
-/// volume): the rename must go through a temporary name.
+/// volume): the host can change the spelling in one rename.
 pub(super) fn is_respelling(fs: &dyn MoveFs, from: &Path, to: &Path) -> bool {
     from != to && folded_path(&from.to_string_lossy()) == folded_path(&to.to_string_lossy()) && fs.exists(to) && fs.same_file(from, to)
 }
@@ -401,21 +434,10 @@ pub(super) fn folded_path(path: &str) -> String {
     if cfg!(windows) { path.replace('\\', "/").to_lowercase() } else { path.to_lowercase() }
 }
 
-/// Rename `a` to `b` without ever replacing a file; a change of letter case only goes through a
-/// unique temporary name so case-insensitive volumes see a real change.
+/// A temporary hop could strand an original or XMP under an untracked
+/// third name after a second failure. Use one host rename for a respelling.
 pub(super) fn move_one(fs: &dyn MoveFs, a: &Path, b: &Path) -> std::io::Result<()> {
-    if !is_respelling(fs, a, b) {
-        return fs.rename_no_replace(a, b);
-    }
-    let tmp = (0..1000u32)
-        .map(|k| a.with_file_name(format!(".lc-rename-{}-{k}", std::process::id())))
-        .find(|t| !fs.exists(t))
-        .ok_or_else(|| std::io::Error::other("no free temporary name"))?;
-    fs.rename_no_replace(a, &tmp)?;
-    fs.rename_no_replace(&tmp, b).map_err(|e| match fs.rename_no_replace(&tmp, a) {
-        Ok(()) => e,
-        Err(e2) => std::io::Error::other(format!("{e}; it could not be given its old name back either ({e2}): it is now {}", tmp.display())),
-    })
+    if is_respelling(fs, a, b) { fs.respell(a, b) } else { fs.rename_no_replace(a, b) }
 }
 
 #[cfg(all(test, unix))]

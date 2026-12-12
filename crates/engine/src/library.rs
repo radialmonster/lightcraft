@@ -38,14 +38,17 @@ use serde::{Deserialize, Serialize};
 
 use crate::{EngineError, LibrarySource, Result, Selection, Session};
 
+mod rename_recovery;
+
 /// Library directory name inside the user's Pictures folder.
 pub const DEFAULT_NAME: &str = "LightCraft Library";
 
 /// Whether `name` is one of a library folder's own files (`catalog.snap`, `catalog.log`, `catalog.lock`,
-/// `presets.json`, `view.json`, `prefs.json`), in any letter case.
+/// `presets.json`, `view.json`, `prefs.json`, `rename-pending.json`), in any letter case.
 pub fn is_own_file(name: &str) -> bool {
     [
         lightcraft_catalog::journal::SNAPSHOT,
+        rename_recovery::INTENT,
         lightcraft_catalog::journal::LOG,
         lightcraft_catalog::lock::LOCK,
         "presets.json",
@@ -177,6 +180,7 @@ pub struct Library {
     journal: Journal,
     /// presets.json, view.json, prefs.json.
     files: Box<dyn Store>,
+    rename_pending: bool,
     /// What happened when the catalog was loaded.
     pub report: LoadReport,
     /// Last persistence error (shown by the UI; ops stay pending and are retried).
@@ -1060,6 +1064,7 @@ impl Session {
         // (a damaged log is only part of "what the library was" when opening upgraded it, and the store keeps what an upgrade replaces: a library in this format that lost its log's tail was not upgraded, and the browser's store keeps no snapshot for the log to go with)
         let kept = kept_note(&report.kept, report.damaged.as_ref().filter(|_| report.upgraded_from.is_some() && report.kept_files));
         self.library = Some(Library {
+            rename_pending: false,
             dir,
             on_disk,
             journal,
@@ -1081,6 +1086,7 @@ impl Session {
             folder,
             lock: lock.take(),
         });
+        self.recover_file_moves();
         // forget untouched Local records of folders not browsed for a while (journaled at once)
         if self.forget_local_days > 0 {
             let plan = self.forget_local(false, None);
@@ -1196,6 +1202,21 @@ impl Session {
             self.pending_log.clear();
             lib.last_error = None;
         }
+        if lib.rename_pending {
+            // A queued append is not yet durable. Keep the recovery record until
+            // the log writer acknowledges both the operation and any corrections.
+            let flushed = lib.journal.flush();
+            lib.log_held = lib.journal.unwritten();
+            if let Err(e) = flushed {
+                lib.retry_at = Some(web_time::Instant::now() + RETRY_BACKOFF);
+                return Err(EngineError::NotSaved(e.to_string()));
+            }
+            // A stale record is harmless on reopen when paths already agree.
+            if let Err(e) = lib.files.remove(rename_recovery::INTENT) {
+                log::warn!("library: cannot clear completed rename: {e}");
+            }
+            lib.rename_pending = false;
+        }
         poll_compaction(lib);
         // Never snapshot mid-interaction: the catalog then holds an uncommitted preview value.
         // The snapshot is written by a worker thread (natively); appends go on meanwhile.
@@ -1263,7 +1284,7 @@ impl Session {
                 || !self.gps_unconfirmed.is_empty()
                 || !self.captured_unconfirmed.is_empty();
         // records the log's thread can't write: a snapshot (a fresh file holding everything) is due
-        let log_held = self.library.as_ref().is_some_and(|l| l.log_held.is_some());
+        let log_held = self.library.as_ref().is_some_and(|l| l.log_held.is_some() || l.rename_pending);
         if self.library.is_some() && (!self.pending_log.is_empty() || presets_unsaved || log_held) && !backing_off {
             let _ = self.persist();
         } else if let Some(lib) = self.library.as_mut() {
