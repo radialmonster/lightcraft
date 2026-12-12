@@ -78,16 +78,17 @@ fn retain_visible(selection: &mut Selection, visible: &HashSet<PhotoId>) {
 /// Its callers end an open edit (a slider drag) before their own change, as moving to the next
 /// photo does, so it is its own undo step and comes first.
 pub(crate) fn select_after_deletion(s: &mut Session, before: &[PhotoId]) {
+    let had_active = s.selection.active.is_some();
     let at = before.iter().position(|id| Some(*id) == s.selection.active);
     let visible = s.visible_shared().1;
     let remaining: HashSet<_> = visible.iter().copied().collect();
     retain_visible(&mut s.selection, &remaining);
-    if s.selection.active.is_none()
-        && let Some(at) = at
-    {
+    if s.selection.active.is_none() && had_active {
         // Keep culling near the deleted photo: next visible survivor, or the previous one at the end.
-        let neighbour = before.iter().skip(at.saturating_add(1)).chain(before.iter().take(at).rev()).find(|id| remaining.contains(id));
-        // A collapsed stack may reveal a member absent from the old order.
+        let neighbour =
+            at.and_then(|at| before.iter().skip(at.saturating_add(1)).chain(before.iter().take(at).rev()).find(|id| remaining.contains(id)));
+        // A collapsed stack may reveal a member absent from the old order, and an active photo a
+        // filter already hid had no place in it: either way the first photo shown.
         s.selection = neighbour.or_else(|| visible.first()).copied().map(Selection::single).unwrap_or_default();
     }
 }

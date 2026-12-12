@@ -305,3 +305,22 @@ fn redoing_album_removal_finishes_auto_sync_on_the_original_selection() {
     assert_eq!(exposure(&s, b), original);
     let _ = std::fs::remove_dir_all(folder);
 }
+
+/// The active photo a filter already hid has no place in the shown order: removing it from the
+/// album still lands on a photo shown, and undo under the same filter keeps one.
+#[test]
+fn removing_an_active_photo_hidden_by_the_filter_selects_a_shown_one() {
+    let (mut s, folder, album, ids) = imported("hidden-active");
+    s.execute("library.source", &json!({"kind":"album","id":album})).unwrap();
+    s.execute("photo.rate", &json!({"ids":[ids[1], ids[2]],"rating":5})).unwrap();
+    s.selection = Selection::single(ids[0]);
+    s.execute("library.filter", &json!({"rating":5})).unwrap();
+    assert!(!s.visible().contains(&ids[0]));
+    assert_eq!(s.selection.active, Some(ids[0]), "the filter keeps the hidden selection");
+    s.execute("album.removePhotos", &json!({})).unwrap();
+    let first = s.visible_cloned()[0];
+    assert_eq!(s.selection, Selection::single(first));
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(s.selection, Selection::single(first));
+    let _ = std::fs::remove_dir_all(folder);
+}
