@@ -368,3 +368,24 @@ fn inverted_groups_survive_component_edits_and_reload() {
     let mask = active_dev(&s).masks.remove(0);
     assert!(mask.inverted_prefixes.is_empty() && !mask.invert);
 }
+
+#[test]
+fn inverted_radial_component_matches_an_explicit_component_inversion() {
+    use lightcraft_pipeline::{geometry::Frame, masks::evaluate_one};
+    use lightcraft_raster::{Plane, Rgb32f};
+    let frame = Frame::new(20, 20, &Default::default(), true);
+    for op in ["add", "subtract", "intersect"] {
+        let render = |direct: bool| {
+            let mut s = Session::with_demo();
+            s.execute("mask.add", &json!({"kind":"linear"})).unwrap();
+            s.execute("mask.invert", &json!({})).unwrap();
+            s.execute("mask.addComponent", &json!({"kind":"radial","op":op,"invert":direct})).unwrap();
+            if !direct {
+                s.execute("mask.component", &json!({"component":1,"action":"invert"})).unwrap();
+            }
+            let mask = &active_dev(&s).masks[0];
+            evaluate_one(mask, &frame, 20, 20, &Rgb32f::new(20, 20), &Plane::new(20, 20), 0.0, None).data
+        };
+        assert!(render(true) == render(false), "{op} inverted the radial twice");
+    }
+}

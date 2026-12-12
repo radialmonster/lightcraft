@@ -424,6 +424,46 @@ fn brush_and_subtract() {
     assert!(a.get(40, 5) < 0.01);
 }
 
+/// A saved whole-mask complement stays last until another component is added.
+/// Exercise both component inversions independently of both mask inversions.
+#[test]
+fn visible_selection_algebra_at_fractional_coverage() {
+    let f = frame(8, 8);
+    let img = Rgb32f::new(8, 8);
+    let l = Plane::new(8, 8);
+    let gradient = |end, invert, op| MaskComponent { name: None, op, invert, shape: MaskShape::Linear { start: Point::new(0.0, 0.0), end } };
+    let x = Point::new(1.0, 0.0);
+    let y = Point::new(0.0, 1.0);
+    let eval = |m: &Mask| evaluate_one(m, &f, 8, 8, &img, &l, 0.0, None).data;
+    let combine = |op, a: f32, c: f32| match op {
+        MaskOp::Add => a.max(c),
+        MaskOp::Subtract => a * (1.0 - c),
+        MaskOp::Intersect => a * c,
+    };
+    let flip = |b, v: f32| if b { 1.0 - v } else { v };
+    for old_op in [MaskOp::Add, MaskOp::Subtract, MaskOp::Intersect] {
+        for op in [MaskOp::Add, MaskOp::Subtract, MaskOp::Intersect] {
+            for bits in 0..32 {
+                let flag = |i: u32| bits & (1 << i) != 0;
+                let mut m =
+                    Mask { components: vec![gradient(x, flag(0), MaskOp::Add), gradient(y, flag(1), old_op)], invert: flag(2), ..Default::default() };
+                let old = eval(&m);
+                m.append_component(gradient(x, flag(3), op));
+                m.invert = flag(4);
+                m.adjust.amount = 65.0;
+                for (i, got) in eval(&m).into_iter().enumerate() {
+                    let a = 1.0 - smooth(0.0, 1.0, ((i % 8) as f32 + 0.5) / 8.0);
+                    let b = 1.0 - smooth(0.0, 1.0, ((i / 8) as f32 + 0.5) / 8.0);
+                    let before = flip(flag(2), combine(old_op, flip(flag(0), a), flip(flag(1), b)));
+                    assert_eq!(old[i], before);
+                    let expected = flip(flag(4), combine(op, before, flip(flag(3), a))) * 0.65;
+                    assert!((got - expected).abs() < 1e-6, "{old_op:?} {op:?} {bits} {i}: {got} vs {expected}");
+                }
+            }
+        }
+    }
+}
+
 /// #518: holding the brush still adds no coverage. A press plus any number of stationary
 /// pointer samples paints exactly the single dab of the press, whatever the frame rate.
 #[test]

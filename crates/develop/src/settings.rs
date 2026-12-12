@@ -1313,6 +1313,12 @@ impl Default for Mask {
 }
 
 impl Mask {
+    /// Only boundaries between existing components have meaning. A stale entry
+    /// at the end of an imported mask must not spring into effect on a later Add.
+    pub(crate) fn retain_interior_inversions(&mut self) {
+        self.inverted_prefixes.retain(|&n| n > 0 && n < self.components.len());
+    }
+
     /// Add a shape to the visible selection. Inversion belongs to the expression
     /// built so far: max(1-a, c) differs from both 1-max(a,c) and 1-a*(1-c).
     pub fn append_component(&mut self, component: MaskComponent) {

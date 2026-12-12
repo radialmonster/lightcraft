@@ -29,7 +29,9 @@ fn shape_from(kind: &str, p: &Value, c: &str) -> Result<MaskShape> {
             ry: f64_or(p, "ry", 0.16),
             angle: f64_or(p, "angle", 0.0),
             feather: f64_or(p, "feather", 50.0),
-            invert: bool_or(p, "invert", false),
+            // An added component already consumes this flag on MaskComponent.
+            // Only a standalone radial stores it on the shape itself.
+            invert: c == "mask.add" && bool_or(p, "invert", false),
         },
         "sky" => MaskShape::Sky,
         "subject" => MaskShape::Subject,
@@ -290,7 +292,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Add/Subtract/Intersect Mask",
             [],
             None,
-            "{id?: maskId, op: add|subtract|intersect, kind, ...shape params}",
+            "{id?: maskId, op: add|subtract|intersect, invert?: bool, kind, ...shape params}",
             has_active,
             |s, p| {
                 let kind = str_param(p, "kind").unwrap_or("brush").to_string();

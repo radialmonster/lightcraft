@@ -119,6 +119,9 @@ impl DevelopSettings {
     /// is clipped to the photo first; a turned crop may reach past 0..1 and is bounded where the photo's size is known
     /// (`CropGeometry::bounded`, applied by the pipeline).
     fn keep_in_range(&mut self, before: &DevelopSettings) {
+        for mask in &mut self.masks {
+            mask.retain_interior_inversions();
+        }
         for c in controls::CONTROLS {
             if let Some(v) = controls::get(self, c.id) {
                 controls::set(self, c.id, v);

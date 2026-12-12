@@ -268,6 +268,50 @@ fn typical(s: &mut DevelopSettings) {
     s.detail.sharpen_amount = 40.0;
 }
 
+#[test]
+fn inverted_prefixes_match_cpu_with_brush_and_ranges() {
+    if !gpu() {
+        return;
+    }
+    let src = scene(0, 160, 96);
+    let req = RenderRequest::fit(160, 96);
+    let component = |shape, op, invert| MaskComponent { name: None, op, invert, shape };
+    for op in [MaskOp::Add, MaskOp::Subtract, MaskOp::Intersect] {
+        for invert in [false, true] {
+            let mut s = DevelopSettings::default();
+            let mut m = Mask {
+                id: 1,
+                invert: true,
+                refine: 32.0,
+                components: vec![component(MaskShape::Linear { start: Point::new(0.0, 0.0), end: Point::new(1.0, 0.0) }, MaskOp::Add, false)],
+                ..Default::default()
+            };
+            m.adjust.exposure = 1.5;
+            m.adjust.amount = 72.0;
+            m.append_component(component(
+                MaskShape::Brush {
+                    strokes: vec![BrushStroke {
+                        points: vec![Point::new(0.35, 0.35), Point::new(0.65, 0.65)],
+                        size: 0.15,
+                        feather: 60.0,
+                        flow: 40.0,
+                        ..Default::default()
+                    }],
+                },
+                op,
+                invert,
+            ));
+            m.invert = true;
+            m.append_component(component(MaskShape::LuminanceRange { lo: 0.3, hi: 0.65, lo_feather: 0.2, hi_feather: 0.15 }, op, !invert));
+            m.invert = invert;
+            m.append_component(component(MaskShape::ColorRange { samples: vec![[0.6, -0.05, -0.08]], refine: 50.0 }, op, invert));
+            m.invert = !invert;
+            s.masks.push(m);
+            check(&format!("prefixes {op:?} {invert}"), &src, &SourceInfo::default(), &s, &req);
+        }
+    }
+}
+
 /// Issue #960: a preview's noise reduction works in the original's pixels (a smaller radius, a
 /// smaller `eps`, faded below one pixel). The GPU takes the same parameters (`local::nr_params`).
 #[test]
