@@ -156,9 +156,10 @@ pub(crate) fn cap_for(w: usize, h: usize) -> usize {
     usize::try_from(MAX_ALPHA_BYTES / plane).unwrap_or(usize::MAX).max(1)
 }
 
-/// How many masks of a `w` × `h` render of `frame` are evaluated (the first ones, in order). The cap is defined on the
-/// frame's full output size, so a preview or window applies the same masks as the export; the alpha-plane byte bound is
-/// then enforced separately on the window actually rendered (never tighter than the full frame's, as a window is no larger).
+/// How many visible, nonempty masks to evaluate, in order, for this output.
+/// A zoom window shares its full output's limit, even when enlarged for blur reads.
+/// A separately fitted preview and export can have different output sizes and thus
+/// different limits (#5527). The rendered region must also fit the plane budget.
 pub fn max_masks(frame: &Frame, w: usize, h: usize) -> usize {
     let full = frame.view.map_or(cap_for(w, h), |v| cap_for(v.full_w as usize, v.full_h as usize));
     full.min(cap_for(w, h))
