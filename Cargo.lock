@@ -5733,6 +5733,7 @@ dependencies = [
  "chrono",
  "crc32fast",
  "dhat",
+ "libc",
  "lightcraft-develop",
  "lightcraft-geom",
  "lightcraft-meta",
@@ -6073,6 +6074,7 @@ name = "lightcraft-preview"
 version = "0.22.0"
 dependencies = [
  "craft-image-codecs",
+ "libc",
  "lightcraft-raster",
  "log",
  "siphasher",

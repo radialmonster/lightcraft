@@ -89,6 +89,29 @@ fn lru_evicts_least_recent_by_cost() {
     assert!(l.is_empty());
 }
 
+#[cfg(unix)]
+#[test]
+fn disk_cache_misses_a_fifo_without_a_writer() {
+    use std::os::unix::fs::OpenOptionsExt;
+    let dir = temp_dir("fifo");
+    let cache = DiskCache::new(&dir, 40_000);
+    let key = hash_bytes(b"fifo");
+    let hex = key.to_string();
+    let shard = dir.join(&hex[..2]);
+    std::fs::create_dir_all(&shard).unwrap();
+    let fifo = shard.join(format!("{hex}.{}", disk::EXT));
+    assert!(std::process::Command::new("mkfifo").arg(&fifo).status().unwrap().success());
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || tx.send(cache.get(key).is_none()).unwrap());
+    let result = rx.recv_timeout(std::time::Duration::from_secs(5));
+    if result.is_err() {
+        // Release a blocked open on regression without waiting for a reader ourselves.
+        let _ = std::fs::OpenOptions::new().write(true).custom_flags(libc::O_NONBLOCK).open(&fifo);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+    assert!(result.expect("waited for a FIFO writer"));
+}
+
 #[test]
 fn disk_cache_roundtrip_and_prune() {
     let dir = temp_dir("disk");
