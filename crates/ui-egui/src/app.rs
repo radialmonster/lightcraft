@@ -28,6 +28,12 @@ pub(crate) fn install_runtime(ctx: &egui::Context) -> Result<(), String> {
     install_runtime_for_host(ctx, ShellInfo::default(), false)
 }
 
+/// [`install_runtime`] for another shell, as a web or Wayland window senses it.
+#[cfg(test)]
+pub(crate) fn install_runtime_with(ctx: &egui::Context, shell: ShellInfo) -> Result<(), String> {
+    install_runtime_for_host(ctx, shell, false)
+}
+
 /// Installs the runtime once per context, with egui's wheel modifiers and the menu service the host provides.
 fn install_runtime_for_host(ctx: &egui::Context, mut shell: ShellInfo, native_menu: bool) -> Result<(), String> {
     if !native_menu {
