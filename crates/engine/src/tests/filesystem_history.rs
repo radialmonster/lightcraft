@@ -549,7 +549,7 @@ fn merged_rename_failure_keeps_rolled_back_photo_identity() {
 
 /// A step of history that renames a file and then fails part-way in the catalog, with the file then refusing to go
 /// back, still hands what is left of its rollback to the other stack, and the journal says what the catalog now holds.
-/// (Where the file stayed is not followed: that is as it is for a step that fails whole.)
+/// A successful catalog inverse needs a separate correction when its file stays moved.
 #[test]
 fn a_partly_applied_step_whose_files_cannot_be_moved_back_keeps_what_is_left_of_it() {
     use crate::rename::tests::FakeFs;
@@ -603,6 +603,7 @@ fn a_partly_applied_step_whose_files_cannot_be_moved_back_keeps_what_is_left_of_
         assert!(error.to_string().contains("could not all be moved back"), "{error}");
         let (this, other) = if redo { (&s.redo, &s.undo) } else { (&s.undo, &s.redo) };
         assert_eq!((this.len(), other.len()), (0, 1), "what is left of the step goes to the other stack");
+        assert_eq!(file_source(&s, 1), "/p/renamed.jpg");
         let torn = s.catalog.to_snapshot();
         let replayed = {
             let mut again = memory_library(&store);
@@ -808,4 +809,100 @@ fn a_refused_rename_whose_files_cannot_all_go_back_keeps_the_stranded_sidecar_re
     let error = slash(&s.apply_rename_with(&fs, &plans).unwrap_err().to_string());
     assert!(error.contains("the renamed files could not all be moved back"), "{error}");
     assert_eq!(s.pending_sidecar_repairs.len(), 1, "the stranded sidecar is kept for a repair: {error}");
+}
+
+/// #4819: a successful catalog inverse disappears from the remaining rollback,
+/// even when its file cannot return. Check a rename and both history directions.
+#[test]
+fn partial_rollback_follows_a_stranded_original_and_recovers_it() {
+    use crate::rename::tests::FakeFs;
+
+    for command in ["rename", "undo", "redo"] {
+        let store = lightcraft_catalog::MemStore::new();
+        let mut s = memory_library(&store);
+        let fs = FakeFs::new(false, &[("/p/a.jpg", "A"), ("/p/c.jpg", "C"), ("/p/e.jpg", "E")]);
+        let before = fs.listing();
+        let path = |name: &str| format!("/p/{name}").replace('/', std::path::MAIN_SEPARATOR_STR);
+        let rows = [(1, "a.jpg", "a.jpg", "b.jpg"), (2, "c.jpg", "", "d.jpg"), (3, "e.jpg", "e.jpg", "")];
+        for (id, from, name, _) in rows {
+            let photo = Photo::new(PhotoId(id), Source::File { path: path(from) }, name, "JPEG", 16, 16, "");
+            s.commit("Photo", Op::AddPhoto { photo: Box::new(photo) }).unwrap();
+        }
+        // This copy's SetFile is after the rejected op. It never ran, but
+        // its original moved and the copy must follow it in both directions.
+        let mut copy = (**s.catalog.photo(PhotoId(1)).unwrap()).clone();
+        copy.id = PhotoId(4);
+        copy.copy_of = Some(PhotoId(1));
+        s.commit("Copy", Op::AddPhoto { photo: Box::new(copy) }).unwrap();
+        s.persist().unwrap();
+        s.undo.clear();
+        // The third name fails. Only photo 2's inverse fails (empty old name).
+        // File C returns, A cannot, and undoing C's return also fails.
+        *fs.fail_renames.borrow_mut() = vec![3, 4];
+        let plans = rows.map(|(id, from, name, to)| crate::rename::RenamePlan {
+            id,
+            from: name.into(),
+            to: to.into(),
+            from_path: Some(path(from)),
+            to_path: Some(path(if to.is_empty() { from } else { to })),
+        });
+        let error = if command == "rename" {
+            s.execute_fn("photo.rename", |s| Ok(json!(s.apply_rename_with(&fs, &plans)?))).unwrap_err()
+        } else {
+            let mut ops: Vec<_> = plans
+                .into_iter()
+                .map(|p| Op::SetFile { id: PhotoId(p.id), file_name: p.to, source: Source::File { path: p.to_path.unwrap() } })
+                .collect();
+            ops.push(Op::SetFile { id: PhotoId(4), file_name: "b.jpg".into(), source: Source::File { path: path("b.jpg") } });
+            let entry = crate::UndoEntry {
+                label: "Rename".into(),
+                op: Op::Batch { ops },
+                folder: None,
+                retry_inverse: vec![],
+                retry_sidecars: vec![],
+                stem_shares: Default::default(),
+            };
+            if command == "undo" {
+                s.undo.push(entry);
+            } else {
+                s.redo.push(entry);
+            }
+            file_history_step(&mut s, &fs, command == "redo").unwrap_err()
+        };
+        assert!(error.to_string().contains("could not all be moved back"), "{error}");
+        assert!(fs.listing().contains(&("/p/b.jpg".into(), "A".into())));
+        assert_eq!(file_source(&s, 1), "/p/b.jpg", "{command}: follow the stranded file");
+        assert_eq!(file_source(&s, 4), "/p/b.jpg");
+        assert_file_catalog_and_journal(&s, &fs, &store);
+        file_history_step(&mut s, &fs, command == "undo").unwrap();
+        assert_eq!(fs.listing(), before);
+        assert_eq!(file_source(&s, 1), "/p/a.jpg");
+        assert_eq!(file_source(&s, 2), "/p/c.jpg");
+        assert_eq!(file_source(&s, 4), "/p/a.jpg");
+        assert_eq!(memory_library(&store).catalog.to_snapshot(), s.catalog.to_snapshot());
+    }
+}
+
+/// A wholly rejected catalog change has no recovery step to extend. If
+/// physical compensation fails it needs an undoable, journaled correction.
+#[test]
+fn refused_catalog_rename_with_stranded_file_can_be_undone() {
+    use crate::rename::tests::FakeFs;
+    let store = lightcraft_catalog::MemStore::new();
+    let mut s = memory_library(&store);
+    let fs = FakeFs::new(false, &[("/p/a.jpg", "A")]);
+    let before = fs.listing();
+    let photo = Photo::new(PhotoId(1), Source::File { path: "/p/a.jpg".into() }, "a.jpg", "JPEG", 16, 16, "");
+    s.commit("Photo", Op::AddPhoto { photo: Box::new(photo) }).unwrap();
+    s.persist().unwrap();
+    s.undo.clear();
+    let mut plans = s.plan_rename_with(&fs, &[PhotoId(1)], "Trip", 1);
+    plans[0].to.clear();
+    *fs.fail_renames.borrow_mut() = vec![1];
+    s.execute_fn("photo.rename", |s| Ok(json!(s.apply_rename_with(&fs, &plans)?))).unwrap_err();
+    assert_ne!(fs.listing(), before);
+    assert_file_catalog_and_journal(&s, &fs, &store);
+    file_history_step(&mut s, &fs, false).unwrap();
+    assert_eq!(fs.listing(), before);
+    assert_file_catalog_and_journal(&s, &fs, &store);
 }

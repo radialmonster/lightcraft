@@ -1363,16 +1363,19 @@ impl Session {
                     // the step changed the catalog in part: the journal has to say so
                     self.pending_log.push(entry.op.clone());
                 }
-                let back: Vec<(String, String)> = moves.iter().rev().map(|(a, b)| (b.clone(), a.clone())).collect();
-                let moved_back = rename::move_all_shared(fs, &back, &shares);
+                let (moved_back, mut corrections) = self.move_back_after_rejection(fs, &moves, &shares, rename::file_sources(op), false);
                 // (what is left of a rollback that failed part-way must follow the files as far as they went back,
                 // not move them again)
                 let e = match e {
                     EngineError::Catalog(CatalogError::PartlyApplied { cause, remaining }) => EngineError::Catalog(CatalogError::PartlyApplied {
                         cause,
-                        remaining: Box::new(rename::rest_after_move_back(*remaining, &moved_back)),
+                        remaining: Box::new(rename::rest_after_move_back(*remaining, &moved_back, corrections)),
                     }),
-                    e => e,
+                    e => {
+                        corrections.append(&mut entry.retry_inverse);
+                        entry.retry_inverse = corrections;
+                        e
+                    }
                 };
                 if let Err(mut be) = moved_back {
                     entry.retry_sidecars.append(&mut be.pending_sidecars);

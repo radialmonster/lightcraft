@@ -455,7 +455,7 @@ pub(crate) fn move_all_shared(fs: &dyn MoveFs, moves: &[(String, String)], share
 /// [`move_all_shared`] on the moves back): the `SetFile`s of a photo whose file did go back become `Relink`s, the same
 /// change to the catalog that moves no file; those of a photo whose file stayed where it went keep moving it. A photo is
 /// judged by the path its last `SetFile` points to, as `Session::file_moves` plans its move.
-pub(crate) fn rest_after_move_back(rest: Op, moved_back: &std::result::Result<(), BatchMoveError>) -> Op {
+pub(crate) fn rest_after_move_back(rest: Op, moved_back: &std::result::Result<(), BatchMoveError>, mut corrections: Vec<Op>) -> Op {
     fn targets<'a>(op: &'a Op, out: &mut HashMap<PhotoId, &'a str>) {
         match op {
             Op::Batch { ops } => ops.iter().for_each(|op| targets(op, out)),
@@ -483,7 +483,17 @@ pub(crate) fn rest_after_move_back(rest: Op, moved_back: &std::result::Result<()
         })
         .map(|(id, _)| id)
         .collect();
-    rewrite(rest, &back)
+    let rest = rewrite(rest, &back);
+    // Undo the path corrections first. These files are still at the new
+    // paths and must move, even though their original inverses succeeded.
+    if corrections.is_empty() {
+        return rest;
+    }
+    match rest {
+        Op::Batch { ops } => corrections.extend(ops),
+        op => corrections.push(op),
+    }
+    Op::Batch { ops: corrections }
 }
 
 /// Final `SetFile` per photo (nested batches included), filtered by destination only afterward.
