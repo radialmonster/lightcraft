@@ -682,12 +682,13 @@ pub(crate) fn finish_with<T: Copy + Default + Send>(
             // A colour probe uses the same resolved ops, truncated at its target.
             // Only the B&W mix follows the mask's saturation and hue.
             if let Stop::Color(input) = stop {
-                let rgb = match input {
+                let value = match input {
                     crate::colorops::ColorInput::Mixer => d,
                     crate::colorops::ColorInput::Point => fp.ops.apply(d, 0.0, 0.0),
-                    crate::colorops::ColorInput::Bw => fp.ops.apply(d, l_sat, l_hue),
+                    // The B&W probe needs the band angle even at zero chroma.
+                    crate::colorops::ColorInput::Bw => fp.ops.bw_input(d, l_sat, l_hue),
                 };
-                *px = store(vx_u + x, vy_u + y, rgb);
+                *px = store(vx_u + x, vy_u + y, value);
                 continue;
             }
             d = fp.ops.apply(d, l_sat, l_hue);
