@@ -3162,8 +3162,7 @@ fn empty_recently_deleted_rechecks_the_source_count() {
     crate::menubar::run_item(&mut h.app, "library.emptyRecentlyDeleted", json!({})).unwrap();
     h.settle(SETTLE);
     assert!(matches!(h.app.ui.dialog, Some(crate::state::Dialog::EmptyRecentlyDeleted { files: 1, .. })));
-    let shows =
-        |h: &Headless, text: &str| h.view.shapes.iter().any(|s| matches!(&s.shape, egui::epaint::Shape::Text(t) if t.galley.job.text.contains(text)));
+    let shows = |h: &Headless, text: &str| h.painted_text().iter().any(|t| t.contains(text));
     assert!(shows(&h, "No files will be deleted"));
     assert!(!shows(&h, "file manager"));
 
