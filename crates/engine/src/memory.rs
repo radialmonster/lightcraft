@@ -275,7 +275,8 @@ pub fn set_release_hook(f: fn()) {
 // The frontend owns the view caches. Keep only weak handles for the idle memory trim.
 static VIEWS: Mutex<Vec<std::sync::Weak<lightcraft_pipeline::StageCache>>> = Mutex::new(Vec::new());
 
-pub(crate) fn track_stages(stages: &std::sync::Arc<lightcraft_pipeline::StageCache>) {
+/// Register a view in this engine instance for budget and idle trims, including worker-owned views.
+pub fn track_stages(stages: &std::sync::Arc<lightcraft_pipeline::StageCache>) {
     let mut views = VIEWS.lock().unwrap_or_else(|e| e.into_inner());
     views.retain(|v| v.strong_count() != 0);
     let view = std::sync::Arc::downgrade(stages);

@@ -105,7 +105,7 @@ impl CameraColor {
     }
 }
 
-/// Exact decode identity. The content is the engine's Hash128 payload, without a dependency on preview.
+/// Decode identity for finding candidates across allocations. The content is the engine's Hash128 payload, without a dependency on preview.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SourceKey {
     pub content: u128,
@@ -402,18 +402,33 @@ struct Measurement<K, V> {
 type Memo<K, V> = Mutex<Option<Measurement<K, V>>>;
 
 impl<K: PartialEq, V: Clone> Measurement<K, V> {
+    fn bytes(&self) -> usize {
+        size_of_val(self)
+            + self.key.as_ref().map_or(0, |k| {
+                k.camera_profile.as_ref().map_or(0, String::capacity) + k.denoise.as_ref().map_or(0, |(product, _)| product.capacity())
+            })
+    }
+
     fn get(memo: &Memo<K, V>, src: &Arc<Rgb32f>, info: &SourceInfo, inputs: K, measure: impl FnOnce() -> V) -> V {
         let source = Arc::downgrade(src);
         let lock = || memo.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(m) = lock().as_ref()
-            && m.inputs == inputs
-            && m.key == info.source_key
-            && (m.key.is_some() || m.source.ptr_eq(&source))
-        {
-            return m.value.clone();
-        }
-        // Analysis can run parallel image operations. Never hold the lock across them.
-        let value = measure();
+        let candidate = {
+            let memo = lock();
+            if let Some(m) = memo.as_ref().filter(|m| m.inputs == inputs && m.key == info.source_key) {
+                if m.source.ptr_eq(&source) {
+                    return m.value.clone();
+                }
+                m.key.as_ref().and_then(|_| m.source.upgrade()).map(|old| (old, m.value.clone()))
+            } else {
+                None
+            }
+        };
+        // An unhashed file replaced in place can have the same catalog key. Verify a different
+        // allocation outside the lock and remember it so subsequent renders stay constant time.
+        let value = match candidate {
+            Some((old, value)) if old == *src => value,
+            _ => measure(),
+        };
         *lock() = Some(Self { source, key: info.source_key.clone(), inputs, value: value.clone() });
         value
     }
@@ -497,7 +512,7 @@ impl StageCache {
         self.ext.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|e| e.clone().downcast::<T>().ok())
     }
 
-    /// Bytes of the intermediate images held (each buffer counted once). The sources they were
+    /// Bytes of the measurements and intermediate images held (each buffer counted once). The sources they were
     /// made from are not held, so they are not counted, except one kept with [`Self::keep_source`].
     pub fn bytes(&self) -> usize {
         fn size<T>(i: &lightcraft_raster::Image<T>) -> usize {
@@ -525,7 +540,11 @@ impl StageCache {
                 add(Arc::as_ptr(p) as usize, size(p));
             }
         }
+        if let Some(m) = self.ca.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            total += m.bytes();
+        }
         if let Some(m) = self.upright.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            total += m.bytes() + size_of::<upright::Analysis>();
             total += (m.value.vertical.capacity() + m.value.horizontal.capacity()) * size_of::<upright::Segment>();
         }
         total + self.proxies.bytes()

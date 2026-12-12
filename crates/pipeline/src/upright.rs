@@ -911,27 +911,33 @@ pub fn analyze_plane_at(lum: &Plane, size: usize) -> Analysis {
 /// The inputs to Frame::with_lens and automatic CA after analysis_luminance resets geometry and crop.
 #[derive(Debug, PartialEq)]
 pub(crate) struct AnalysisKey {
-    size: (usize, usize),
     orientation: lightcraft_geom::Orientation,
-    lens: Option<lightcraft_develop::EmbeddedLens>,
-    enabled: bool,
-    profile: bool,
     remove_ca: bool,
-    corrections: [u64; 7],
+    warp: crate::optics::Warp,
 }
 
 pub(crate) fn analysis_key(src: &Rgb32f, info: &SourceInfo, s: &DevelopSettings) -> AnalysisKey {
-    let o = &s.optics;
-    AnalysisKey {
-        size: (src.width, src.height),
-        orientation: s.orientation,
-        lens: info.lens,
-        enabled: s.section_enabled("optics"),
-        profile: o.lens_profile,
-        remove_ca: o.remove_ca,
-        corrections: [o.distortion, o.vignetting, o.vignetting_midpoint, o.ca_red, o.ca_blue, o.profile_distortion, o.profile_vignetting]
-            .map(f64::to_bits),
+    // Orientation and source size determine the reorientation. Keep only active corrections.
+    let mut warp = crate::optics::Warp::from_settings(src.width as f64, src.height as f64, s, info.lens.as_ref());
+    if warp.vig_stops == 0.0 {
+        warp.vig_power = 0.0;
     }
+    if let Some(lens) = &mut warp.lens {
+        lens.source = Default::default();
+        if warp.lens_dist == 0.0 || (lens.warp.is_none() && !lens.has_stages()) {
+            warp.lens_dist = 0.0;
+            lens.warp = None;
+            lens.stages = Default::default();
+        }
+        if warp.lens_vig == 0.0 || lens.vignette.is_none() {
+            warp.lens_vig = 0.0;
+            lens.vignette = None;
+        }
+        if warp.lens_dist == 0.0 && warp.lens_vig == 0.0 {
+            warp.lens = None;
+        }
+    }
+    AnalysisKey { orientation: s.orientation, remove_ca: s.section_enabled("optics") && s.optics.remove_ca, warp }
 }
 
 /// The image an analysis reads: the lens-corrected source (optics applied, no perspective or crop)

@@ -674,7 +674,9 @@ fn auto_straighten_takes_the_roll_from_converging_verticals() {
 #[test]
 fn the_analysis_cache_tells_lenses_and_optics_apart() {
     let src = tilted_scene(2.0, 30.0);
-    let s = DevelopSettings::default();
+    let mut s = DevelopSettings::default();
+    s.optics.lens_profile = true;
+    s.optics.distortion = 20.0;
     let plain = SourceInfo::default();
     let vignette = lightcraft_develop::EmbeddedVignette::default();
     let lens =
@@ -686,6 +688,16 @@ fn the_analysis_cache_tells_lenses_and_optics_apart() {
     off.disabled_sections.push("optics".into());
     assert!(!off.section_enabled("optics"));
     assert_ne!(key(&src, &plain, &s), key(&src, &plain, &off), "the optics section off");
+    let disabled = key(&src, &plain, &off);
+    off.optics.remove_ca = true;
+    assert_eq!(disabled, key(&src, &lens, &off));
+    s.optics.lens_profile = false;
+    let manual = key(&src, &plain, &s);
+    s.optics.profile_distortion = 12.0;
+    s.optics.vignetting_midpoint = 75.0;
+    assert_eq!(manual, key(&src, &lens, &s));
+    s.optics.vignetting = 10.0;
+    assert_ne!(manual, key(&src, &lens, &s));
 }
 
 /// A ceremony aisle under a pavilion, shot from below and slightly rolled. Two thick white posts,

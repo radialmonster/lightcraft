@@ -1,5 +1,23 @@
 use super::*;
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_rebuilt_smart_preview_cannot_reuse_the_originals_measurement_key() {
+    let dir = crate::tests_xmp::temp_dir("measure");
+    let path = dir.join("proxy.lcsp");
+    let load = |v| {
+        let image = Rgb32f::from_fn(64, 48, |_, _| [v; 3]);
+        std::fs::write(&path, crate::smart::encode(&image, None).unwrap()).unwrap();
+        crate::smart::load(&path).unwrap()
+    };
+    let a = load(0.1);
+    let b = load(0.7);
+    std::fs::remove_dir_all(dir).unwrap();
+    assert_ne!(a.image, b.image);
+    let key = |s: &DecodedSource| s.measurement_key(Hash128(1), &s.image, 0.0);
+    assert!(key(&a).is_none() || key(&a) != key(&b));
+}
+
 /// A loupe job with a display fit returns its image shrunk to the drawn size, aspect kept;
 /// a draft, and a render no larger than the drawn size, are left as rendered.
 #[test]

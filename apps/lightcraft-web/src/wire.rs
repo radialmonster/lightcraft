@@ -214,18 +214,24 @@ impl WorkerCore {
             None => src,
         };
         let info = src.info_or(job.info());
+        let stages = job.stages.as_ref().map(|view| {
+            self.stages
+                .entry(view.clone())
+                .or_insert_with(|| {
+                    let cache = Arc::new(StageCache::default());
+                    lightcraft_engine::memory::track_stages(&cache);
+                    cache
+                })
+                .clone()
+        });
         if let Some(input) = job.curve_input {
-            let stages = job.stages.as_ref().map(|view| self.stages.entry(view.clone()).or_default().clone());
             // (checks the brush budget at the diagnostic's own size, so an over-budget mask fails as below)
             return lightcraft_engine::pipeline::curve_input::render(&src.image, &info, &job.settings, &job.request(), stages.as_deref(), input);
         }
         // an over-budget brush mask is an error for the caller, not a preview missing its later strokes
         lightcraft_engine::pipeline::check_brush_budget(&src.image, &info, &job.settings, &job.request())?;
-        let mut rendered = match &job.stages {
-            Some(view) => {
-                let st = self.stages.entry(view.clone()).or_default().clone();
-                lightcraft_engine::pipeline::render_cached(&src.image, &info, &job.settings, &job.request(), &st)
-            }
+        let mut rendered = match stages {
+            Some(st) => lightcraft_engine::pipeline::render_cached(&src.image, &info, &job.settings, &job.request(), &st),
             None => lightcraft_engine::pipeline::render(&src.image, &info, &job.settings, &job.request()),
         };
         // an HDR edit's histogram shows its HDR range (as on native)
@@ -523,6 +529,21 @@ mod tests {
         v.as_object_mut().unwrap().remove("window");
         let old: WireJob = serde_json::from_value(v).unwrap();
         assert_eq!(old.request().window, None);
+    }
+
+    #[test]
+    fn worker_releases_view_measurements_on_memory_trim() {
+        let mut session = Session::with_demo();
+        let id = session.active().unwrap();
+        let job = session.thumb_job(id, 128).unwrap().with_stages(Default::default());
+        let mut wire = WireJob::from_job(&job, false, "Main");
+        Arc::make_mut(&mut wire.settings).optics.remove_ca = true;
+        let mut core = WorkerCore::default();
+        core.render(&wire, None).unwrap();
+        let cache = &core.stages["Main"];
+        let before = cache.bytes();
+        lightcraft_engine::memory::release();
+        assert!(cache.bytes() < before);
     }
 
     #[test]

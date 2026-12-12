@@ -658,7 +658,9 @@ pub fn mark_source_checked(dir: &Path) -> Result<(), String> {
 pub fn load(path: &Path) -> Result<crate::media::DecodedSource, String> {
     let b = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
     decode(&b).map(|(image, camera_tone, info)| crate::media::DecodedSource {
-        decode_edge: Some(image.width.max(image.height)),
+        // A rebuild can bake different outlier removal into the same size and original key.
+        // Keep these measurements local to the decoded proxy allocation.
+        decode_edge: None,
         image: Arc::new(image),
         info,
         camera_tone,

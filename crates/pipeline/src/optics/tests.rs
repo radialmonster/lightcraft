@@ -282,6 +282,15 @@ fn whole_frame_measurements_follow_the_decode_and_clear_with_the_view() {
         assert_ne!(ca, flat);
         assert_eq!(ca.map(f64::to_bits), expected.map(f64::to_bits));
         assert!(!lines.vertical.is_empty());
+        // Rebuilding a smart preview can change pixels under the same catalog identity.
+        let cached = crate::render_cached(&blank, &info, &s, &req, &cache);
+        assert_eq!(cached.image, crate::render(&blank, &info, &s, &req).image);
+        let (again, cleared) = measure(&blank, &info, &s);
+        assert_eq!(again, flat);
+        assert!(cleared.vertical.is_empty());
+        let cached = crate::render_cached(&grid, &info, &s, &req, &cache);
+        assert_eq!(cached.image, crate::render(&grid, &info, &s, &req).image);
+        let (_, lines) = measure(&grid, &info, &s);
         let mut drag = s.clone();
         drag.optics.defringe_purple_amount = 5.0;
         let same = if info.source_key.is_some() { Arc::new((*grid).clone()) } else { grid.clone() };
@@ -290,6 +299,21 @@ fn whole_frame_measurements_follow_the_decode_and_clear_with_the_view() {
         assert!(cache.ca.lock().unwrap().is_none());
         assert!(cache.upright.lock().unwrap().is_none());
     }
+}
+
+#[test]
+fn ca_storage_counts_until_trim_and_does_not_keep_pixels_alive() {
+    let cache = crate::StageCache::default();
+    let src = std::sync::Arc::new(Rgb32f::new(32, 32));
+    let weak = std::sync::Arc::downgrade(&src);
+    let mut s = DevelopSettings::default();
+    s.optics.remove_ca = true;
+    crate::plan_cached(&src, &Default::default(), &s, &crate::RenderRequest::fit(32, 32), &cache);
+    drop(src);
+    assert!(weak.upgrade().is_none());
+    assert!(cache.bytes() > 0);
+    cache.clear_measurements();
+    assert_eq!(cache.bytes(), 0);
 }
 
 #[test]
