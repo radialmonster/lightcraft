@@ -634,19 +634,20 @@ fn top_painter(ui: &egui::Ui, name: &'static str) -> egui::Painter {
     ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique(name)))
 }
 
-/// Let the window move the pointer between photo redraws (#1643). Headless captures have
-/// no window cursor, so keep drawing the arrow into those frames.
+/// Where the window can take a cursor bitmap it moves the pointer between photo redraws
+/// (#1643). Headless captures, the web and Wayland at fractional scales get the arrow drawn
+/// into the frame instead.
 fn rotate_cursor(ui: &egui::Ui, at: Pos2, turn: f32, headless: bool) -> egui::CursorIcon {
     let r = Rect::from_center_size(at, vec2(22.0, 22.0));
     register(ui, "cropRotateCursor", r);
-    if headless {
-        let p = top_painter(ui, "crop-rotate-cursor");
-        p.circle_filled(at, 12.0, Color32::from_black_alpha(150));
-        crate::icons::paint_turned(&p, r.shrink(2.0), crate::icons::Icon::RotateDrag, Color32::WHITE, turn);
-        return egui::CursorIcon::None;
+    if !headless && let Some(icon) = cursor::request(ui.ctx(), turn) {
+        return icon;
     }
 
-    cursor::request(ui.ctx(), turn)
+    let p = top_painter(ui, "crop-rotate-cursor");
+    p.circle_filled(at, 12.0, Color32::from_black_alpha(150));
+    crate::icons::paint_turned(&p, r.shrink(2.0), crate::icons::Icon::RotateDrag, Color32::WHITE, turn);
+    egui::CursorIcon::None
 }
 
 /// Screen-space centre of the crop overlay (mean of its four corners).

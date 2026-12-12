@@ -3,12 +3,13 @@
 use craft::behavior::{Cursor, CursorPriority, PaintedCursor};
 use craft::ui::runtime::{cursor, env::Env};
 
-pub(super) fn request(ctx: &egui::Context, turn: f32) -> egui::CursorIcon {
+pub(super) fn request(ctx: &egui::Context, turn: f32) -> Option<egui::CursorIcon> {
     let scale = ctx.native_pixels_per_point().unwrap_or_else(|| ctx.pixels_per_point() / ctx.zoom_factor());
     // Without an image target a painted request hides the real pointer and draws
-    // at frame rate. Keep a system hand distinct from the new-box crosshair.
+    // at frame rate, so the caller paints the arrow into the frame instead. A
+    // system hand would read as pan in Detail.
     if ctx.viewport_id() != egui::ViewportId::ROOT || !Env::of_root(ctx).view().shell().cursor_images(scale) {
-        return egui::CursorIcon::Grab;
+        return None;
     }
 
     // Quantise only the artwork. Canonicalise the index before sin_cos so both
@@ -19,7 +20,7 @@ pub(super) fn request(ctx: &egui::Context, turn: f32) -> egui::CursorIcon {
     let (sin, cos) = (index * STEP).sin_cos();
     let arrow = PaintedCursor::turn(egui::vec2(-sin, cos));
     cursor::request(ctx, Cursor::Painted(arrow), CursorPriority::Tool);
-    egui::CursorIcon::Crosshair
+    Some(egui::CursorIcon::Crosshair)
 }
 
 #[cfg(test)]
@@ -41,7 +42,7 @@ mod tests {
         input.viewports.entry(ViewportId::ROOT).or_default().native_pixels_per_point = Some(scale);
         input.events.push(egui::Event::PointerMoved(egui::pos2(120.0, 80.0)));
         let mut out = ctx.run_ui(input, |ui| {
-            let icon = turn.map_or(CursorIcon::Move, |t| request(ui.ctx(), t));
+            let icon = turn.map_or(CursorIcon::Move, |t| request(ui.ctx(), t).unwrap_or(CursorIcon::None));
             ui.ctx().set_cursor_icon(icon);
         });
         out.textures_delta.clear();
@@ -61,18 +62,18 @@ mod tests {
     }
 
     #[test]
-    fn rotation_keeps_a_system_pointer_when_the_window_cannot_place_a_bitmap() {
+    fn rotation_leaves_the_arrow_to_the_frame_when_the_window_cannot_place_a_bitmap() {
         let native = ShellInfo::default().os(Os::Linux).runtime(Runtime::Native);
         let ctx = context(native.clone().backend(Backend::Wayland));
         assert!(frame(&ctx, 1.0, Some(0.0)).cursor_image.is_some());
         for scale in [1.25, 2.0] {
             let fallback = frame(&ctx, scale, Some(0.0));
             assert!(fallback.cursor_image.is_none());
-            assert_eq!(fallback.cursor_icon, CursorIcon::Grab);
+            assert_eq!(fallback.cursor_icon, CursorIcon::None);
         }
         assert!(frame(&ctx, 1.0, Some(0.0)).cursor_image.is_some());
         let web = frame(&context(native.runtime(Runtime::Web)), 1.0, Some(0.0));
         assert!(web.cursor_image.is_none());
-        assert_eq!(web.cursor_icon, CursorIcon::Grab);
+        assert_eq!(web.cursor_icon, CursorIcon::None);
     }
 }
