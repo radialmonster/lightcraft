@@ -384,14 +384,28 @@ fn clipboard_id() -> egui::Id {
     egui::Id::unique("lightcraft-shortcuts-clipboard-events")
 }
 
-/// Keeps the host's clipboard events (`Copy`, `Cut`, `Paste`) of `raw` for this pass's shortcuts. The framework's
+/// The key whose ⌘/Ctrl chord a clipboard event stands for, `None` for any other event. On Windows and Linux the
+/// windowing layer turns ⌘C / ⌘X / ⌘V (with any other modifiers held) and the keyboard's Copy / Cut / Paste keys into
+/// clipboard events instead of key presses (macOS's menu bar takes them first). The paste shortcut becomes one event
+/// whatever the system clipboard holds: its text (`Paste`), else its image (`PasteImage`), else an empty `Paste`.
+/// Every one of them is the paste key: the system clipboard's content says nothing about which shortcut was pressed,
+/// and Copy Edit Settings never writes to it.
+pub(crate) fn clipboard_key(event: &egui::Event) -> Option<Key> {
+    match event {
+        egui::Event::Copy => Some(Key::C),
+        egui::Event::Cut => Some(Key::X),
+        egui::Event::Paste(_) | egui::Event::PasteImage(_) => Some(Key::V),
+        _ => None,
+    }
+}
+
+/// Keeps the host's clipboard events ([`clipboard_key`]) of `raw` for this pass's shortcuts. The framework's
 /// key stage takes them out of egui's input before any UI runs: a focused stop that lists the edit gets it as an
 /// edit command, and with nothing (or a control that lists no edit) focused the event becomes the ⌘C / ⌘X / ⌘V
 /// chord of the framework's own keymap, which LightCraft's keymap never sees. Called last in the app's raw input
 /// hook, after the synthetic events are injected and a prompt's filter ran.
 pub(crate) fn note_clipboard(ctx: &egui::Context, raw: &egui::RawInput) {
-    let clips: Vec<egui::Event> =
-        raw.events.iter().filter(|e| matches!(e, egui::Event::Copy | egui::Event::Cut | egui::Event::Paste(_))).cloned().collect();
+    let clips: Vec<egui::Event> = raw.events.iter().filter(|e| clipboard_key(e).is_some()).cloned().collect();
     if clips.is_empty() {
         return;
     }
@@ -407,9 +421,9 @@ fn take_clipboard(ctx: &egui::Context) -> Vec<egui::Event> {
     clips
         .into_iter()
         .filter(|e| {
-            let command = match e {
-                egui::Event::Copy => craft::behavior::EditCommand::Copy,
-                egui::Event::Cut => craft::behavior::EditCommand::Cut,
+            let command = match clipboard_key(e) {
+                Some(Key::C) => craft::behavior::EditCommand::Copy,
+                Some(Key::X) => craft::behavior::EditCommand::Cut,
                 _ => craft::behavior::EditCommand::Paste,
             };
             !edits.contains(command)
@@ -424,19 +438,18 @@ fn matches(i: &egui::InputState, m: Modifiers, k: Key) -> bool {
 /// [`matches`] over the input's events and `extra`: the clipboard events the runtime routed to the window as edit
 /// commands (it keeps them from the raw input when no framework component takes them).
 fn matches_with(i: &egui::InputState, extra: &[egui::Event], m: Modifiers, k: Key) -> bool {
-    // the windowing layer turns ⌘C / ⌘X / ⌘V (with any other modifiers held) and the keyboard's
-    // Copy / Cut / Paste keys into these on Windows and Linux (macOS's menu bar takes them first);
-    // without ⌘/Ctrl held they came from a key that is the plain command (Windows' ⇧Insert pastes)
+    // a clipboard event ([`clipboard_key`]) is its ⌘/Ctrl chord with the modifiers held; without ⌘/Ctrl held it came
+    // from a key that is the plain command (Windows' ⇧Insert pastes)
     let clipboard = if i.modifiers.command { i.modifiers } else { Modifiers::COMMAND };
     i.events.iter().chain(extra).any(|e| {
         let (key, physical_key, modifiers) = match e {
-            egui::Event::Key { key, physical_key, pressed: true, modifiers, .. } => (key, physical_key, modifiers),
-            egui::Event::Copy => (&Key::C, &None, &clipboard),
-            egui::Event::Cut => (&Key::X, &None, &clipboard),
-            egui::Event::Paste(_) => (&Key::V, &None, &clipboard),
-            _ => return false,
+            egui::Event::Key { key, physical_key, pressed: true, modifiers, .. } => (*key, *physical_key, *modifiers),
+            e => match clipboard_key(e) {
+                Some(key) => (key, None, clipboard),
+                None => return false,
+            },
         };
-        key_matches(*key, *physical_key, *modifiers, m, k)
+        key_matches(key, physical_key, modifiers, m, k)
     })
 }
 

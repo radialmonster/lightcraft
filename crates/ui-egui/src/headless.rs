@@ -193,12 +193,13 @@ impl HeadlessView {
         for callback in shots {
             callback.complete(std::sync::Arc::new(self.paint(&std::collections::HashMap::new())));
         }
-        // what a desktop host does with a cut, copy or paste request (egui-winit): the event, next frame
+        // what a desktop host does with a cut, copy or paste request (egui-winit): the event, next frame. A paste
+        // always sends one, an empty one when the clipboard holds no text (this clipboard holds text only)
         for c in &commands {
             match c {
                 ViewportCommand::RequestCut => self.owed.push(egui::Event::Cut),
                 ViewportCommand::RequestCopy => self.owed.push(egui::Event::Copy),
-                ViewportCommand::RequestPaste if !self.clipboard.is_empty() => self.owed.push(egui::Event::Paste(self.clipboard.clone())),
+                ViewportCommand::RequestPaste => self.owed.push(egui::Event::Paste(self.clipboard.clone())),
                 _ => {}
             }
         }

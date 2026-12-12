@@ -122,10 +122,10 @@ fn the_headless_host_has_a_clipboard() {
         view.run(raw(), |_| {});
         assert!(view.owed.is_empty(), "delivered once");
     }
-    // an empty clipboard pastes nothing, as a desktop host does
+    // an empty clipboard still answers with one (empty) paste event, as a desktop host does (#2996)
     view.clipboard.clear();
     view.run(raw(), |ui| ui.ctx().send_viewport_cmd(ViewportCommand::RequestPaste));
-    assert!(!view.owed.iter().any(|e| matches!(e, egui::Event::Paste(_))), "{:?}", view.owed);
+    assert_eq!(view.owed, vec![egui::Event::Paste(String::new())]);
 }
 
 /// Waiting on a render gives it the CPU: `settle` and `step_until` draw a frame each time a render

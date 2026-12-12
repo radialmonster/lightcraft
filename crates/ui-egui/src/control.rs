@@ -924,7 +924,7 @@ pub(crate) fn gesture_events_at(
             // `text` this only queues RequestPaste in egui; it is not a host-dispatch or delivery
             // acknowledgement. egui 0.37 documents RequestPaste as asking the host to paste into
             // the focused text edit, with no completion or correlation id. egui-winit emits a later
-            // Event::Paste only for non-empty text (or a PasteImage fallback; Wayland reads finish
+            // Event::Paste (its text, empty without any; a PasteImage for an image; Wayland reads finish
             // later), so a barrier created after the request can drop that later event; the reply
             // below cannot promise dispatch or delivery. With `text`, the synthetic
             // Event::Paste is filtered and canceled like other injected input.

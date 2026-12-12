@@ -272,18 +272,14 @@ fn capture(app: &mut LightcraftApp, ctx: &egui::Context) {
         i.events.iter().find_map(|e| match e {
             // ⌘, ⇧, ⌥ and ⌃ on their own arrive as keys too: keep waiting for the key they modify
             egui::Event::Key { key, pressed: true, repeat: false, modifiers, .. } if !shortcuts::is_modifier(*key) => Some((*key, *modifiers)),
-            // the windowing layer turns ⌘C / ⌘X / ⌘V (with or without other modifiers) into these
-            egui::Event::Copy => Some((egui::Key::C, i.modifiers)),
-            egui::Event::Cut => Some((egui::Key::X, i.modifiers)),
-            egui::Event::Paste(_) => Some((egui::Key::V, i.modifiers)),
-            _ => None,
+            // the windowing layer turns ⌘C / ⌘X / ⌘V (with or without other modifiers) into clipboard events
+            e => shortcuts::clipboard_key(e).map(|key| (key, i.modifiers)),
         })
     });
     let Some((key, modifiers)) = pressed else { return };
     // the key press is ours: nothing else (a focused button's Space, Tab navigation) acts on it
     ctx.input_mut(|i| {
-        i.events
-            .retain(|e| !matches!(e, egui::Event::Key { .. } | egui::Event::Text(_) | egui::Event::Copy | egui::Event::Cut | egui::Event::Paste(_)));
+        i.events.retain(|e| !matches!(e, egui::Event::Key { .. } | egui::Event::Text(_)) && shortcuts::clipboard_key(e).is_none());
     });
     app.recording_shortcut = None;
     if key == egui::Key::Escape && modifiers.is_none() {

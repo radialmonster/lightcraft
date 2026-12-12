@@ -170,6 +170,13 @@ fn modifiers_wait_for_their_key_and_clipboard_keys_record() {
     h.step();
     h.step();
     assert_eq!(crate::shortcuts::shortcut_of(&h.app.ui.settings.keymap, "view.survey"), Some("Cmd+Alt+C"));
+    // ⌘V with an image on the clipboard: the windowing layer sends PasteImage, still the V key (#2996)
+    record(&mut h, "survey", "view.survey");
+    let image = std::sync::Arc::new(egui::ColorImage::filled([1, 1], egui::Color32::BLUE));
+    h.app.synthetic.extend([egui::Event::ModifiersChanged(egui::Modifiers::COMMAND), egui::Event::PasteImage(image)]);
+    h.step();
+    h.step();
+    assert_eq!(crate::shortcuts::shortcut_of(&h.app.ui.settings.keymap, "view.survey"), Some("Cmd+V"));
     // a saved modifier-only shortcut (from the bug) means no shortcut
     assert_eq!(crate::shortcuts::parse("Cmd+SuperLeft"), None);
 }
@@ -188,6 +195,60 @@ fn clipboard_events_run_the_copy_and_paste_shortcuts() {
     h.events.extend([egui::Event::ModifiersChanged(shift_cmd), egui::Event::Paste("text".into())]);
     h.settle(SETTLE);
     assert!(matches!(h.app.ui.dialog, Some(Dialog::PasteSettings { .. })), "⇧Ctrl+V: {:?}", h.app.ui.dialog);
+}
+
+/// Issue #2996: the windowing layer sends one event for the paste shortcut whatever the system clipboard holds:
+/// its text, else its image (`PasteImage`), else an empty `Paste`. Copy Edit Settings keeps the settings inside the
+/// app, so after Ctrl+C the system clipboard can hold anything: each of these events is Ctrl+V (Paste Edit
+/// Settings), and with ⇧ held Paste Selected Settings.
+#[test]
+fn every_paste_event_runs_the_paste_shortcuts() {
+    let image = || egui::Event::PasteImage(std::sync::Arc::new(egui::ColorImage::filled([2, 2], egui::Color32::RED)));
+    let cases: [(&str, fn() -> egui::Event); 3] = [
+        ("empty clipboard", || egui::Event::Paste(String::new())),
+        ("image on the clipboard", image),
+        ("text on the clipboard", || egui::Event::Paste("text".into())),
+    ];
+    let mut h = demo();
+    h.events.extend([egui::Event::ModifiersChanged(egui::Modifiers::COMMAND), egui::Event::Copy]);
+    h.settle(SETTLE);
+    assert!(h.app.session.clipboard.is_some(), "Ctrl+C copied the edit settings");
+    for (what, paste) in cases {
+        let undo = h.app.session.undo.len();
+        h.events.extend([egui::Event::ModifiersChanged(egui::Modifiers::COMMAND), paste()]);
+        h.settle(SETTLE);
+        assert_eq!(h.app.ui.dialog, None, "{what}: Ctrl+V opened no dialog");
+        assert_eq!(h.app.session.undo.len(), undo + 1, "{what}: Ctrl+V pasted the edit settings");
+
+        let shift_cmd = egui::Modifiers::SHIFT | egui::Modifiers::COMMAND;
+        h.events.extend([egui::Event::ModifiersChanged(shift_cmd), paste()]);
+        h.settle(SETTLE);
+        assert!(matches!(h.app.ui.dialog, Some(Dialog::PasteSettings { .. })), "{what}: ⇧Ctrl+V: {:?}", h.app.ui.dialog);
+        h.app.ui.dialog = None;
+        h.events.push(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+        h.settle(SETTLE);
+    }
+}
+
+/// A focused text field keeps the paste shortcut whatever the clipboard holds: its text goes into the field, and an
+/// image or an empty clipboard pastes nothing there and no edit settings either.
+#[test]
+fn a_text_field_keeps_every_paste_event() {
+    let mut h = demo();
+    h.events.push(egui::Event::Copy);
+    h.settle(SETTLE);
+    assert!(h.app.session.clipboard.is_some());
+    click(&mut h, "field:search");
+    assert!(h.view.ctx.egui_wants_keyboard_input(), "the search box has the keyboard");
+    let undo = h.app.session.undo.len();
+    let image = egui::Event::PasteImage(std::sync::Arc::new(egui::ColorImage::filled([2, 2], egui::Color32::RED)));
+    for paste in [egui::Event::Paste(String::new()), image, egui::Event::Paste("dawn".into())] {
+        h.events.extend([egui::Event::ModifiersChanged(egui::Modifiers::COMMAND), paste]);
+        h.settle(SETTLE);
+    }
+    assert_eq!(h.app.ui.search, "dawn", "the field got the pasted text");
+    assert_eq!(h.app.session.undo.len(), undo, "no edit settings were pasted");
+    assert_eq!(h.app.ui.dialog, None);
 }
 
 /// Windows also pastes with ⇧Insert and cuts with ⇧Delete: the clipboard events they become are
