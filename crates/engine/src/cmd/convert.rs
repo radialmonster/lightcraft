@@ -414,6 +414,9 @@ fn edit_copy(s: &mut Session, p: &Value, id: lightcraft_catalog::PhotoId, opts: 
         // the render is the same bytes as a copy the library already has (the last one was never changed): that copy
         // is the one to open, and the file just written is an orphan nobody would ever see (#3617), unless import
         // restored a trashed copy by relinking it to this very file
+        // Use export's expanded, filesystem-safe name. The original stem may contain
+        // leading dots or reserved characters that never made it to disk (#4252).
+        let name = opts.file_name_for(&ph, 1);
         let existing = r["restored"]
             .get(0)
             .and_then(Value::as_u64)
@@ -423,7 +426,7 @@ fn edit_copy(s: &mut Session, p: &Value, id: lightcraft_catalog::PhotoId, opts: 
             .and_then(|p| match &p.source {
                 // only a copy this command could have made (next to the original, named `<name>-Edit…`: same bytes
                 // alone don't make another photo this one's copy) and whose file is still there
-                Source::File { path } if is_edit_copy_name(&ph.file_name, &dir, path) && Path::new(path).is_file() => Some((p.id.0, path.clone())),
+                Source::File { path } if is_edit_copy_name(&name, &dir, path) && Path::new(path).is_file() => Some((p.id.0, path.clone())),
                 _ => None,
             });
         if existing.as_ref().is_none_or(|(_, path)| *path != out) {
@@ -449,14 +452,11 @@ fn edit_copy(s: &mut Session, p: &Value, id: lightcraft_catalog::PhotoId, opts: 
     Ok(json!({"path": out, "id": new, "original": id.0}))
 }
 
-/// Whether `copy` is where and as `edit_copy` names the copy of the photo called `original_name` in `dir`: in `dir`, with a
-/// file name that starts with the original's name and `-Edit` (a `-2` for a taken name follows it).
-fn is_edit_copy_name(original_name: &str, dir: &str, copy: &str) -> bool {
-    let same = |a: &str, b: &str| a.replace('\\', "/").trim_end_matches('/') == b.replace('\\', "/").trim_end_matches('/');
+/// A duplicate is eligible only in the destination folder and under a name this export can produce.
+fn is_edit_copy_name(export_name: &str, dir: &str, copy: &str) -> bool {
     let copy = Path::new(copy);
-    let stem = Path::new(original_name).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-    let copy_stem = copy.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-    !stem.is_empty() && copy.parent().is_some_and(|p| same(&p.to_string_lossy(), dir)) && copy_stem.starts_with(&format!("{stem}-Edit"))
+    copy.parent() == Some(Path::new(dir))
+        && copy.file_name().and_then(|s| s.to_str()).is_some_and(|name| crate::export::matches_export_name(export_name, name))
 }
 
 /// Stack an edit copy on top of its original, expanded so both show.

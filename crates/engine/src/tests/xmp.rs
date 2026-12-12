@@ -2183,6 +2183,37 @@ fn external_edit_again_on_an_unchanged_copy_still_works() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Export strips leading dots. Repeat Edit In must recognize the actual copy both
+/// with and without a number from an earlier filename collision (#4252).
+#[test]
+fn external_edit_recognizes_the_exported_name() {
+    for (format, ext, occupied) in [("tiff", "tif", false), ("tiff", "tif", true), ("psd", "psd", true)] {
+        let dir = temp_dir("extedit-export-name");
+        let src = dir.join(".beach.png");
+        write_png(&src, 9);
+        let mut s = Session::new().with_fs();
+        s.execute("library.import", &json!({"paths": [src.to_string_lossy()]})).unwrap();
+        let orig = s.active().unwrap();
+        let base = dir.join(format!("beach-Edit.{ext}"));
+        if occupied {
+            std::fs::write(&base, b"reserved").unwrap();
+        }
+        let params = json!({"ids":[orig.0],"format":format});
+        let first = s.execute("photo.editExternal", &params).unwrap();
+        let expected = if occupied { dir.join(format!("beach-Edit-2.{ext}")) } else { base.clone() };
+        assert_eq!(Path::new(first["path"].as_str().unwrap()), expected);
+        let before = std::fs::read_dir(&dir).unwrap().count();
+        let again = s.execute("photo.editExternal", &params).unwrap();
+        assert_eq!(again["id"], first["id"]);
+        assert_eq!(again["path"], first["path"]);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), before);
+        if occupied {
+            assert_eq!(std::fs::read(base).unwrap(), b"reserved");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
 /// Issue #3617, review of #3628: the unchanged copy was moved to Recently Deleted and its file is gone. Import then
 /// restores that photo by pointing it at the file just rendered, so that file must be kept.
 #[test]
@@ -2239,6 +2270,12 @@ fn external_edit_again_puts_a_hidden_copy_back_on_top_of_its_stack() {
 /// render is not handed to the editor or stacked; the command fails and leaves no stray file.
 #[test]
 fn external_edit_again_does_not_reuse_an_unrelated_photo_with_the_same_bytes() {
+    for name in ["holiday.tif", "beach-Edit-backup.tif", "beach-Edit-02.tif", "beach-Edit-Edit.tif"] {
+        check_unrelated_edit_copy(name);
+    }
+}
+
+fn check_unrelated_edit_copy(name: &str) {
     let dir = temp_dir("extedit-unrelated");
     let src = dir.join("beach.png");
     write_png(&src, 9);
@@ -2248,7 +2285,7 @@ fn external_edit_again_does_not_reuse_an_unrelated_photo_with_the_same_bytes() {
     let first = s.execute("photo.editExternal", &json!({})).unwrap();
     let first_path = first["path"].as_str().unwrap().to_string();
     // the render's bytes now belong to a photo that is not the original's copy
-    let unrelated = dir.join("holiday.tif");
+    let unrelated = dir.join(name);
     std::fs::copy(&first_path, &unrelated).unwrap();
     s.execute("photo.deletePermanently", &json!({"ids": [first["id"].as_u64().unwrap()]})).unwrap();
     let _ = std::fs::remove_file(&first_path);
