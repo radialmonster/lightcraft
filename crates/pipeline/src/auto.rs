@@ -12,6 +12,10 @@ pub use craft_develop::auto::AutoTone;
 fn proxy(src: &Rgb32f) -> Rgb32f {
     use lightcraft_raster::resample::{Filter, fit};
 
+    // fit clamps each axis to at least one, inventing a black pixel for an empty source.
+    if src.data.is_empty() {
+        return src.clone();
+    }
     let img = fit(src, 512, 512, Filter::Box);
     if img.data.iter().flatten().all(|v| v.is_finite()) {
         return img;
@@ -125,6 +129,20 @@ mod tests {
 
     fn raw() -> SourceInfo {
         SourceInfo { raw: true, as_shot_temp: 5200.0, ..Default::default() }
+    }
+
+    #[test]
+    fn empty_input_stays_empty_with_scene_transforms() {
+        let info = raw();
+        let plain = DevelopSettings::default();
+        let mut s = plain.clone();
+        s.channel_mixer.green = MixRow { red: 100.0, ..Default::default() };
+        for (w, h) in [(0, 0), (0, 5), (5, 0)] {
+            let src = Rgb32f::new(w, h);
+            assert_eq!(scene_log_mean(&src, &info, &s), None);
+            assert_eq!(auto_tone(&src, &info, &s).exposure, 0.0);
+            assert_eq!(auto_bw_mix(&src, &info, &s), auto_bw_mix(&src, &info, &plain));
+        }
     }
 
     #[test]
