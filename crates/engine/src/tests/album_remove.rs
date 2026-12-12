@@ -103,3 +103,49 @@ fn remove_from_album_refuses_what_it_cannot_do() {
     assert!(s.execute("album.removePhotos", &json!({"id": "x"})).is_err(), "bad id");
     let _ = std::fs::remove_dir_all(&folder);
 }
+
+#[test]
+fn album_delete_continues_in_visible_order() {
+    let mut s = Session::with_demo();
+    s.execute("library.selectAll", &json!({})).unwrap();
+    let album = s.execute("album.create", &json!({"name": "Cull", "addSelected": true})).unwrap()["id"].as_u64().unwrap();
+    s.execute("library.source", &json!({"kind": "album", "id": album})).unwrap();
+    s.execute("library.sort", &json!({"key": "fileName", "ascending": false})).unwrap();
+    s.execute("library.filter", &json!({"rating": 2})).unwrap();
+    let shown = s.visible_cloned();
+    assert!(shown.len() > 6);
+    s.execute("library.select", &json!({"ids": [shown[2]]})).unwrap();
+    s.active_mask = Some(1);
+    s.active_spot = Some(0);
+    // Delete in a regular album passes the album id and uses the current selection.
+    s.execute("album.removePhotos", &json!({"id": album})).unwrap();
+    assert_eq!(s.selection, Selection::single(shown[3]));
+    assert_eq!((s.active_mask, s.active_spot), (None, None));
+    s.execute("library.next", &json!({})).unwrap();
+    assert_eq!(s.selection, Selection::single(shown[4]));
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(s.visible_cloned(), shown);
+
+    let end = shown.len();
+    s.execute("library.select", &json!({"ids": &shown[end-2..], "active": shown[end-2]})).unwrap();
+    s.execute("album.removePhotos", &json!({})).unwrap();
+    assert_eq!(s.selection, Selection::single(shown[end - 3]));
+    s.execute("library.selectAll", &json!({})).unwrap();
+    s.execute("album.removePhotos", &json!({})).unwrap();
+    assert!(s.visible_cloned().is_empty());
+    assert_eq!(s.selection, Selection::default());
+}
+
+#[test]
+fn album_removal_preserves_selected_survivors_and_other_views() {
+    let (mut s, _, album, ids) = imported("selection");
+    s.execute("library.source", &json!({"kind": "all"})).unwrap();
+    s.execute("library.select", &json!({"ids": ids, "active": ids[0]})).unwrap();
+    let before = s.selection.clone();
+    s.execute("album.removePhotos", &json!({"id": album, "ids": [ids[0]]})).unwrap();
+    assert_eq!(s.selection, before);
+    s.execute("library.source", &json!({"kind": "album", "id": album})).unwrap();
+    s.execute("library.select", &json!({"ids": &ids[1..], "active": ids[1]})).unwrap();
+    s.execute("album.removePhotos", &json!({"ids": [ids[1]]})).unwrap();
+    assert_eq!(s.selection, Selection::single(ids[2]));
+}

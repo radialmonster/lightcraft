@@ -1482,7 +1482,26 @@ pub fn specs() -> Vec<CommandSpec> {
                 let photos: Vec<PhotoId> = al.photos.iter().copied().filter(|x| !targets.contains(x)).collect();
                 let removed = al.photos.len().saturating_sub(photos.len());
                 if removed > 0 {
+                    // Delete in a regular album removes membership. Keep the visible order
+                    // before the change so culling continues in the current sort and filter.
+                    let active = s.selection.active;
+                    let before = if s.source == LibrarySource::Album(id)
+                        && (active.is_some_and(|a| targets.contains(&a)) || s.selection.ids.iter().any(|a| targets.contains(a)))
+                    {
+                        let before = s.visible_shared().1;
+                        s.end_interaction()?;
+                        Some(before)
+                    } else {
+                        None
+                    };
                     s.commit("Remove from Album", Op::SetAlbumPhotos { id, photos })?;
+                    if let Some(before) = before {
+                        select_after_deletion(s, &before);
+                        if s.selection.active != active {
+                            s.active_mask = None;
+                            s.active_spot = None;
+                        }
+                    }
                 }
                 Ok(json!({"removed": removed, "album": name}))
             }
