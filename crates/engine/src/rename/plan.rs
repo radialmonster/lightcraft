@@ -232,7 +232,6 @@ impl Session {
             .collect();
         let shares = self.stem_shares(fs, &moves);
         let steps = self.commits();
-        self.remember_file_moves(&moves, &op, &shares)?;
         if let Err(e) = move_all_shared(fs, &moves, &shares) {
             let message = self.follow_stuck(&op, e, true).0;
             self.keep_stem_shares(steps, shares);

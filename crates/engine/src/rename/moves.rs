@@ -21,7 +21,7 @@ impl std::fmt::Display for MoveError {
 
 /// How a moving file stands to the stem-named sidecar (`IMG_1.xmp`) of its stem, as the library
 /// decides it ([`crate::sidecar::StemOwners`]: a raw first, then the file name).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum StemShare {
     /// No other catalogued file has this stem: a stem sidecar that another file on disk still
     /// shares is copied, not taken away (issue #92).

@@ -1328,10 +1328,6 @@ impl Session {
         // from several renames of a photo) is decided by the library as it is now.
         let mut shares = self.stem_shares(fs, &moves);
         rename::overlay_shares(&mut shares, &entry.stem_shares);
-        if let Err(e) = self.remember_file_moves(&moves, op, &shares) {
-            undo_folder();
-            return Err(e);
-        }
         if let Err(mut e) = rename::move_all_shared(fs, &moves, &shares) {
             entry.retry_sidecars.append(&mut e.pending_sidecars);
             if e.stuck.is_empty() {
