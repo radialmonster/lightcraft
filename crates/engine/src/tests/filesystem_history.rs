@@ -954,7 +954,9 @@ fn stale_rename_never_takes_a_replacement_file() {
 #[test]
 fn case_only_failure_never_strands_original_or_packet_under_a_temporary_name() {
     use crate::rename::tests::FakeFs;
-    for first in 0..5 {
+    // Renames in order: 0 the original, 1 its packet, 2 the original back when the packet fails.
+    let cases = [("original fails", vec![0], 1), ("packet fails, original goes back", vec![1], 3), ("packet and compensation fail", vec![1, 2], 3)];
+    for (case, faults, renames) in cases {
         let fs = FakeFs::new(true, &[("/p/a.jpg", "A"), ("/p/a.xmp", "X")]);
         let mut s = Session::new();
         let photo = Photo::new(PhotoId(1), Source::File { path: "/p/a.jpg".into() }, "a.jpg", "JPEG", 16, 16, "");
@@ -962,12 +964,25 @@ fn case_only_failure_never_strands_original_or_packet_under_a_temporary_name() {
         s.undo.clear();
         let before = fs.listing();
         let plans = s.plan_rename_with(&fs, &[PhotoId(1)], "A", 1);
-        *fs.fail_renames.borrow_mut() = vec![first, first + 1];
-        let _ = s.apply_rename_with(&fs, &plans);
+        fs.renames.set(0);
+        *fs.fail_renames.borrow_mut() = faults.clone();
+        let err = s.apply_rename_with(&fs, &plans).unwrap_err().to_string();
+        assert!(err.contains("injected failure"), "{case}: {err}");
+        // every fault was reached, and nothing ran after the expected compensation
+        assert_eq!(fs.renames.get(), renames, "{case}");
+        assert!(faults.iter().all(|&f| f < renames), "{case}");
         fs.fail_renames.borrow_mut().clear();
-        if !s.undo.is_empty() {
+        let listing = fs.listing();
+        assert!(listing.iter().all(|(p, _)| p == "/p/a.jpg" || p == "/p/a.xmp" || p == "/p/A.jpg" || p == "/p/A.xmp"), "{case}: {listing:?}");
+        if case == "packet and compensation fail" {
+            // the original stays under its new spelling and the catalog follows it
+            assert_eq!(listing, vec![("/p/A.jpg".into(), "A".into()), ("/p/a.xmp".into(), "X".into())], "{case}");
+            assert_eq!(s.undo.len(), 1, "{case}");
             s.undo_step_with(&fs).unwrap();
+        } else {
+            assert!(s.undo.is_empty(), "{case}");
         }
-        assert_eq!(fs.listing(), before, "first failure at {first}");
+        assert_eq!(fs.listing(), before, "{case}");
+        assert!(matches!(&s.catalog.photo(PhotoId(1)).unwrap().source, Source::File { path } if path == "/p/a.jpg"), "{case}");
     }
 }
