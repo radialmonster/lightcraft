@@ -404,6 +404,43 @@ fn rotation_hands_the_window_a_reusable_cursor_only_in_the_rotate_zone() {
     assert!(h.view.cursor_image.is_none());
 }
 
+/// Where the window cannot place a cursor image (web, Wayland off scale 1) the rotation glyph is
+/// still painted at the pointer, on hover and through the drag: never the hand, which means pan.
+#[test]
+fn without_window_cursor_images_rotation_paints_its_glyph_on_hover_and_drag() {
+    use craft::host::target::{Backend, Os, Runtime, ShellInfo};
+    let linux = ShellInfo::default().os(Os::Linux).runtime(Runtime::Native);
+    for (shell, scale) in [(linux.clone().backend(Backend::Wayland), 1.25), (linux.runtime(Runtime::Web), 1.0)] {
+        let mut app = LightcraftApp::new(lightcraft_engine::Session::with_demo(), Services { png: None, ..Default::default() });
+        app.ui.seen_version = Some(env!("CARGO_PKG_VERSION").to_owned());
+        let mut h = Headless::with_view(app, [1200.0, 800.0], scale, crate::headless::HeadlessView::with_shell(shell));
+        h.app.headless_host = false;
+        for (method, params) in [("ui.set", json!({"view": "detail"})), ("engine.execute", json!({"command": "panel.crop"}))] {
+            let r = h.request(method, params, T);
+            assert_eq!(r["ok"], true, "{r}");
+        }
+        h.settle(SETTLE);
+        let img = h.app.image_rect.expect("the photo on screen");
+        hover(&mut h, egui::pos2(img.left() - 24.0, img.center().y));
+        assert!(h.view.cursor_image.is_none(), "this window cannot place an image");
+        assert_eq!(h.last_cursor, egui::CursorIcon::None, "the painted glyph replaces the system pointer, not the pan hand");
+        assert!(has(&h, "cropRotateCursor"));
+
+        let r = h.request(
+            "ui.pointer",
+            json!({"events": [{"kind": "down", "x": -0.05, "y": 0.2}, {"kind": "drag", "x": -0.05, "y": 0.25}, {"kind": "drag", "x": -0.05, "y": 0.3}]}),
+            T,
+        );
+        assert_eq!(r["ok"], true, "{r}");
+        h.settle(SETTLE);
+        assert!(angle(&h) != 0.0, "the drag rotates");
+        assert_eq!(h.last_cursor, egui::CursorIcon::None, "still the painted glyph during the drag");
+        assert!(has(&h, "cropRotateCursor"), "the glyph follows the rotate drag");
+        let r = h.request("ui.pointer", json!({"events": [{"kind": "up", "x": -0.05, "y": 0.3}]}), T);
+        assert_eq!(r["ok"], true, "{r}");
+    }
+}
+
 /// Dragging outside the box rotates, and the angle is shown next to the pointer while it moves.
 #[test]
 fn rotating_shows_the_angle() {

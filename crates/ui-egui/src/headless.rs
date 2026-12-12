@@ -108,13 +108,23 @@ impl Default for HeadlessView {
 
 impl HeadlessView {
     pub fn new() -> Self {
+        Self::installed(crate::app::install_runtime)
+    }
+
+    /// A view whose runtime senses `shell` instead of this build's, as a web or Wayland window would.
+    #[cfg(test)]
+    pub(crate) fn with_shell(shell: craft::host::target::ShellInfo) -> Self {
+        Self::installed(|ctx| crate::app::install_runtime_with(ctx, shell))
+    }
+
+    fn installed(install: impl FnOnce(&egui::Context) -> Result<(), String>) -> Self {
         let ctx = egui::Context::default();
         crate::theme::install_fonts(&ctx);
         crate::theme::apply(&ctx);
         // Every control is a framework component: a view without the runtime would not sense or route input.
         // Installing it only registers on a fresh context, which cannot fail; a view without it is not a view.
         #[allow(clippy::expect_used)]
-        crate::app::install_runtime(&ctx).expect("the UI runtime installs on a fresh context");
+        install(&ctx).expect("the UI runtime installs on a fresh context");
         HeadlessView {
             ctx,
             textures: TextureStore::default(),
@@ -340,6 +350,11 @@ impl Headless {
     /// Invalid dimensions fall back to 1600×1000 at scale 1; external callers can use
     /// [`viewport_pixels`] to reject them before constructing the session.
     pub fn new(app: LightcraftApp, size: [f32; 2], pixels_per_point: f32) -> Self {
+        Self::with_view(app, size, pixels_per_point, HeadlessView::new())
+    }
+
+    /// [`Headless::new`] on `view` (e.g. [`HeadlessView::with_shell`]).
+    pub(crate) fn with_view(app: LightcraftApp, size: [f32; 2], pixels_per_point: f32, view: HeadlessView) -> Self {
         let (size, pixels_per_point) = if viewport_pixels(size, pixels_per_point).is_ok() {
             (egui::Vec2::from(size), pixels_per_point)
         } else {
@@ -348,7 +363,6 @@ impl Headless {
         let (tx, rx) = std::sync::mpsc::channel();
         let mut app = app.with_control(rx);
         app.headless_host = true;
-        let view = HeadlessView::new();
         app.install_framework(&view.ctx);
         Headless {
             app,

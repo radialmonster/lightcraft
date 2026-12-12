@@ -1140,3 +1140,33 @@ mod tests {
         assert!(shortest_arc(0.1).abs() < 0.2);
     }
 }
+
+/// A child viewport cannot take the root window's cursor bitmap: the rotate zone paints its arrow there
+/// (as on the web and Wayland at fractional scales), never the hand that means pan in Detail.
+#[cfg(test)]
+mod child_viewport {
+    use super::rotate_cursor;
+
+    #[test]
+    fn a_child_viewport_paints_the_rotation_arrow() {
+        let ctx = egui::Context::default();
+        crate::app::install_runtime(&ctx).unwrap();
+        for (viewport, painted) in [(egui::ViewportId::from_hash_of("loupe-window"), true), (egui::ViewportId::ROOT, false)] {
+            let mut input = egui::RawInput { viewport_id: viewport, ..Default::default() };
+            input.viewports.entry(viewport).or_default().native_pixels_per_point = Some(1.0);
+            input.events.push(egui::Event::PointerMoved(egui::pos2(120.0, 80.0)));
+            let mut icon = egui::CursorIcon::Default;
+            let mut out = ctx.run_ui(input, |ui| icon = rotate_cursor(ui, egui::pos2(120.0, 80.0), 0.0, false));
+            out.textures_delta.clear();
+            assert_ne!(icon, egui::CursorIcon::Grab, "{viewport:?}: the hand means pan");
+            let shapes = out.shapes.iter().filter(|s| s.clip_rect.contains(egui::pos2(120.0, 80.0))).count();
+            if painted {
+                assert_eq!(icon, egui::CursorIcon::None, "the painted arrow replaces the pointer");
+                assert!(out.platform_output.cursor_image.is_none());
+                assert!(shapes > 0, "the arrow is painted into the child's frame");
+            } else {
+                assert!(out.platform_output.cursor_image.is_some() || icon == egui::CursorIcon::None, "{icon:?}");
+            }
+        }
+    }
+}
