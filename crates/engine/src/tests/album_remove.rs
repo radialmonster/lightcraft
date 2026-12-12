@@ -138,7 +138,7 @@ fn album_delete_continues_in_visible_order() {
 
 #[test]
 fn album_removal_preserves_selected_survivors_and_other_views() {
-    let (mut s, _, album, ids) = imported("selection");
+    let (mut s, folder, album, ids) = imported("selection");
     s.execute("library.source", &json!({"kind": "all"})).unwrap();
     s.execute("library.select", &json!({"ids": ids, "active": ids[0]})).unwrap();
     let before = s.selection.clone();
@@ -148,4 +148,115 @@ fn album_removal_preserves_selected_survivors_and_other_views() {
     s.execute("library.select", &json!({"ids": &ids[1..], "active": ids[1]})).unwrap();
     s.execute("album.removePhotos", &json!({"ids": [ids[1]]})).unwrap();
     assert_eq!(s.selection, Selection::single(ids[2]));
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+#[test]
+fn undo_and_redo_restore_selection_even_when_the_album_was_emptied() {
+    let (mut s, folder, album, _) = imported("history");
+    s.execute("library.source", &json!({"kind":"album","id":album})).unwrap();
+    s.execute("library.sort", &json!({"key":"fileName","ascending":true})).unwrap();
+    let shown = s.visible_cloned();
+    s.execute("library.select", &json!({"ids":[shown[0],shown[1]],"active":shown[1]})).unwrap();
+    let selected = s.selection.clone();
+    s.execute("album.removePhotos", &json!({"ids":[shown[1]]})).unwrap();
+    assert_eq!(s.selection, Selection::single(shown[0]));
+    s.active_mask = Some(1);
+    s.active_spot = Some(0);
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(s.selection, selected);
+    assert_eq!((s.active_mask, s.active_spot), (None, None));
+    s.execute("edit.redo", &json!({})).unwrap();
+    assert_eq!(s.selection, Selection::single(shown[0]));
+    s.execute("edit.undo", &json!({})).unwrap();
+    s.execute("album.removePhotos", &json!({})).unwrap();
+    s.execute("library.selectAll", &json!({})).unwrap();
+    s.execute("album.removePhotos", &json!({})).unwrap();
+    assert_eq!(s.selection, Selection::default());
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(s.selection, Selection::single(shown[2]));
+    s.execute("edit.redo", &json!({})).unwrap();
+    assert_eq!(s.selection, Selection::default());
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+#[test]
+fn redoing_removal_cannot_leave_a_reselected_photo_active() {
+    let (mut s, folder, album, _) = imported("reselect");
+    s.execute("library.source", &json!({"kind":"album","id":album})).unwrap();
+    s.execute("library.sort", &json!({"key":"fileName","ascending":true})).unwrap();
+    let shown = s.visible_cloned();
+    s.selection = Selection::single(shown[1]);
+    s.execute("album.removePhotos", &json!({})).unwrap();
+    s.execute("edit.undo", &json!({})).unwrap();
+    s.execute("library.sort", &json!({"key":"fileName","ascending":false})).unwrap();
+    s.selection = Selection::single(shown[1]);
+    s.execute("edit.redo", &json!({})).unwrap();
+    assert_eq!(s.selection, Selection::single(shown[0]));
+    s.execute("library.source", &json!({"kind":"all"})).unwrap();
+    s.selection = Selection::single(shown[2]);
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(s.selection, Selection::single(shown[2]));
+    s.execute("edit.redo", &json!({})).unwrap();
+    assert_eq!(s.selection, Selection::single(shown[2]));
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+#[test]
+fn removal_finishes_a_drag_before_the_first_photo_changes() {
+    let mut s = Session::with_demo();
+    s.execute("library.selectAll", &json!({})).unwrap();
+    let album = s.execute("album.create", &json!({"name":"Cull","addSelected":true})).unwrap()["id"].as_u64().unwrap();
+    s.execute("library.source", &json!({"kind":"album","id":album})).unwrap();
+    s.execute("library.sort", &json!({"key":"random","seed":37})).unwrap();
+    let shown = s.visible_cloned();
+    s.selection = Selection::single(shown[0]);
+    let original = s.develop_of(shown[0]).unwrap().light.exposure;
+    let depth = s.undo.len();
+    s.execute("develop.beginInteraction", &json!({"label":"Exposure"})).unwrap();
+    s.execute("develop.set", &json!({"control":"light.exposure","value":original+0.5})).unwrap();
+    s.execute("album.removePhotos", &json!({})).unwrap();
+    assert_eq!(s.selection, Selection::single(shown[1]));
+    assert_eq!(s.undo.len(), depth + 2);
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(s.selection, Selection::single(shown[0]));
+    assert_eq!(s.develop_of(shown[0]).unwrap().light.exposure, original + 0.5);
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(s.develop_of(shown[0]).unwrap().light.exposure, original);
+}
+
+#[test]
+fn target_toggle_and_clear_follow_the_same_album_order() {
+    let mut s = Session::with_demo();
+    s.execute("library.selectAll", &json!({})).unwrap();
+    let id = s.execute("album.toggleTarget", &json!({})).unwrap()["album"].as_u64().unwrap();
+    s.execute("library.source", &json!({"kind":"album","id":id})).unwrap();
+    let shown = s.visible_cloned();
+    s.selection = Selection::single(shown[1]);
+    s.execute("album.toggleTarget", &json!({})).unwrap();
+    assert_eq!(s.selection, Selection::single(shown[2]));
+    s.execute("album.clearQuick", &json!({})).unwrap();
+    assert_eq!(s.selection, Selection::default());
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(s.selection, Selection::single(shown[2]));
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(s.selection, Selection::single(shown[1]));
+}
+
+#[test]
+fn undo_does_not_select_a_photo_hidden_by_a_new_filter() {
+    let mut s = Session::with_demo();
+    s.execute("library.selectAll", &json!({})).unwrap();
+    let id = s.execute("album.create", &json!({"name":"Filter","addSelected":true})).unwrap()["id"].as_u64().unwrap();
+    s.execute("library.source", &json!({"kind":"album","id":id})).unwrap();
+    let shown = s.visible_cloned();
+    s.execute("photo.rate", &json!({"ids":[shown[0]],"rating":1})).unwrap();
+    s.execute("photo.rate", &json!({"ids":[shown[1]],"rating":5})).unwrap();
+    s.selection = Selection::single(shown[0]);
+    s.execute("album.removePhotos", &json!({})).unwrap();
+    s.execute("library.filter", &json!({"rating":5})).unwrap();
+    s.selection = Selection::single(shown[1]);
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert!(!s.visible().contains(&shown[0]));
+    assert_eq!(s.selection, Selection::single(shown[1]));
 }
