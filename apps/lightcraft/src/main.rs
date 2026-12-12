@@ -63,6 +63,7 @@ mod platform;
 mod prefs;
 mod process_identity;
 mod profile_root;
+mod safe_start;
 mod session;
 
 use gpu_crash::{
@@ -240,6 +241,10 @@ impl eframe::App for App {
         egui::Color32::from_rgb(12, 12, 12).to_normalized_gamma_f32()
     }
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // a frame completed before this one, and eframe presents each before the next starts
+        if ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT) >= 1 {
+            launch_completed("first frame presented");
+        }
         note_for_restart(&self.0);
         self.0.drain_ui_completions(ctx);
         #[cfg(target_os = "macos")]
@@ -273,6 +278,8 @@ impl eframe::App for App {
         self.0.ui(ui);
     }
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        // quitting in order is no failed launch, even one that never drew (a window kept hidden)
+        launch_completed("quit before the first frame");
         if let Some(window) = &self.2 {
             self.0.drain_ui_completions(&window.ctx);
         }
@@ -574,6 +581,7 @@ fn main() -> eframe::Result {
         *l = restart_library.clone();
     }
     let (prefs, prefs_warning, keep_prefs_file) = load_prefs(in_memory);
+    log::info!("startup: settings {}", if prefs.is_some() { "read" } else { "not read (defaults)" });
     // the saved language from the start, so a failed start is reported in it too
     if let Some(ui) = &prefs {
         lightcraft_ui_egui::i18n::set_language(ui.language);
@@ -587,6 +595,25 @@ fn main() -> eframe::Result {
         prefs.as_ref().map(|u| &u.settings),
         lightcraft_engine::library::default_dir(),
     );
+    // the window's renderer: probed (Windows) and with a fallback chain, so a driver that can't
+    // build egui's pipeline never kills the start-up. Its marker also says whether the last launch
+    // came up to its renderer and then never drew its first frame: this one then starts safely
+    // (issue #260), before the GPU or the library are touched.
+    let compose_window =
+        prefs.as_ref().map_or_else(|| lightcraft_ui_egui::state::AppSettings::default().compose_window, |ui| ui.settings.compose_window)
+            && std::env::var_os("WGPU_BACKEND").is_none();
+    let win_files = std::sync::Arc::new(window_files(in_memory));
+    let window_gpu::Chosen { renderer, wgpu_options, which: window_renderer, notice: window_notice, launch_died } =
+        window_gpu::choose(&win_files, compose_window);
+    let safe = safe_start::decide(launch_died, window_gpu::relaunched_after_gpu_lost());
+    let safe_asks = safe.is_some_and(|s| launch != Launch::Ask && s.launch(launch.clone()) == Launch::Ask);
+    let launch = match safe {
+        Some(s) => s.launch(launch),
+        None => launch,
+    };
+    if let Some(s) = safe {
+        log::warn!("startup: the last launch stopped while {} before its first frame; this one starts safely", s.died.doing());
+    }
     // GPU compute: off if the preference says so, or if the last launch died creating the device
     // (issue #136) — before anything can create it
     let gpu_crash = gpu_crash_check(in_memory);
@@ -594,18 +621,17 @@ fn main() -> eframe::Result {
     // started again after the window's GPU device was lost
     let restart_notice = gpu_lost_restart_check();
     let gpu_crash = gpu_crash.or(gpu_lost);
-    let gpu_on = prefs.as_ref().is_none_or(|u| u.settings.gpu) && gpu_crash.is_none();
+    let gpu_on = prefs.as_ref().is_none_or(|u| u.settings.gpu) && gpu_crash.is_none() && safe.is_none();
     // a failed start never saves the switched-off preference: its renderer retry keeps the GPU off itself
-    let gpu_off_unsaved = gpu_crash.is_some();
+    // (a safe start never saves it at all)
+    let gpu_off_unsaved = gpu_crash.is_some() || safe.is_some();
     lightcraft_engine::gpu::set_enabled(gpu_on);
-    // the window's renderer: probed (Windows) and with a fallback chain, so a driver that can't
-    // build egui's pipeline never kills the start-up
-    let compose_window =
-        prefs.as_ref().map_or_else(|| lightcraft_ui_egui::state::AppSettings::default().compose_window, |ui| ui.settings.compose_window)
-            && std::env::var_os("WGPU_BACKEND").is_none();
-    let win_files = std::sync::Arc::new(window_files(in_memory));
-    let window_gpu::Chosen { renderer, wgpu_options, which: window_renderer, notice: window_notice } = window_gpu::choose(&win_files, compose_window);
+    log::info!("startup: GPU rendering {}", if gpu_on { "on" } else { "off" });
+    log::info!("startup: creating the window with the {} renderer", window_renderer.name());
     win_files.arm(window_renderer);
+    // the log says what a launch that never shows its window is still doing
+    window_gpu::watch_first_frame(win_files.clone(), started_at);
+    let _ = FIRST_FRAME.set((win_files.clone(), started_at));
     let win_files_app = win_files.clone();
     // the window came up: a failure after this is LightCraft stopping, not a start that failed
     let came_up = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -668,6 +694,7 @@ fn main() -> eframe::Result {
                 win_files_app.started(window_renderer);
                 came_up_app.store(true, std::sync::atomic::Ordering::Relaxed);
                 let (mut session, mut problem) = open_session(in_memory, &launch, seed_demo && files.is_empty());
+                win_files_app.phase(window_gpu::Phase::Interface);
                 // AI masks: the SAM 3 checkpoint (facebook/sam3) in <config>/models/sam3, or LIGHTCRAFT_SAM3_DIR
                 // (never required: without it, AI masks offer to download it; see docs/ai-masks.md)
                 // and the user's own download locations, one base URL per line (LIGHTCRAFT_SAM3_MIRRORS too)
@@ -683,6 +710,11 @@ fn main() -> eframe::Result {
                 app.try_install_framework(&cc.egui_ctx)?;
                 if let Some(ui) = prefs {
                     app.ui = ui;
+                }
+                // the last launch never drew its first frame: not the view it may have died showing
+                if let Some(s) = safe {
+                    app.ui.view = lightcraft_ui_egui::state::ViewMode::PhotoGrid;
+                    app.notices.push(s.notice(safe_asks, app_log_file.as_deref()));
                 }
                 // Nightly uses the Launcher for updates. On Stable the flag overrides the loaded preference for this run.
                 app.set_startup_update_check(!nightly && !skip_update_check && app.ui.settings.check_for_updates_at_start);
@@ -776,6 +808,7 @@ fn main() -> eframe::Result {
                 let window_device = std::env::var_os("LIGHTCRAFT_GPU_WINDOW").is_none_or(|v| v != "0");
                 let window_textures =
                     cc.wgpu_render_state.as_ref().filter(|_| gpu_on && window_device).map(|rs| adopt_window_device(rs, &cc.egui_ctx));
+                win_files_app.phase(window_gpu::Phase::FirstFrame);
                 Ok(Box::new(App(
                     app,
                     writer,
@@ -824,6 +857,11 @@ fn main() -> eframe::Result {
             }
             // the library open now, else the launch's choice
             let library = RESTART_LIBRARY.lock().map_or_else(|_| restart_library.clone(), |l| l.clone());
+            // the restart's cause is known and recorded: not a launch for the next one to start safely after
+            let finish = || {
+                win_files.launched();
+                finish();
+            };
             if window_lost.is_some() && !in_memory && !files_held && !too_soon && restart_after_gpu_lost(library.as_deref(), !recorded, finish) {
                 return Ok(());
             }
@@ -853,6 +891,20 @@ fn main() -> eframe::Result {
     }
     nightly_session::finish_once(&session_state, notice_shown.load(std::sync::atomic::Ordering::Relaxed));
     started
+}
+
+/// This launch's window-init marker and when the launch began: emptied once the first frame is
+/// presented ([`launch_completed`]).
+static FIRST_FRAME: std::sync::OnceLock<(std::sync::Arc<window_gpu::Files>, std::time::Instant)> = std::sync::OnceLock::new();
+
+/// The launch reached its first frame, or ended in order before it (`how`): the next launch starts
+/// normally (issue #260). Logged once.
+fn launch_completed(how: &str) {
+    if let Some((files, at)) = FIRST_FRAME.get()
+        && files.launched()
+    {
+        log::info!("startup: {how}, {} ms after launch", at.elapsed().as_millis());
+    }
 }
 
 /// Launch files are held for the library chooser (`pending_import`), not yet imported.

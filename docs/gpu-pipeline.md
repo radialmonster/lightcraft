@@ -158,6 +158,18 @@ a failed start; a copy that hangs inside the driver without dying keeps the lock
 first because a broken Vulkan driver can crash the process uncatchably (#136). Compute keeps its own
 device and falls back to the CPU as before.
 
+**A launch that never draws its first frame: safe start (issue #260).** Once the window's renderer is up, the
+same marker names what the launch is doing next (`phase library`, `interface`, `first-frame`) and is emptied only
+when the first frame was presented or the app quit in order. The log has a `startup:` line for each step (settings
+read, GPU rendering on or off, creating the window, renderer up, opening the library, setting up the window, first
+frame presented with the time since launch), and a watchdog writes what the launch is still doing 15 s, 60 s and
+5 min after launch while no frame has been drawn. A launch that died, or hung and was ended, after its renderer came
+up leaves the phase behind; the next launch then starts safely, for that launch only: GPU rendering off (the saved
+preference is unchanged), the Photo Grid instead of the last view, and, when the launch died opening the library,
+the list of recent libraries instead of opening it by itself (a library named with `--library` or
+`LIGHTCRAFT_LIBRARY` is still opened). A notice says why and names the log file; the start after it is a normal one.
+The restart after a lost GPU device (below) is not followed by a safe start: its cause is known and recorded.
+
 **The window's surface: one frame in flight.** The window's wgpu options start from eframe's defaults
 (`NativeOptions::default().wgpu_options`, `window_gpu::base_options`), whose surface is egui-wgpu's
 `SurfaceConfig::LOW_LATENCY`: vsync, at most one frame queued ahead of the display (two drawables on

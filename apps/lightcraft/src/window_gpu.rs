@@ -6,9 +6,13 @@
 //!   eframe's glow) is *probed* before the window opens: a device is created with an error handler
 //!   that logs instead of panicking, and egui's pipeline is built inside error scopes. The first
 //!   that builds cleanly is handed to eframe as an existing device (so its error handler stays).
-//! - **Everywhere:** a marker file names the renderer being started and is emptied once the
-//!   window's renderer is up. Left behind — the start died or panicked — the next launch tries that
-//!   renderer last; [`relaunch_after_failure`] starts that next launch right away. The copy that
+//! - **Everywhere:** a marker file names the renderer being started. Left behind before the
+//!   window's renderer is up — the start died or panicked — the next launch tries that renderer
+//!   last; [`relaunch_after_failure`] starts that next launch right away. Once the renderer is up
+//!   the marker names the launch's [`Phase`] instead (opening the library, setting up the
+//!   interface, drawing the first frame) and is emptied only when the first frame was presented
+//!   or the app quit in order: left behind then, the next launch is a safe start
+//!   (`safe_start`, issue #260). The copy that
 //!   starts holds an OS lock on the marker, so a second copy starting at the same time sees a live
 //!   start, not a dead one, and leaves the marker alone; a crash or kill releases the lock. A copy
 //!   whose start hangs without dying still holds it: end it to clear the way.
@@ -21,7 +25,9 @@ use lightcraft_engine::gpu::backend::{self, Backends, WindowRenderer};
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{Seek, Write};
 use std::path::PathBuf;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 /// Environment variable counting automatic relaunches after a failed start (bounds the chain).
 const RETRY_VAR: &str = "LIGHTCRAFT_WINDOW_RETRY";
@@ -35,6 +41,75 @@ pub struct Chosen {
     pub which: WindowRenderer,
     /// For the user: the last start failed with another renderer, or one failed now.
     pub notice: Option<String>,
+    /// The last launch came up to its window's renderer but died or hung in this phase, before
+    /// its first frame was presented (issue #260).
+    pub launch_died: Option<Phase>,
+}
+
+/// How far a launch got after its window's renderer came up, recorded in the marker until its
+/// first frame is presented (issue #260). Each names the step being done, not one finished.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Phase {
+    /// Opening the library's catalog.
+    Library,
+    /// Building the app and its interface around the open library.
+    Interface,
+    /// Drawing and presenting the window's first frame.
+    FirstFrame,
+}
+
+impl Phase {
+    const ALL: [Phase; 3] = [Phase::Library, Phase::Interface, Phase::FirstFrame];
+
+    /// The name in the marker file.
+    fn name(self) -> &'static str {
+        match self {
+            Phase::Library => "library",
+            Phase::Interface => "interface",
+            Phase::FirstFrame => "first-frame",
+        }
+    }
+
+    fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|p| p.name() == s.trim())
+    }
+
+    /// What the app was doing, for the log and the user.
+    pub fn doing(self) -> &'static str {
+        match self {
+            Phase::Library => "opening the library",
+            Phase::Interface => "setting up its window",
+            Phase::FirstFrame => "drawing its first frame",
+        }
+    }
+}
+
+/// What a launch that never presented its first frame left in the marker.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Left {
+    /// It died starting this window renderer.
+    Renderer(WindowRenderer),
+    /// Its renderer came up, then it died or hung in this phase.
+    Launch(Phase),
+}
+
+/// The marker's text: the renderer on the first line, then the phase once the renderer is up.
+/// A marker of an older version has the renderer line only.
+fn marker_text(r: WindowRenderer, phase: Option<Phase>) -> String {
+    match phase {
+        None => format!("{}\n", r.name()),
+        Some(p) => format!("{}\nphase {}\n", r.name(), p.name()),
+    }
+}
+
+/// Read a marker's text ([`marker_text`]); `None` for an empty or unreadable one.
+fn parse_left(text: &str) -> Option<Left> {
+    let mut lines = text.lines();
+    let renderer = lines.next().and_then(WindowRenderer::parse);
+    match lines.next().and_then(|l| l.trim().strip_prefix("phase ")).and_then(Phase::parse) {
+        Some(p) => Some(Left::Launch(p)),
+        None => renderer.map(Left::Renderer),
+    }
 }
 
 /// Files under the settings folder (`None` dir: write nothing — `--memory`, `LIGHTCRAFT_NO_PREFS`).
@@ -42,11 +117,26 @@ pub struct Files {
     dir: Option<PathBuf>,
     /// The marker this copy armed, with its lock held: the lock says "a start is in flight here".
     held: Mutex<Option<File>>,
+    /// The renderer this copy armed the marker for.
+    renderer: Mutex<Option<WindowRenderer>>,
+    /// The window's renderer came up ([`Files::started`]).
+    up: AtomicBool,
+    /// The launch's first frame was presented, or it ended in order ([`Files::launched`]).
+    done: AtomicBool,
+    /// What the launch is doing now, for the first-frame watchdog ([`watch_first_frame`]).
+    doing: Mutex<&'static str>,
 }
 
 impl Files {
     pub fn new(dir: Option<PathBuf>) -> Self {
-        Self { dir, held: Mutex::new(None) }
+        Self {
+            dir,
+            held: Mutex::new(None),
+            renderer: Mutex::new(None),
+            up: AtomicBool::new(false),
+            done: AtomicBool::new(false),
+            doing: Mutex::new("creating its window"),
+        }
     }
     fn held(&self) -> MutexGuard<'_, Option<File>> {
         self.held.lock().unwrap_or_else(PoisonError::into_inner)
@@ -74,10 +164,11 @@ impl Files {
             log::warn!("window: could not write {}: {e}", p.display());
         }
     }
-    /// The renderer the last start died in (marker left behind), clearing the marker. A marker
-    /// whose lock another running copy holds is that copy's start in flight: not a failure, not
-    /// touched. A marker without a lock holder (a crash, an older version's) is a failed start.
-    pub fn take_failed(&self) -> Option<WindowRenderer> {
+    /// The renderer the last start died in, or the phase a launch whose renderer came up died or
+    /// hung in (marker left behind), clearing the marker. A marker whose lock another running copy
+    /// holds is that copy's start in flight: not a failure, not touched. A marker without a lock
+    /// holder (a crash, a kill, an older version's) is a failed start.
+    pub fn take_left(&self) -> Option<Left> {
         let m = self.marker()?;
         // a marker that can't be written is still read (and `clear` deletes it if it can't be emptied)
         let mut f = OpenOptions::new().read(true).write(true).open(&m).or_else(|_| File::open(&m)).ok()?;
@@ -94,7 +185,15 @@ impl Files {
             Self::clear(&f, Some(m));
         }
         let _ = f.unlock();
-        WindowRenderer::parse(&text)
+        parse_left(&text)
+    }
+    /// The renderer the last start died in ([`Files::take_left`]), clearing the marker.
+    #[cfg(test)]
+    fn take_failed(&self) -> Option<WindowRenderer> {
+        match self.take_left()? {
+            Left::Renderer(r) => Some(r),
+            Left::Launch(_) => None,
+        }
     }
     /// Empty the marker through its locked handle; only if that fails, delete it.
     fn clear(f: &File, path: Option<PathBuf>) {
@@ -125,27 +224,59 @@ impl Files {
             *held = Some(f);
         }
         let Some(f) = held.as_mut() else { return };
+        *self.renderer.lock().unwrap_or_else(PoisonError::into_inner) = Some(r);
         // on disk before the driver is touched: a driver fault can take the machine down with it
-        let written =
-            f.set_len(0).and_then(|()| f.rewind()).and_then(|()| f.write_all(format!("{}\n", r.name()).as_bytes())).and_then(|()| f.sync_all());
-        if let Err(e) = written {
+        if let Err(e) = Self::rewrite(f, &marker_text(r, None)).and_then(|()| f.sync_all()) {
             log::warn!("window: could not write {}: {e}", p.display());
         }
     }
-    /// The window's renderer is up: empty the marker (it is never deleted, so every copy locks the
-    /// same file; an empty one names no failed start) and (Windows) remember the renderer.
+    fn rewrite(f: &mut File, text: &str) -> std::io::Result<()> {
+        f.set_len(0)?;
+        f.rewind()?;
+        f.write_all(text.as_bytes())
+    }
+    /// The window's renderer is up: from now on the marker names the launch's phase, starting with
+    /// opening the library, until its first frame ([`Files::launched`]). (Windows) Remember the
+    /// renderer.
     pub fn started(&self, r: WindowRenderer) {
+        self.up.store(true, Ordering::Relaxed);
+        log::info!("startup: the window's {} renderer is up", r.name());
+        if cfg!(windows) {
+            Self::write(self.remembered(), r);
+        }
+        self.phase(Phase::Library);
+    }
+    /// The launch begins `phase`: logged, and recorded in the marker (no sync: this guards against
+    /// the process dying, whose written data the system keeps, not the machine).
+    pub fn phase(&self, phase: Phase) {
+        if self.done.load(Ordering::Relaxed) {
+            return;
+        }
+        log::info!("startup: {}", phase.doing());
+        *self.doing.lock().unwrap_or_else(PoisonError::into_inner) = phase.doing();
+        let renderer = *self.renderer.lock().unwrap_or_else(PoisonError::into_inner);
+        if let (Some(f), Some(r)) = (self.held().as_mut(), renderer)
+            && let Err(e) = Self::rewrite(f, &marker_text(r, Some(phase)))
+        {
+            log::warn!("window: could not write the launch's phase: {e}");
+        }
+    }
+    /// The launch's first frame was presented, or the app ended in order before it was: empty the
+    /// marker (it is never deleted, so every copy locks the same file; an empty one names no failed
+    /// start) and let go of its lock. `true` the first time only.
+    pub fn launched(&self) -> bool {
+        if self.done.swap(true, Ordering::Relaxed) {
+            return false;
+        }
         if let Some(f) = self.held().take() {
             Self::clear(&f, self.marker());
             let _ = f.unlock();
         }
-        if cfg!(windows) {
-            Self::write(self.remembered(), r);
-        }
+        true
     }
-    /// Whether this copy armed the marker and the start has not come up.
+    /// Whether this copy armed the marker and its window's renderer has not come up.
     pub fn armed(&self) -> bool {
-        self.held().is_some()
+        self.held().is_some() && !self.up.load(Ordering::Relaxed)
     }
     /// Hand the marker on: keep the file, drop the lock, so the copy started next reads it as the
     /// failed start (this copy is still alive, and would otherwise look like a start in flight).
@@ -160,7 +291,15 @@ impl Files {
 pub fn choose(files: &Files, compose_window: bool) -> Chosen {
     let forced =
         backend::forced_window_renderer(std::env::var("LIGHTCRAFT_GPU_BACKEND").ok().as_deref(), std::env::var("WGPU_BACKEND").ok().as_deref());
-    let failed = files.take_failed();
+    let left = files.take_left();
+    let failed = match left {
+        Some(Left::Renderer(r)) => Some(r),
+        _ => None,
+    };
+    let launch_died = match left {
+        Some(Left::Launch(p)) => Some(p),
+        _ => None,
+    };
     let remembered = if cfg!(windows) { Files::read(files.remembered()) } else { None };
     let compiled = wgpu::Instance::enabled_backend_features();
     let os = std::env::consts::OS;
@@ -191,7 +330,7 @@ pub fn choose(files: &Files, compose_window: bool) -> Chosen {
             eframe::Renderer::Wgpu
         }
     };
-    Chosen { renderer, wgpu_options, which, notice }
+    Chosen { renderer, wgpu_options, which, notice, launch_died }
 }
 
 /// What to tell the user about the window's renderer. A renderer that failed its probe is skipped
@@ -359,6 +498,36 @@ pub fn relaunched_after_gpu_lost() -> bool {
     std::env::var(GPU_LOST_VAR).is_ok_and(|v| v == "1")
 }
 
+/// When the first-frame watchdog writes that the launch has still not drawn its first frame.
+const WATCHDOG_AT: [Duration; 3] = [Duration::from_secs(15), Duration::from_secs(60), Duration::from_secs(300)];
+
+/// The first-frame watchdog (issue #260): a launch that hangs before its first frame shows no
+/// window and has nothing to say, so this thread writes to the log what it is still doing after
+/// each of [`WATCHDOG_AT`], flushing it, until the first frame is presented. It changes nothing
+/// else: a slow start (a library on a sleeping drive) may still finish. Ending a hung launch
+/// leaves the marker behind, which makes the next launch a safe start.
+pub fn watch_first_frame(files: Arc<Files>, launched_at: Instant) {
+    let watch = move || {
+        for at in WATCHDOG_AT {
+            while launched_at.elapsed() < at {
+                if files.done.load(Ordering::Relaxed) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(250));
+            }
+            if files.done.load(Ordering::Relaxed) {
+                return;
+            }
+            let doing = *files.doing.lock().unwrap_or_else(PoisonError::into_inner);
+            log::warn!("startup: no first frame {} s after launch; still {doing}", at.as_secs());
+            log::logger().flush();
+        }
+    };
+    if let Err(e) = std::thread::Builder::new().name("first-frame watchdog".into()).spawn(watch) {
+        log::warn!("startup: no first-frame watchdog: {e}");
+    }
+}
+
 fn retries() -> u32 {
     std::env::var(RETRY_VAR).ok().and_then(|v| v.parse::<u32>().ok()).unwrap_or(0)
 }
@@ -435,7 +604,9 @@ mod tests {
         assert_eq!(next.take_failed(), None);
         next.arm(WindowRenderer::Glow);
         next.started(WindowRenderer::Glow);
-        assert!(!next.armed() && marker_len(&next) == Some(0));
+        assert!(!next.armed() && marker_len(&next) > Some(0), "up, and the marker names the launch's phase");
+        assert!(next.launched() && marker_len(&next) == Some(0));
+        assert!(!next.launched(), "once");
         assert_eq!(Files::read(next.remembered()), cfg!(windows).then_some(WindowRenderer::Glow));
         // nothing written without a settings folder
         let none = Files::new(None);
@@ -461,9 +632,73 @@ mod tests {
         second.started(WindowRenderer::Glow);
         assert!(marker_len(&second) > Some(0), "nor does its start clear it");
         first.started(dx);
+        assert_eq!(Files::new(Some(d.clone())).take_left(), None, "the first copy's renderer is up, its first frame is not drawn yet");
+        first.launched();
         assert_eq!(marker_len(&first), Some(0));
         assert_eq!(Files::new(Some(d.clone())).take_failed(), None);
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Issue #260: a launch whose renderer came up names each phase it begins; one that dies (or is
+    /// ended while it hangs) before its first frame leaves the phase for the next launch, which is
+    /// no failed renderer. A launch that presents its first frame leaves nothing.
+    #[test]
+    fn a_launch_that_never_drew_leaves_its_phase() {
+        let d = dir("launch-phase");
+        let gl = WindowRenderer::Wgpu(Backends::GL);
+        for phase in [None, Some(Phase::Interface), Some(Phase::FirstFrame)] {
+            let f = Files::new(Some(d.clone()));
+            f.arm(gl);
+            f.started(gl);
+            if let Some(p) = phase {
+                f.phase(p);
+            }
+            assert!(!f.armed() && !relaunch_after_failure(&f, false, || panic!("no renderer retry after the renderer came up")));
+            // the launch died
+            f.release_for_relaunch();
+            drop(f);
+            let next = Files::new(Some(d.clone()));
+            assert_eq!(next.take_left(), Some(Left::Launch(phase.unwrap_or(Phase::Library))));
+            assert_eq!(next.take_left(), None, "taken once");
+        }
+        // a launch that drew its first frame
+        let f = Files::new(Some(d.clone()));
+        f.arm(gl);
+        f.started(gl);
+        f.phase(Phase::FirstFrame);
+        assert!(f.launched());
+        f.phase(Phase::Interface);
+        assert_eq!(marker_len(&f), Some(0), "no phase is written after the first frame");
+        drop(f);
+        assert_eq!(Files::new(Some(d.clone())).take_left(), None);
+        // `choose` hands a left phase on, and keeps the renderer order as it is
+        let f = Files::new(Some(d.clone()));
+        f.arm(gl);
+        f.started(gl);
+        f.release_for_relaunch();
+        drop(f);
+        if !cfg!(windows) {
+            let chosen = choose(&Files::new(Some(d.clone())), false);
+            assert_eq!((chosen.launch_died, chosen.notice), (Some(Phase::Library), None));
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The marker's text: the renderer line alone (also an older version's marker) is a failed
+    /// renderer; with a phase line, a launch past its renderer. Anything else names nothing.
+    #[test]
+    fn marker_text_round_trips() {
+        let dx = WindowRenderer::Wgpu(Backends::DX12);
+        assert_eq!(parse_left(&marker_text(dx, None)), Some(Left::Renderer(dx)));
+        for p in Phase::ALL {
+            assert_eq!(parse_left(&marker_text(dx, Some(p))), Some(Left::Launch(p)));
+            assert_eq!(parse_left(&marker_text(WindowRenderer::Glow, Some(p))), Some(Left::Launch(p)));
+        }
+        assert_eq!(parse_left("vulkan\r\nphase first-frame\r\n"), Some(Left::Launch(Phase::FirstFrame)));
+        assert_eq!(parse_left("dx12\nphase later-version\n"), Some(Left::Renderer(dx)));
+        for nothing in ["", "\n", "nonsense", "\u{0}\u{ff}phase library", "phase library"] {
+            assert_eq!(parse_left(nothing), None, "{nothing:?}");
+        }
     }
 
     /// The relaunch after a failed start hands the marker on while the failed copy is still alive:
