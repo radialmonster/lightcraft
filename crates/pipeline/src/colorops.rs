@@ -284,6 +284,43 @@ mod tests {
         }
     }
 
+    /// `bw_input` re-runs the shared renderer's colour steps up to its B&W mix (craft-develop exposes only the final
+    /// RGB). Pin the two together bit for bit: finishing `bw_input`'s OkLCh with the renderer's B&W step and OkLab
+    /// conversion must give exactly what `apply` renders, for every tool that runs before the mix.
+    #[test]
+    fn bw_input_is_bit_exact_with_the_shared_render() {
+        use craft_color_transform::REC2020;
+        use craft_color_transform::oklab::{OkLab, lch_to_lab};
+        let oklab = OkLab::for_space(&REC2020);
+        let s = DevelopSettings { treatment: lightcraft_develop::Treatment::Bw, ..Default::default() };
+        let base = ColorOps::new(&s);
+        let bw = base.bw.expect("a B&W treatment resolves a B&W mix");
+        let rgbs = (0..6u8).flat_map(|r| (0..6u8).flat_map(move |g| (0..6u8).map(move |b| [r, g, b].map(|v| f32::from(v) * 0.19 + 0.003))));
+        let mut checked = 0;
+        for (case, (mixer, vibrance, saturation, local_sat, local_hue)) in
+            [(false, 0., 0., 0., 0.), (true, 0.7, -0.3, 0.1, 1.8), (true, -0.5, 0.4, -0.2, -0.6), (false, 0.3, 0., 0., 0.4)].into_iter().enumerate()
+        {
+            let mut ops = base.clone();
+            ops.0.mixer = mixer;
+            ops.0.hue = [0.3, -0.2, 0.1, 0.0, -0.4, 0.25, 0.05, -0.1];
+            ops.0.sat = [-0.3, 0.2, 0.0, 0.4, -0.1, 0.3, -0.5, 0.1];
+            ops.0.lum = [0.1, -0.05, 0.02, 0.0, 0.08, -0.12, 0.04, 0.06];
+            ops.0.vibrance = vibrance;
+            ops.0.saturation = saturation;
+            ops.0.bw = Some([-0.6, -0.2, 0.3, 0.5, -0.4, 0.1, 0.7, -0.3]);
+            assert!(ops.grading.is_none() && ops.points.is_empty());
+            for rgb in rgbs.clone() {
+                let [l, c, h] = ops.bw_input(rgb, local_sat, local_hue);
+                let mix: f32 = band_weights(h).iter().zip(ops.bw.as_ref().unwrap_or(&bw)).map(|(w, v)| w * v).sum();
+                let finished = oklab.to_rgb(lch_to_lab([(l + mix * (c / 0.2).min(1.0) * 0.25).max(0.0), 0.0, h]));
+                let rendered = ops.apply(rgb, local_sat, local_hue);
+                assert_eq!(finished.map(f32::to_bits), rendered.map(f32::to_bits), "case {case}, {rgb:?}: {finished:?} vs {rendered:?}");
+                checked += 1;
+            }
+        }
+        assert_eq!(checked, 4 * 216);
+    }
+
     #[test]
     fn bw_probe_keeps_rotated_band_weights_when_desaturated() {
         use lightcraft_develop::{Mask, MaskComponent, MaskOp, MaskShape};
