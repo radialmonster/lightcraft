@@ -9,10 +9,11 @@ description = "LightCraft preview cache: content hashing, memory LRU, disk thumb
 workspace = true
 
 [dependencies]
+lightcraft-fsread = { workspace = true }
 lightcraft-raster = { workspace = true }
 siphasher = { workspace = true }
 craft-image-codecs = { workspace = true }
 log = { workspace = true }
 
-[target.'cfg(unix)'.dependencies]
+[target.'cfg(unix)'.dev-dependencies]
 libc = { workspace = true }

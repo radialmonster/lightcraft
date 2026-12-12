@@ -525,7 +525,8 @@ fn file_orientation(path: &str) -> Option<lightcraft_meta::Orientation> {
 /// [`file_orientation`] with `xmp` false leaves out an orientation only the file's XMP states: the photo is shown by
 /// its Exif (a raw's decoder) alone, so that is the frame its stored pixels are in.
 fn file_orientation_in(path: &str, xmp: bool) -> Option<lightcraft_meta::Orientation> {
-    let mut file = std::fs::File::open(path).ok()?;
+    // an original or a re-read file can be a FIFO by now: refuse it instead of waiting for a writer
+    let mut file = crate::read_file::open_regular(path).ok()?;
     let mut head = Vec::new();
     (&mut file).take(ORIENTATION_SPAN).read_to_end(&mut head).ok()?;
     // Import takes a raw's orientation from the decoder, not from Exif IFD0 / XMP alone. Re-read and sync must do the
@@ -535,9 +536,7 @@ fn file_orientation_in(path: &str, xmp: bool) -> Option<lightcraft_meta::Orienta
             head
         } else {
             file.rewind().ok()?;
-            let mut all = Vec::new();
-            file.read_to_end(&mut all).ok()?;
-            all
+            crate::read_file::read_open(file, crate::read_file::MAX_MEDIA_BYTES).ok()?
         };
         return match lightcraft_raw::probe_info(&bytes) {
             Ok(raw) => Some(raw.orientation),
@@ -1052,7 +1051,7 @@ pub fn read_packet(original: &str, kind: MediaKind, lookup: SidecarLookup) -> Op
         return Some((x, PathBuf::from(original)));
     }
     if kind == MediaKind::Image {
-        let mut file = std::fs::File::open(original).ok()?;
+        let mut file = crate::read_file::open_regular(original).ok()?;
         let x = read_jpeg_xmp(&mut file, JPEG_XMP_HEADER_SPAN, JPEG_XMP_HEADER_STEPS)?;
         return Some((x, PathBuf::from(original)));
     }
@@ -2409,5 +2408,24 @@ mod jpeg_header_tests {
             assert_eq!(reader.bytes_read, read);
             assert!(reader.cursor.position() <= span as u64);
         }
+    }
+}
+
+/// Orientation and embedded-XMP reads open library originals: one replaced by a FIFO is refused, not waited on.
+#[cfg(all(test, unix))]
+mod fifo_original_tests {
+    use crate::read_file::assert_refuses_fifo;
+
+    #[test]
+    fn orientation_of_a_fifo_original_is_refused() {
+        assert_refuses_fifo("orientation", "IMG_1.jpg", |p| super::file_orientation_in(&p.to_string_lossy(), true).is_none());
+    }
+
+    #[test]
+    fn jpeg_xmp_of_a_fifo_original_is_refused() {
+        assert_refuses_fifo("jpeg-xmp", "IMG_1.jpg", |p| {
+            let lookup = super::SidecarLookup { naming: super::SidecarNaming::Full, owns_stem: false, region_frame: Default::default() };
+            super::read_packet(&p.to_string_lossy(), lightcraft_catalog::MediaKind::Image, lookup).is_none()
+        });
     }
 }

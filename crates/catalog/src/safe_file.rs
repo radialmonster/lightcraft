@@ -36,28 +36,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 /// The whole of the regular file at `path`, at most `max` bytes: a link to a device, a FIFO or a
 /// file that grows while it is read is refused, never read to EOF.
-pub fn read_regular(path: impl AsRef<Path>, max: u64) -> io::Result<Vec<u8>> {
-    use std::io::Read;
-    // A FIFO can wait for a writer before we get a handle to check.
-    let mut options = OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK);
-    let file = options.open(path)?;
-    let meta = file.metadata()?;
-    if !meta.is_file() {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a regular file"));
-    }
-    if meta.len() > max {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, format!("{} bytes is more than the {max} allowed", meta.len())));
-    }
-    let mut bytes = Vec::with_capacity(usize::try_from(meta.len()).unwrap_or(0));
-    file.take(max.saturating_add(1)).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > max {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, format!("more than the {max} bytes allowed")));
-    }
-    Ok(bytes)
-}
+pub use lightcraft_fsread::read_regular;
 
 thread_local! {
     static FAIL_AFTER: Cell<Option<u64>> = const { Cell::new(None) };
@@ -292,7 +271,8 @@ fn publish_new_by_rename(tmp: &Path, path: &Path, before_claim: &dyn Fn()) -> io
 /// Does the file at `path` hold exactly `data`?
 fn same_content(path: &Path, data: &[u8]) -> io::Result<bool> {
     use std::io::Read;
-    let mut f = File::open(path)?;
+    // the temp name is ours, but anything can be swapped in under it: never wait on a FIFO's writer
+    let mut f = lightcraft_fsread::open_regular(path)?;
     if f.metadata()?.len() != data.len() as u64 {
         return Ok(false);
     }
@@ -619,6 +599,26 @@ mod tests {
         let result = rx.recv_timeout(std::time::Duration::from_secs(5));
         if result.is_err() {
             // Release a blocked open on regression without waiting for a reader ourselves.
+            let _ = OpenOptions::new().write(true).custom_flags(libc::O_NONBLOCK).open(&fifo);
+        }
+        fs::remove_dir_all(dir).unwrap();
+        assert_eq!(result.expect("waited for a FIFO writer").unwrap_err().kind(), io::ErrorKind::InvalidInput);
+    }
+
+    /// The read-back check of `write_new_unique` opens its temp name: something swapped in there as a FIFO is an
+    /// error, never a wait for a writer.
+    #[cfg(unix)]
+    #[test]
+    fn same_content_refuses_a_fifo_without_a_writer() {
+        use std::os::unix::fs::OpenOptionsExt;
+        let dir = temp("fifo-same");
+        let fifo = dir.join("pipe");
+        assert!(std::process::Command::new("mkfifo").arg(&fifo).status().unwrap().success());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let path = fifo.clone();
+        std::thread::spawn(move || tx.send(same_content(&path, b"")).unwrap());
+        let result = rx.recv_timeout(std::time::Duration::from_secs(5));
+        if result.is_err() {
             let _ = OpenOptions::new().write(true).custom_flags(libc::O_NONBLOCK).open(&fifo);
         }
         fs::remove_dir_all(dir).unwrap();

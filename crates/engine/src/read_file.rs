@@ -2,87 +2,16 @@
 //! cap, and no more than the cap is ever read. (A size taken from the pathname, then a second open and a read to EOF,
 //! lets a link, a FIFO, a device or a file that grows in between turn into an unbounded read.)
 
-use std::io::{self, Read};
-use std::path::Path;
-
 /// Most bytes of a photo, video or other media file read into memory.
 pub(crate) const MAX_MEDIA_BYTES: u64 = 8 << 30;
 
-/// `O_NONBLOCK` of the platforms that have a FIFO to wait on (std has no name for it, and libc is a
-/// dev-dependency only); 0 elsewhere, where a FIFO open still waits for a writer. That means unix targets not
-/// listed (for example illumos/Solaris, AIX, and Linux on mips or sparc) get 0, so opening a FIFO that has no
-/// writer still waits there.
-#[cfg(unix)]
-const O_NONBLOCK: i32 = if cfg!(all(
-    any(target_os = "linux", target_os = "android"),
-    not(any(
-        target_arch = "mips",
-        target_arch = "mips32r6",
-        target_arch = "mips64",
-        target_arch = "mips64r6",
-        target_arch = "sparc",
-        target_arch = "sparc64"
-    ))
-)) {
-    0x800
-} else if cfg!(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "freebsd",
-    target_os = "netbsd",
-    target_os = "openbsd",
-    target_os = "dragonfly"
-)) {
-    0x4
-} else {
-    0
-};
-
-/// Opens `path` for reading without waiting for a FIFO's writer (a FIFO is refused by [`read_open`], not waited on). A
-/// regular file is unaffected by the flag.
-pub(crate) fn open_for_read(path: impl AsRef<Path>) -> io::Result<std::fs::File> {
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, O_NONBLOCK);
-    options.open(path)
-}
-
-/// The whole of the regular file at `path`, at most `max` bytes.
-pub(crate) fn read_regular(path: impl AsRef<Path>, max: u64) -> io::Result<Vec<u8>> {
-    read_open(open_for_read(path)?, max)
-}
-
-/// The whole of an already opened regular file, at most `max` bytes.
-pub(crate) fn read_open(file: std::fs::File, max: u64) -> io::Result<Vec<u8>> {
-    let meta = file.metadata()?;
-    if !meta.is_file() {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a regular file"));
-    }
-    if meta.len() > max {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, format!("{} bytes is more than the {max} allowed", meta.len())));
-    }
-    let mut bytes = buffer_for(meta.len())?;
-    file.take(max.saturating_add(1)).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > max {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, format!("more than the {max} bytes allowed")));
-    }
-    Ok(bytes)
-}
-
-/// An empty buffer with room for `len` bytes, or an error when memory can't hold them: a failed allocation is the
-/// one file's failure, not an abort of the whole process (a large video on a 32-bit build, say).
-fn buffer_for(len: u64) -> io::Result<Vec<u8>> {
-    let too_big = || io::Error::new(io::ErrorKind::OutOfMemory, format!("{len} bytes don't fit in memory"));
-    let n = usize::try_from(len).map_err(|_| too_big())?;
-    let mut bytes = Vec::new();
-    bytes.try_reserve_exact(n).map_err(|_| too_big())?;
-    Ok(bytes)
-}
+// One implementation for the whole workspace (catalog, preview cache, lens and place databases read through it too).
+pub(crate) use lightcraft_fsread::{open_for_read, open_regular, read_open, read_regular};
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io;
 
     #[test]
     fn a_regular_file_within_the_cap_is_read_and_others_are_refused() {
@@ -101,14 +30,6 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// A file too big for memory is an error for that file; reserving its buffer must not abort the process (#5483).
-    #[test]
-    fn a_size_memory_cannot_hold_is_an_error_not_an_abort() {
-        let err = buffer_for(u64::MAX).unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::OutOfMemory, "{err}");
-        assert!(buffer_for(4).unwrap().capacity() >= 4);
-    }
-
     /// A FIFO with no writer is refused, not waited on forever in `open`.
     #[cfg(target_os = "linux")]
     #[test]
@@ -124,5 +45,50 @@ mod tests {
         let err = read_regular(&fifo, 1 << 20).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidInput, "{err}");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+/// A FIFO with no writer named like a photo, handed to `refused`: it must give up at once (not wait for a writer).
+#[cfg(all(test, unix))]
+#[allow(clippy::unwrap_used)]
+pub(crate) fn assert_refuses_fifo(tag: &str, file_name: &str, refused: fn(&std::path::Path) -> bool) {
+    use std::os::unix::fs::OpenOptionsExt;
+    let dir = std::env::temp_dir().join(format!("lc-fifo-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir(&dir).unwrap();
+    let fifo = dir.join(file_name);
+    assert!(std::process::Command::new("mkfifo").arg(&fifo).status().unwrap().success());
+    let (tx, rx) = std::sync::mpsc::channel();
+    let path = fifo.clone();
+    std::thread::spawn(move || {
+        let _ = tx.send(refused(&path));
+    });
+    let result = rx.recv_timeout(std::time::Duration::from_secs(5));
+    if result.is_err() {
+        // release the blocked open on a regression without waiting for a reader ourselves
+        let _ = std::fs::OpenOptions::new().write(true).custom_flags(libc::O_NONBLOCK).open(&fifo);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(result, Ok(true), "{tag}: a FIFO without a writer must be refused, not waited on");
+}
+
+/// Readers of library originals open through [`open_regular`]: a photo replaced by a FIFO is an error, not a hang.
+#[cfg(all(test, unix))]
+mod original_fifo_tests {
+    use super::assert_refuses_fifo;
+
+    #[test]
+    fn content_hash_of_a_fifo_original_is_refused() {
+        assert_refuses_fifo("hash", "IMG_1.jpg", |p| crate::cmd::missing::file_hash(&p.to_string_lossy()).is_none());
+    }
+
+    #[test]
+    fn preview_window_of_a_fifo_original_is_refused() {
+        assert_refuses_fifo("window", "IMG_1.nef", |p| crate::files::preview_window(&p.to_string_lossy(), 256).is_err());
+    }
+
+    #[test]
+    fn focus_point_of_a_fifo_original_is_refused() {
+        assert_refuses_fifo("focus", "IMG_1.nef", |p| crate::focus_scan::read_focus(&p.to_string_lossy()).is_err());
     }
 }

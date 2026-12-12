@@ -109,11 +109,7 @@ const MAX_FILE_BYTES: u64 = 256 << 20;
 fn read_text(path: &Path) -> std::io::Result<String> {
     use std::io::Read;
     // The path can become a FIFO before open. Check the handle without waiting for a writer.
-    let mut options = std::fs::File::options();
-    options.read(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK);
-    let file = options.open(path)?;
+    let file = lightcraft_fsread::open_for_read(path)?;
     if !file.metadata()?.is_file() {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a regular file"));
     }

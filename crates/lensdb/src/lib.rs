@@ -339,11 +339,7 @@ fn exif_focal_range(exif: &[String]) -> Option<(f64, f64)> {
 
 fn open_profile(path: &Path) -> std::io::Result<std::fs::File> {
     // The path can become a FIFO before open. Check the handle without waiting for a writer.
-    let mut options = std::fs::File::options();
-    options.read(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK);
-    options.open(path)
+    lightcraft_fsread::open_for_read(path)
 }
 
 fn read_capped(path: &Path) -> Result<String, Error> {

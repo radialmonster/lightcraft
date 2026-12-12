@@ -74,7 +74,7 @@ impl Pace {
 /// The focus point in the file at `path`, read from its header only.
 pub fn read_focus(path: &str) -> std::result::Result<HeaderRead, String> {
     use std::io::{Read, Seek, SeekFrom};
-    let mut file = std::fs::File::open(path).map_err(|e| format!("{path}: {e}"))?;
+    let mut file = crate::read_file::open_regular(path).map_err(|e| format!("{path}: {e}"))?;
     let len = file.metadata().map_err(|e| format!("{path}: {e}"))?.len();
     lightcraft_meta::focus::read_header(len, &mut |off, buf| {
         file.seek(SeekFrom::Start(off))?;

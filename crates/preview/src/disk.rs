@@ -96,11 +96,7 @@ const MAX_ENTRY_BYTES: u64 = 2 << 30;
 
 fn open_entry(path: &Path) -> std::io::Result<std::fs::File> {
     // A FIFO can wait for a writer before we get a handle to check.
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK);
-    options.open(path)
+    lightcraft_fsread::open_for_read(path)
 }
 
 struct Entry {

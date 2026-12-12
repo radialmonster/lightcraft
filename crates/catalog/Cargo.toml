@@ -9,6 +9,7 @@ description = "LightCraft library: photos, albums, ratings/flags, search/filter/
 workspace = true
 
 [dependencies]
+lightcraft-fsread = { workspace = true }
 lightcraft-develop = { workspace = true }
 lightcraft-meta = { workspace = true }
 lightcraft-raw = { workspace = true }
@@ -20,7 +21,7 @@ log = { workspace = true }
 chrono = { workspace = true }
 web-time = { workspace = true }
 
-[target.'cfg(unix)'.dependencies]
+[target.'cfg(unix)'.dev-dependencies]
 libc = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]

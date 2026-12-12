@@ -5735,6 +5735,7 @@ dependencies = [
  "dhat",
  "libc",
  "lightcraft-develop",
+ "lightcraft-fsread",
  "lightcraft-geom",
  "lightcraft-meta",
  "lightcraft-raw",
@@ -5881,6 +5882,7 @@ dependencies = [
  "lightcraft-develop",
  "lightcraft-faces",
  "lightcraft-fetch",
+ "lightcraft-fsread",
  "lightcraft-geocode",
  "lightcraft-geom",
  "lightcraft-gpu",
@@ -5942,11 +5944,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "lightcraft-fsread"
+version = "0.22.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "lightcraft-geocode"
 version = "0.22.0"
 dependencies = [
  "craft-zip",
  "libc",
+ "lightcraft-fsread",
  "serde",
 ]
 
@@ -5996,6 +6006,7 @@ dependencies = [
  "craft-xml 0.1.0 (git+https://github.com/storytold/craft-libs?rev=b2d2a1e948c43d95aa769d4f0a06fe6b869edc39)",
  "libc",
  "lightcraft-develop",
+ "lightcraft-fsread",
  "lightcraft-geom",
 ]
 
@@ -6077,6 +6088,7 @@ version = "0.22.0"
 dependencies = [
  "craft-image-codecs",
  "libc",
+ "lightcraft-fsread",
  "lightcraft-raster",
  "log",
  "siphasher",

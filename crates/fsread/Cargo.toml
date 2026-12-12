@@ -1,0 +1,14 @@
+[package]
+name = "lightcraft-fsread"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "LightCraft fsread (L0): opens files for reading without waiting on a FIFO, and reads regular files within a byte cap"
+
+[lints]
+workspace = true
+
+[dependencies]
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
