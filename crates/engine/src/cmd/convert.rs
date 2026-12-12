@@ -424,9 +424,15 @@ fn edit_copy(s: &mut Session, p: &Value, id: lightcraft_catalog::PhotoId, opts: 
             .and_then(|i| s.catalog.photo(lightcraft_catalog::PhotoId(i)))
             .filter(|p| !p.deleted)
             .and_then(|p| match &p.source {
-                // only a copy this command could have made (next to the original, named `<name>-Edit…`: same bytes
+                // only a copy this command could have made (next to the original, named `<name>-Edit…`, or still
+                // stacked with the original as Edit In left it, which survives a rename of either file: same bytes
                 // alone don't make another photo this one's copy) and whose file is still there
-                Source::File { path } if is_edit_copy_name(&name, &dir, path) && Path::new(path).is_file() => Some((p.id.0, path.clone())),
+                Source::File { path }
+                    if (is_edit_copy_name(&name, &dir, path) || s.catalog.stack_of(p.id).is_some_and(|st| st.photos.contains(&id)))
+                        && Path::new(path).is_file() =>
+                {
+                    Some((p.id.0, path.clone()))
+                }
                 _ => None,
             });
         if existing.as_ref().is_none_or(|(_, path)| *path != out) {

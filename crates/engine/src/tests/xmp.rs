@@ -2214,6 +2214,27 @@ fn external_edit_recognizes_the_exported_name() {
     }
 }
 
+/// Issue #4252 review: the original was renamed after its first Edit In, so its copy no longer carries the
+/// name the next render would get. The copy is still stacked with it, and a second Edit In opens that copy.
+#[test]
+fn external_edit_again_after_renaming_the_original_reuses_its_stacked_copy() {
+    let dir = temp_dir("extedit-renamed");
+    let src = dir.join("beach.png");
+    write_png(&src, 9);
+    let mut s = Session::new().with_fs();
+    s.execute("library.import", &json!({"paths": [src.to_string_lossy()]})).unwrap();
+    let orig = s.active().unwrap();
+    let first = s.execute("photo.editExternal", &json!({"ids": [orig.0]})).unwrap();
+    s.execute("photo.rename", &json!({"ids": [orig.0], "template": "shore"})).unwrap();
+    assert_eq!(s.catalog.photo(orig).unwrap().file_name, "shore.png");
+    let before = std::fs::read_dir(&dir).unwrap().count();
+    let again = s.execute("photo.editExternal", &json!({"ids": [orig.0]})).expect("a second Edit In works");
+    assert_eq!(again["id"], first["id"]);
+    assert_eq!(again["path"], first["path"]);
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), before, "no orphan render is left behind");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// Issue #3617, review of #3628: the unchanged copy was moved to Recently Deleted and its file is gone. Import then
 /// restores that photo by pointing it at the file just rendered, so that file must be kept.
 #[test]
