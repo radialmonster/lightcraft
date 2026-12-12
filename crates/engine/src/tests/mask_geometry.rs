@@ -313,3 +313,58 @@ fn a_pending_click_on_an_old_object_mask_is_in_the_masks_coordinates() {
         assert!((got.x - want.x).abs() < 1e-9 && (got.y - want.y).abs() < 1e-9, "{got:?} vs {want:?}");
     }
 }
+
+#[test]
+fn components_modify_the_visible_side_of_a_duplicated_inverted_mask() {
+    use lightcraft_pipeline::{geometry::Frame, masks::evaluate_one};
+    use lightcraft_raster::{Plane, Rgb32f};
+    let mut s = Session::with_demo();
+    let frame = Frame::new(20, 20, &Default::default(), true);
+    let alpha = |s: &Session| {
+        let settings = s.develop_of(s.active().unwrap()).unwrap();
+        let mask = settings.masks.last().unwrap();
+        evaluate_one(mask, &frame, 20, 20, &Rgb32f::new(20, 20), &Plane::new(20, 20), 0.0, None).data
+    };
+    s.execute("mask.add", &json!({"kind":"linear","start":[0,0],"end":[1,0]})).unwrap();
+    let original = alpha(&s);
+    s.execute("mask.duplicate", &json!({"invert":true})).unwrap();
+    let inverse = alpha(&s);
+    for op in ["add", "subtract", "intersect"] {
+        s.execute("mask.addComponent", &json!({"kind":"linear","start":[0,0],"end":[1,0],"op":op})).unwrap();
+        for ((a, c), actual) in inverse.iter().zip(&original).zip(alpha(&s)) {
+            let expected = match op {
+                "add" => a.max(*c),
+                "subtract" => a * (1.0 - c),
+                _ => a * c,
+            };
+            assert!((actual - expected).abs() < 1e-6, "{op}: {a} with {c} gave {actual}, expected {expected}");
+        }
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(alpha(&s), inverse);
+    }
+}
+
+#[test]
+fn inverted_groups_survive_component_edits_and_reload() {
+    let mut s = Session::with_demo();
+    s.execute("mask.add", &json!({"kind":"linear"})).unwrap();
+    s.execute("mask.addComponent", &json!({"kind":"radial","op":"subtract"})).unwrap();
+    s.execute("mask.invert", &json!({})).unwrap();
+    let before = active_dev(&s).masks.remove(0);
+    s.execute("mask.addComponent", &json!({"kind":"brush","op":"add"})).unwrap();
+    s.execute("mask.brushStroke", &json!({"points":[[0.5,0.5]]})).unwrap();
+    s.execute("mask.component", &json!({"component":0,"action":"duplicate"})).unwrap();
+    let settings = active_dev(&s);
+    let saved = serde_json::to_vec(&settings.masks[0]).unwrap();
+    let mut mask: Mask = serde_json::from_slice(&saved).unwrap();
+    assert_eq!(mask, settings.masks[0]);
+    mask.remove_component(1);
+    mask.remove_component(2);
+    assert_eq!(mask, before);
+    // Removing a shape between two complements cancels both.
+    s.execute("mask.invert", &json!({})).unwrap();
+    s.execute("mask.addComponent", &json!({"kind":"linear"})).unwrap();
+    s.execute("mask.component", &json!({"component":3,"action":"delete"})).unwrap();
+    let mask = active_dev(&s).masks.remove(0);
+    assert!(mask.inverted_prefixes.is_empty() && !mask.invert);
+}

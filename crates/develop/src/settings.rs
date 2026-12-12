@@ -1270,6 +1270,10 @@ pub struct Mask {
     pub name: String,
     pub visible: bool,
     pub invert: bool,
+    /// Component counts at which to complement the accumulated selection before
+    /// combining the next shape. Absent on older masks, whose inversion stays last.
+    #[serde(skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub inverted_prefixes: std::collections::BTreeSet<usize>,
     pub components: Vec<MaskComponent>,
     pub adjust: LocalAdjustments,
     /// Refine Edges 0..100: the mask's edges snap to the photo's (guided filter).
@@ -1299,10 +1303,47 @@ impl Default for Mask {
             name: "Mask 1".into(),
             visible: true,
             invert: false,
+            inverted_prefixes: Default::default(),
             components: Vec::new(),
             adjust: LocalAdjustments::default(),
             refine: 0.0,
             on_photo: true,
+        }
+    }
+}
+
+impl Mask {
+    /// Add a shape to the visible selection. Inversion belongs to the expression
+    /// built so far: max(1-a, c) differs from both 1-max(a,c) and 1-a*(1-c).
+    pub fn append_component(&mut self, component: MaskComponent) {
+        if self.invert && !self.components.is_empty() {
+            self.inverted_prefixes.insert(self.components.len());
+            self.invert = false;
+        }
+        self.components.push(component);
+    }
+
+    /// A duplicate joins the same group, before any inversion following the original.
+    pub fn duplicate_component(&mut self, index: usize) {
+        let Some(copy) = self.components.get(index).cloned() else { return };
+        self.inverted_prefixes = self.inverted_prefixes.iter().map(|&n| if n > index { n.saturating_add(1) } else { n }).collect();
+        self.components.insert(index + 1, copy);
+    }
+
+    /// Removing the only shape between two inversions cancels them. If an
+    /// inversion now ends the expression, put it back on the whole mask.
+    pub fn remove_component(&mut self, index: usize) {
+        if index >= self.components.len() {
+            return;
+        }
+        self.components.remove(index);
+        for n in std::mem::take(&mut self.inverted_prefixes) {
+            let count = if n > index { n - 1 } else { n };
+            if count == self.components.len() {
+                self.invert = !self.invert;
+            } else if count > 0 && !self.inverted_prefixes.insert(count) {
+                self.inverted_prefixes.remove(&count);
+            }
         }
     }
 }

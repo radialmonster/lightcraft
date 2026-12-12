@@ -312,7 +312,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 let mut comp = 0;
                 let out = masks_edit(s, "mask.addComponent", "Edit Mask", |masks, _| {
                     let i = find(masks, mid, "mask.addComponent")?;
-                    masks[i].components.push(MaskComponent { name: None, op, invert: bool_or(p, "invert", false), shape });
+                    masks[i].append_component(MaskComponent { name: None, op, invert: bool_or(p, "invert", false), shape });
                     comp = masks[i].components.len() - 1;
                     Ok(())
                 })?;
@@ -392,7 +392,7 @@ pub fn specs() -> Vec<CommandSpec> {
                             },
                         }
                     } else {
-                        m.components.push(MaskComponent {
+                        m.append_component(MaskComponent {
                             name: None,
                             op: MaskOp::Add,
                             invert: false,
@@ -800,13 +800,10 @@ pub fn specs() -> Vec<CommandSpec> {
                         "invert" => comp.invert = !comp.invert,
                         "rename" => comp.name = str_param(p, "name").map(str::trim).filter(|n| !n.is_empty()).map(str::to_string),
                         "op" => comp.op = op.ok_or_else(|| bad(c, "missing op"))?,
-                        "duplicate" => {
-                            let copy = comp.clone();
-                            comps.insert(k + 1, copy);
-                        }
+                        "duplicate" => masks[i].duplicate_component(k),
                         _ => {
-                            comps.remove(k);
-                            if comps.is_empty() {
+                            masks[i].remove_component(k);
+                            if masks[i].components.is_empty() {
                                 masks.remove(i);
                                 *active = masks.last().map(|m| m.id);
                             }

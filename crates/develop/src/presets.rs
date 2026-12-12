@@ -419,7 +419,11 @@ fn add_masks(out: &mut DevelopSettings, masks: &[Value], amount: f64) {
     let mut used: std::collections::HashSet<u32> = out.masks.iter().map(|q| q.id).collect();
     for m in masks {
         let Ok(mut m) = serde_json::from_value::<crate::Mask>(m.clone()) else { continue };
-        if by_name.get(&m.name).is_some_and(|ix| ix.iter().any(|&i| out.masks.get(i).is_some_and(|q| q.components == m.components))) {
+        if by_name.get(&m.name).is_some_and(|ix| {
+            ix.iter().any(|&i| {
+                out.masks.get(i).is_some_and(|q| q.invert == m.invert && q.inverted_prefixes == m.inverted_prefixes && q.components == m.components)
+            })
+        }) {
             continue;
         }
         // ids run on from the first free one, past any a mask already has (a scan for the
@@ -439,6 +443,21 @@ fn add_masks(out: &mut DevelopSettings, masks: &[Value], amount: f64) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn preset_masks_with_different_inversion_order_are_distinct() {
+        let gradient = json!({"shape":{"kind":"linear","start":{"x":0.0,"y":0.0},"end":{"x":1.0,"y":0.0}}});
+        let mut mask = crate::Mask::default();
+        let component: crate::MaskComponent = serde_json::from_value(gradient).unwrap();
+        mask.components.push(component.clone());
+        mask.invert = true;
+        mask.append_component(component);
+        let inverted = json!(mask);
+        mask.inverted_prefixes.clear();
+        let mut settings = DevelopSettings::default();
+        add_masks(&mut settings, &[json!(mask), inverted.clone(), inverted], 1.0);
+        assert_eq!(settings.masks.len(), 2);
+    }
 
     /// Copying the Channel Mixer group carries the channel mixer, and pasting an untouched one resets a mixed photo,
     /// though the identity isn't otherwise written (issue #2158).

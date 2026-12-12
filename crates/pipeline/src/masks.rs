@@ -185,7 +185,10 @@ pub fn evaluate_one(m: &Mask, frame: &Frame, w: usize, h: usize, img: &Rgb32f, l
     let frame = &*frame.for_mask(m.on_photo);
     let mut alpha = Plane::new(w, h);
     let mut first = true;
-    for comp in &m.components {
+    for (index, comp) in m.components.iter().enumerate() {
+        if m.inverted_prefixes.contains(&index) {
+            alpha.data.iter_mut().for_each(|v| *v = 1.0 - *v);
+        }
         let mut c = shape_alpha(&comp.shape, frame, w, h, img, log_l, ev, mattes);
         if comp.invert {
             c.data.iter_mut().for_each(|v| *v = 1.0 - *v);

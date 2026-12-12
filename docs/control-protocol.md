@@ -223,6 +223,11 @@ selecting another mask puts it down). A `draw` that is not `true` or `false`, an
 are refused. Esc puts the picked gradient down. `mask.add` and `mask.addComponent` with a `kind` of `linear` or
 `radial` place one without a drag.
 
+After `mask.invert` or `mask.duplicate` with `{"invert": true}`, Add, Subtract and Intersect operate on the
+visible selection. The inversion stays with the components that existed at the time. For example, adding a
+brush to an inverted gradient selects the painted area together with the inverted gradient. Inverting again
+complements that combined selection.
+
 ### When the library can't be saved
 
 With a persistent library, every command that changes something is written to the catalog journal (fsynced) before
