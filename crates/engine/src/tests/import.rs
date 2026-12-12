@@ -1086,7 +1086,8 @@ fn find_missing_undo_restores_a_content_claim_before_a_name_only_relink() {
     let revision = s.catalog.revision;
     let result = s.execute("library.findMissing", &plan.to_json()).unwrap();
     assert_eq!(result["found"], json!([]), "the stale name match took A's file: {result}");
-    assert_eq!(result["missing"], 1);
+    // B is not counted as missing: the folder may hold its file, a new search can tell
+    assert_eq!((result["missing"].as_u64(), result["stale"].as_u64()), (Some(0), Some(1)), "{result}");
     assert_eq!(s.catalog.revision, revision, "a skipped plan does not create an undo step");
     let retry = search(&s);
     assert_eq!(retry.found.len(), 1);
@@ -1137,7 +1138,8 @@ fn find_missing_rechecks_only_unverified_matches_after_file_changes() {
     let r = s.execute("library.findMissing", &plan.to_json()).unwrap();
     assert_eq!(r["found"].as_array().unwrap().len(), 1, "{r}");
     assert_eq!(r["found"][0]["id"], a.id.0, "{r}");
-    assert_eq!(r["missing"], 1, "{r}");
+    // b, of c's size and with a hash, could have claimed c's file by content: left for a new search
+    assert_eq!((r["missing"].as_u64(), r["stale"].as_u64()), (Some(0), Some(1)), "{r}");
     assert_eq!(s.catalog.photo(c.id).unwrap().library_file(), Some(c.from.as_str()));
     s.execute("edit.undo", &json!({})).unwrap();
     assert_eq!(s.catalog.photo(a.id).unwrap().library_file(), Some(a.from.as_str()));
@@ -1190,8 +1192,103 @@ fn find_missing_verified_hit_must_still_match_the_recorded_content() {
     s.commit("Reload", op).unwrap();
     let result = s.execute("library.findMissing", &plan.to_json()).unwrap();
     assert_eq!(result["found"].as_array().unwrap().len(), 1, "{result}");
-    assert_eq!(result["missing"], 2);
+    assert_eq!((result["missing"].as_u64(), result["stale"].as_u64()), (Some(1), Some(1)), "{result}");
     assert_eq!(s.catalog.photo(a.id).unwrap().library_file(), Some(a.from.as_str()));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Photos B (`b.png`, 10 bytes) and D (`d.png`, 20 bytes), both without a content hash, are
+/// missing and found by name and size alone. A file or presence change during the search drops
+/// only the matches it can reach (review of #5562).
+fn two_name_matches(tag: &str) -> (std::path::PathBuf, Session, PhotoId, PhotoId) {
+    let dir = temp_dir(tag);
+    let folder = dir.join("found");
+    std::fs::create_dir_all(folder.join("sub")).unwrap();
+    std::fs::write(folder.join("b.png"), b"bbbbbbbbbb").unwrap();
+    std::fs::write(folder.join("d.png"), b"dddddddddddddddddddd").unwrap();
+    let mut s = Session::new();
+    let b = add_file_photo(&mut s, &dir.join("gone/b.png"), 10, None);
+    let d = add_file_photo(&mut s, &dir.join("gone/d.png"), 20, None);
+    (dir, s, b, d)
+}
+
+fn add_file_photo(s: &mut Session, path: &Path, size: u64, hash: Option<String>) -> PhotoId {
+    use lightcraft_catalog::{Op, Photo, Source};
+
+    let id = s.catalog.alloc_photo_id();
+    let name = path.file_name().unwrap().to_string_lossy().into_owned();
+    let mut p = Photo::new(id, Source::File { path: path.to_string_lossy().into_owned() }, &name, "PNG", 48, 32, CLOCK);
+    p.file_size = size;
+    p.content_hash = hash;
+    s.catalog.apply(Op::AddPhoto { photo: Box::new(p) }).unwrap();
+    id
+}
+
+/// A photo restored by Undo whose content is `b.png`'s could claim that file in a new search,
+/// so B's name match is left for one (counted in `stale`, not `missing`); D's match, of another
+/// size, and a change to an unrelated photo without a hash keep theirs.
+#[test]
+fn find_missing_drops_only_the_name_matches_a_change_can_reach() {
+    use crate::cmd::missing::{find_candidates, plan_find_missing};
+
+    let (dir, mut s, b, d) = two_name_matches("missing-narrow");
+    let folder = dir.join("found");
+    let located = dir.join("located.png");
+    std::fs::write(&located, b"bbbbbbbbbb").unwrap();
+    let a = add_file_photo(&mut s, &dir.join("gone/a.png"), 10, Some(lightcraft_preview::hash_bytes(b"bbbbbbbbbb").to_string()));
+    let other = dir.join("other.png");
+    std::fs::write(&other, b"eeeeeeeeeeeeeeeeeeeeeeeeeeeeee").unwrap();
+    let e = add_file_photo(&mut s, &other, 30, None);
+    s.execute("photo.relink", &json!({"id": a.0, "path": located})).unwrap();
+    let search = |s: &Session| plan_find_missing(&find_candidates(s), &folder.to_string_lossy()).unwrap();
+    let plan = search(&s);
+    let ids: Vec<PhotoId> = plan.found.iter().map(|f| f.id).collect();
+    assert_eq!(ids, vec![b, d], "{plan:?}");
+    assert!(plan.found.iter().all(|f| !f.verified));
+
+    // A is missing again, and its content is b.png's
+    s.execute("edit.undo", &json!({})).unwrap();
+    // an unrelated photo without a hash moves: no match it could reach
+    std::fs::rename(&other, dir.join("moved-e.png")).unwrap();
+    s.execute("photo.relink", &json!({"id": e.0, "path": dir.join("moved-e.png")})).unwrap();
+    let result = s.execute("library.findMissing", &plan.to_json()).unwrap();
+    let relinked: Vec<u64> = result["found"].as_array().unwrap().iter().map(|f| f["id"].as_u64().unwrap()).collect();
+    assert_eq!(relinked, vec![d.0], "only B's match is reachable by A: {result}");
+    assert_eq!((result["missing"].as_u64(), result["stale"].as_u64()), (Some(0), Some(1)), "{result}");
+    assert_eq!(s.catalog.photo(d).unwrap().library_file(), folder.join("d.png").to_str());
+
+    // searching again gives b.png to A, by content
+    let retry = search(&s);
+    assert_eq!(retry.found.iter().map(|f| (f.id, f.verified)).collect::<Vec<_>>(), vec![(a, true)], "{retry:?}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A same-name file that was another photo's original when the search ran is not a candidate.
+/// Freed meanwhile (that photo removed), it makes B's match ambiguous: B is left for a new
+/// search, D keeps its match.
+#[test]
+fn find_missing_drops_a_name_match_whose_look_alike_was_freed() {
+    use crate::cmd::missing::{find_candidates, plan_find_missing};
+    use lightcraft_catalog::Op;
+
+    let (dir, mut s, b, d) = two_name_matches("missing-freed");
+    let folder = dir.join("found");
+    std::fs::write(folder.join("sub/b.png"), b"BBBBBBBBBB").unwrap();
+    let f = add_file_photo(&mut s, &folder.join("sub/b.png"), 10, None);
+    let search = |s: &Session| plan_find_missing(&find_candidates(s), &folder.to_string_lossy()).unwrap();
+    let plan = search(&s);
+    assert_eq!(plan.found.iter().map(|f| f.id).collect::<Vec<_>>(), vec![b, d], "{plan:?}");
+    // the look-alike travels with the worker's plan
+    assert_eq!(plan.to_json()["found"][0]["inUseLookalikes"], json!([folder.join("sub/b.png").to_string_lossy()]));
+    assert_eq!(plan.to_json()["found"][1].get("inUseLookalikes"), None);
+
+    s.commit("Remove", Op::RemovePhoto { id: f }).unwrap();
+    let result = s.execute("library.findMissing", &plan.to_json()).unwrap();
+    let relinked: Vec<u64> = result["found"].as_array().unwrap().iter().map(|f| f["id"].as_u64().unwrap()).collect();
+    assert_eq!(relinked, vec![d.0], "{result}");
+    assert_eq!((result["missing"].as_u64(), result["stale"].as_u64()), (Some(0), Some(1)), "{result}");
+    let retry = search(&s);
+    assert_eq!(retry.ambiguous.iter().map(|a| a.id).collect::<Vec<_>>(), vec![b], "two b.png now: {retry:?}");
     let _ = std::fs::remove_dir_all(dir);
 }
 

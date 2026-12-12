@@ -333,6 +333,9 @@ pub struct FoundFile {
     pub verified: bool,
     // Only a pending worker match needs the value it actually checked.
     verified_hash: Option<String>,
+    // Same-name files in the folder that were some photo's original when a
+    // name-only match was planned. One freed meanwhile could make it ambiguous.
+    in_use_lookalikes: Vec<String>,
 }
 
 /// A missing photo with several look-alike files (same name and size, no hash to tell them
@@ -354,6 +357,10 @@ pub struct FindPlan {
     pub found: Vec<FoundFile>,
     /// In-scope photos that stay missing (the ambiguous ones included).
     pub missing: usize,
+    /// Matches not relinked because the library changed while the search ran
+    /// in a way that could have changed them: a new search may relink them.
+    /// Not counted in `missing`.
+    pub stale: usize,
     pub ambiguous: Vec<AmbiguousFile>,
 }
 
@@ -367,16 +374,22 @@ impl FindPlan {
             .iter()
             .map(|f| {
                 let mut hit = json!({"id": f.id.0, "from": f.from, "to": f.to, "by": f.by.as_str(), "verified": f.verified});
-                if self.snapshot_revision.is_some()
-                    && let Some(hash) = &f.verified_hash
-                {
-                    hit["verifiedHash"] = json!(hash);
+                if self.snapshot_revision.is_some() {
+                    if let Some(hash) = &f.verified_hash {
+                        hit["verifiedHash"] = json!(hash);
+                    }
+                    if !f.in_use_lookalikes.is_empty() {
+                        hit["inUseLookalikes"] = json!(f.in_use_lookalikes);
+                    }
                 }
                 hit
             })
             .collect();
         let ambiguous: Vec<Value> = self.ambiguous.iter().map(|a| json!({"id": a.id.0, "from": a.from, "candidates": a.candidates})).collect();
         let mut result = json!({"found": found, "missing": self.missing, "ambiguous": ambiguous});
+        if self.stale > 0 {
+            result["stale"] = json!(self.stale);
+        }
         if let Some(revision) = self.snapshot_revision {
             result["snapshotRevision"] = json!(revision);
             if let Some(library) = self.snapshot_library {
@@ -401,6 +414,11 @@ impl FindPlan {
                     // (not said: not known to be the same file)
                     verified: f.get("verified").and_then(Value::as_bool).unwrap_or(false),
                     verified_hash: str_param(f, "verifiedHash").map(str::to_owned),
+                    in_use_lookalikes: f
+                        .get("inUseLookalikes")
+                        .and_then(Value::as_array)
+                        .map(|v| v.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+                        .unwrap_or_default(),
                 })
             })
             .collect();
@@ -411,12 +429,14 @@ impl FindPlan {
                 Some(AmbiguousFile { id: PhotoId(a.get("id")?.as_u64()?), from: str_param(a, "from")?.to_string(), candidates })
             })
             .collect();
-        let missing = v.get("missing").and_then(Value::as_u64).map_or(0, |n| usize::try_from(n).unwrap_or(usize::MAX));
+        let count = |key: &str| v.get(key).and_then(Value::as_u64).map_or(0, |n| usize::try_from(n).unwrap_or(usize::MAX));
+        let (missing, stale) = (count("missing"), count("stale"));
         FindPlan {
             snapshot_library: v.get("snapshotLibrary").and_then(Value::as_u64),
             snapshot_revision: v.get("snapshotRevision").and_then(Value::as_u64),
             found,
             missing,
+            stale,
             ambiguous,
         }
     }
@@ -466,7 +486,13 @@ pub fn plan_find_missing(snapshot: &FindSnapshot, folder: &str) -> std::result::
     let in_use: HashSet<&str> = candidates.iter().map(|c| c.path.as_str()).collect();
     // file name (lower case) → candidate paths; size → paths (filled lazily)
     let mut by_name: HashMap<String, Vec<String>> = HashMap::new();
-    let files: Vec<String> = crate::import::expand(&[folder.to_string()], None).into_iter().filter(|f| !in_use.contains(f.as_str())).collect();
+    // in-use files are never taken, but a name-only match remembers its in-use look-alikes
+    let (files, taken): (Vec<String>, Vec<String>) =
+        crate::import::expand(&[folder.to_string()], None).into_iter().partition(|f| !in_use.contains(f.as_str()));
+    let mut taken_by_name: HashMap<String, Vec<String>> = HashMap::new();
+    for f in taken {
+        taken_by_name.entry(name_key(&f)).or_default().push(f);
+    }
     for f in &files {
         let name = name_key(f);
         if !name.is_empty() {
@@ -538,6 +564,7 @@ pub fn plan_find_missing(snapshot: &FindSnapshot, folder: &str) -> std::result::
         }
         let Some((path, by)) = hit else { continue };
         used.insert(path.clone());
+        let in_use_lookalikes = if verified { Vec::new() } else { taken_by_name.get(&name_key(&path)).cloned().unwrap_or_default() };
         plan.found.push(FoundFile {
             id: c.id,
             from: c.path.clone(),
@@ -545,6 +572,7 @@ pub fn plan_find_missing(snapshot: &FindSnapshot, folder: &str) -> std::result::
             by,
             verified,
             verified_hash: if verified { c.hash.clone() } else { None },
+            in_use_lookalikes,
         });
     }
     plan.missing = lost.len() - plan.found.len();
@@ -556,34 +584,29 @@ pub fn plan_find_missing(snapshot: &FindSnapshot, folder: &str) -> std::result::
 /// photo that no longer points at the path it was missing from (relinked, removed) is left
 /// alone, and a file that is now some photo's original — or that the plan names twice — is not
 /// used (that photo stays missing). `missing` is the plan's count, corrected for what changed
-/// among the photos the plan names.
+/// among the photos the plan names. Matches the library changed under while a worker searched
+/// ([`stale_matches`]) are not relinked and are counted in `stale`, not `missing`: a new
+/// search may relink them.
 fn commit_find(s: &mut Session, plan: FindPlan) -> Result<Value> {
     if plan.snapshot_library.is_some_and(|library| library != s.library_generation()) {
         return Err(bad("library.findMissing", "another library was opened before the search ended"));
     }
     let still_at = |cat: &Catalog, id: PhotoId, from: &str| cat.photo(id).and_then(|p| p.library_file()) == Some(from);
-    // A fallback depends on *every* missing photo having had first pick by
-    // content. Undo can restore another photo's missing path without changing
-    // either endpoint of this match. If that pass may be stale, leave the
-    // fallback for a new search. Never re-read files on the session thread.
-    let stale = plan.snapshot_revision.is_some_and(|revision| {
-        revision != s.catalog.revision
-            // Only photo changes matter. Album edits and browsing a Local
-            // folder invalidate catalog-wide tallies but leave these claims intact.
-            && s.catalog.photos_changed_since(revision, Aspects::FILE.with(Aspects::PRESENCE)).is_none_or(|ids| !ids.is_empty())
-    });
-    let mut in_use: HashSet<String> = candidates(&s.catalog).into_iter().collect();
+    let in_use_now: HashSet<String> = candidates(&s.catalog).into_iter().collect();
+    let stale = stale_matches(s, &plan, &in_use_now);
+    let mut in_use = in_use_now;
     let mut found = Vec::new();
     let mut missing = plan.missing;
-    for f in plan.found {
+    let mut stale_count = 0usize;
+    for (f, stale) in plan.found.into_iter().zip(stale) {
         if !still_at(&s.catalog, f.id, &f.from) {
             continue;
         }
-        // Reload or Undo may have changed even the recorded hash at the
-        // same path. The worker verified that previous value only.
-        let still_verified =
-            || f.verified && f.verified_hash.as_deref().is_some_and(|hash| s.catalog.photo(f.id).and_then(|photo| stored_hash(photo)) == Some(hash));
-        if (stale && !still_verified()) || in_use.contains(&f.to) {
+        if stale {
+            stale_count = stale_count.saturating_add(1);
+            continue;
+        }
+        if in_use.contains(&f.to) {
             missing = missing.saturating_add(1);
             continue;
         }
@@ -604,7 +627,85 @@ fn commit_find(s: &mut Session, plan: FindPlan) -> Result<Value> {
             s.media.forget(f.id);
         }
     }
-    Ok(FindPlan { found, missing, ambiguous, ..FindPlan::default() }.to_json())
+    Ok(FindPlan { found, missing, stale: stale_count, ambiguous, ..FindPlan::default() }.to_json())
+}
+
+/// Which of a worker plan's matches the library changed under while the search ran
+/// ([`commit_find`] leaves them for a new search), one flag per `plan.found`. Only the
+/// matches a change can reach are dropped; the session thread never reads files.
+///
+/// A content-verified match is stale when the photo's recorded hash is no longer the one the
+/// worker checked. A name-only match depends on every other missing photo having had first
+/// pick by content and on its file being the only unused look-alike, so it is stale when:
+/// the photo itself changed; a photo that changed (added, restored, relinked, its content
+/// reloaded…) could now claim the file — by content (it has a hash and a compatible size) or
+/// by name (same name, compatible size); a same-name file that was some photo's original
+/// was freed; or another match to a same-name file is dropped (its file is free again).
+/// When the catalog no longer remembers which photos changed, every name-only match is stale.
+fn stale_matches(s: &Session, plan: &FindPlan, in_use_now: &HashSet<String>) -> Vec<bool> {
+    let mut stale = vec![false; plan.found.len()];
+    let Some(revision) = plan.snapshot_revision.filter(|revision| *revision != s.catalog.revision) else {
+        // no worker stamp (an explicit list), or nothing changed since the search began
+        return stale;
+    };
+    let changed: Option<HashSet<PhotoId>> =
+        s.catalog.photos_changed_since(revision, Aspects::FILE.with(Aspects::PRESENCE)).map(|ids| ids.into_iter().collect());
+    if changed.as_ref().is_some_and(HashSet::is_empty) {
+        // Album edits and browsing a Local folder leave every claim intact.
+        return stale;
+    }
+    let compatible = |a: u64, b: u64| a == 0 || b == 0 || a == b;
+    // the changed photos as they are now: what a new search would look for
+    let rivals: Vec<(PhotoId, String, u64, bool)> = changed
+        .iter()
+        .flatten()
+        .filter_map(|id| s.catalog.photo(*id))
+        .filter_map(|p| p.library_file().map(|f| (p.id, name_key(f), p.file_size, stored_hash(p).is_some())))
+        .collect();
+    let gone = |f: &FoundFile| s.catalog.photo(f.id).and_then(|p| p.library_file()) != Some(f.from.as_str());
+    for (f, flag) in plan.found.iter().zip(stale.iter_mut()) {
+        if gone(f) {
+            continue;
+        }
+        let photo = s.catalog.photo(f.id);
+        *flag = if f.verified {
+            // Reload or Undo may have changed the recorded hash at the same path:
+            // the worker verified the previous value only.
+            f.verified_hash.as_deref().is_none_or(|hash| photo.and_then(|p| stored_hash(p)) != Some(hash))
+        } else {
+            let size = photo.map_or(0, |p| p.file_size);
+            let name = name_key(&f.to);
+            match &changed {
+                None => true,
+                Some(changed) => {
+                    changed.contains(&f.id)
+                        || f.in_use_lookalikes.iter().any(|g| !in_use_now.contains(g))
+                        || rivals
+                            .iter()
+                            .any(|(id, rival, rival_size, hashed)| *id != f.id && compatible(*rival_size, size) && (*hashed || *rival == name))
+                }
+            }
+        };
+    }
+    // A dropped match frees its file: it may now be a look-alike of another name-only match.
+    loop {
+        let freed: Vec<(usize, String)> =
+            plan.found.iter().zip(&stale).enumerate().filter(|(_, (f, stale))| **stale || gone(f)).map(|(i, (f, _))| (i, name_key(&f.to))).collect();
+        let mut more = false;
+        for (i, (f, flag)) in plan.found.iter().zip(stale.iter_mut()).enumerate() {
+            if *flag || f.verified || gone(f) {
+                continue;
+            }
+            let name = name_key(&f.to);
+            if freed.iter().any(|(j, freed)| *j != i && *freed == name) {
+                *flag = true;
+                more = true;
+            }
+        }
+        if !more {
+            return stale;
+        }
+    }
 }
 
 /// Search `folder` (recursively) for each missing photo's file ([`plan_find_missing`]) and
@@ -647,7 +748,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Find Missing Photos",
             [],
             None,
-            "{folder} — relink every missing photo whose file is somewhere in the folder: same name and size (and content, when the library knows its hash), or — renamed — same size and content; or {found, missing, ambiguous} — relink what a search already found (the app searches on a worker thread; photos relinked meanwhile and files now in use are skipped) → {found: [{id, from, to, by: name|content, verified: the content hash matched}], missing, ambiguous: [{id, from, candidates}] (several same-name candidates and no hash to tell them apart: skipped)}",
+            "{folder} — relink every missing photo whose file is somewhere in the folder: same name and size (and content, when the library knows its hash), or — renamed — same size and content; or {found, missing, ambiguous} — relink what a search already found (the app searches on a worker thread; photos relinked meanwhile and files now in use are skipped) → {found: [{id, from, to, by: name|content, verified: the content hash matched}], missing, stale (when not 0: matches not relinked because the library changed during the search; search again), ambiguous: [{id, from, candidates}] (several same-name candidates and no hash to tell them apart: skipped)}",
             always,
             find_missing
         ),

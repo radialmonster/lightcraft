@@ -589,6 +589,22 @@ fn show_in_finder_reveals_the_selection() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Matches left for a new search (the library changed during it) are said apart from the photos
+/// still missing, with what to do, and the toast stays longer (review of #5562).
+#[test]
+fn find_missing_toast_says_to_search_again_after_stale_matches() {
+    use crate::menus::run::find_missing_message;
+    crate::i18n::set_language(crate::i18n::Locale::En);
+    let (plain, short) = find_missing_message(&json!({"found": [{"id": 1}], "missing": 2, "ambiguous": []}));
+    assert_eq!(plain, "Found 1 missing photo; 2 still missing");
+    let (stale, long) = find_missing_message(&json!({"found": [], "missing": 0, "stale": 3, "ambiguous": []}));
+    assert_eq!(
+        stale,
+        "Found 0 missing photos; 0 still missing. 3 not relinked: the library changed during the search. Run Find Missing Photos again"
+    );
+    assert!(long > short, "{long} vs {short}");
+}
+
 #[test]
 fn find_missing_and_locate() {
     let dir = std::env::temp_dir().join(format!("lc-ui-missing-{}", std::process::id()));

@@ -2252,6 +2252,32 @@ fn find_missing_timeout(p: &Value) -> Result<std::time::Duration, String> {
     std::time::Duration::try_from_secs_f64(s).map_err(|_| "file.findMissing: `timeout` is too large".to_string())
 }
 
+/// The toast for a `library.findMissing` result, and how long it stays: longer when matches were
+/// left for a new search (`stale`: the library changed while the search ran), since it says what
+/// to do next.
+pub(crate) fn find_missing_message(v: &Value) -> (String, f64) {
+    let n = v["found"].as_array().map_or(0, Vec::len);
+    let left = v["missing"].as_u64().unwrap_or(0);
+    let unsure = v["ambiguous"].as_array().map_or(0, Vec::len);
+    let unsure =
+        if unsure > 0 { crate::i18n::tr_format!(" ({unsure} with several look-alike files: use Locate)", unsure = unsure) } else { String::new() };
+    let text = crate::i18n::tr_format!(
+        "Found {n} missing photo{}; {left} still missing{unsure}",
+        if n == 1 { "" } else { "s" },
+        left = left,
+        n = n,
+        unsure = unsure
+    );
+    match v["stale"].as_u64().unwrap_or(0) {
+        0 => (text, crate::TOAST_SECONDS),
+        stale => {
+            let again =
+                crate::i18n::tr_format!("{stale} not relinked: the library changed during the search. Run Find Missing Photos again", stale = stale);
+            (format!("{text}. {again}"), 8.0)
+        }
+    }
+}
+
 /// The toast for a finished search, and the result it leaves for a caller that waits.
 fn find_missing_done(app: &mut LightcraftApp, ctx: &egui::Context, plan: Result<lightcraft_engine::cmd::missing::FindPlan, String>) {
     // relinked under the session as it is now: photos relinked meanwhile and files
@@ -2259,24 +2285,8 @@ fn find_missing_done(app: &mut LightcraftApp, ctx: &egui::Context, plan: Result<
     let r = plan.and_then(|plan| app.run("library.findMissing", plan.to_json()));
     match r {
         Ok(v) => {
-            let n = v["found"].as_array().map_or(0, Vec::len);
-            let left = v["missing"].as_u64().unwrap_or(0);
-            let unsure = v["ambiguous"].as_array().map_or(0, Vec::len);
-            let unsure = if unsure > 0 {
-                crate::i18n::tr_format!(" ({unsure} with several look-alike files: use Locate)", unsure = unsure)
-            } else {
-                String::new()
-            };
-            app.toast(
-                ctx,
-                crate::i18n::tr_format!(
-                    "Found {n} missing photo{}; {left} still missing{unsure}",
-                    if n == 1 { "" } else { "s" },
-                    left = left,
-                    n = n,
-                    unsure = unsure
-                ),
-            );
+            let (text, secs) = find_missing_message(&v);
+            app.toast_for(ctx, text, secs);
             app.ui.last_find_missing = Some(v.clone());
             app.ui.last_find_missing_result = Some(Ok(v));
         }
