@@ -151,7 +151,7 @@ fn smooth(e0: f32, e1: f32, x: f32) -> f32 {
 // u64: the byte counts do not fit a 32-bit usize for large frames
 const MAX_ALPHA_BYTES: u64 = 2 << 30;
 
-fn cap_for(w: usize, h: usize) -> usize {
+pub(crate) fn cap_for(w: usize, h: usize) -> usize {
     let plane = (w as u64).saturating_mul(h as u64).saturating_mul(4).max(1);
     usize::try_from(MAX_ALPHA_BYTES / plane).unwrap_or(usize::MAX).max(1)
 }
@@ -166,7 +166,12 @@ pub fn max_masks(frame: &Frame, w: usize, h: usize) -> usize {
 
 /// The visible masks with components that fit within [`max_masks`] for a `w` × `h` render of `frame`, in order.
 pub fn evaluated<'a>(masks: &'a [Mask], frame: &Frame, w: usize, h: usize) -> impl Iterator<Item = &'a Mask> + use<'a> {
-    masks.iter().filter(|m| m.visible && !m.components.is_empty()).take(max_masks(frame, w, h))
+    evaluated_up_to(masks, max_masks(frame, w, h))
+}
+
+/// Select the same prefix during window planning, before the window's frame exists.
+pub(crate) fn evaluated_up_to(masks: &[Mask], limit: usize) -> impl Iterator<Item = &Mask> {
+    masks.iter().filter(|m| m.visible && !m.components.is_empty()).take(limit)
 }
 
 /// The visible masks with components, evaluated in order (`mattes`: the source's, see [`Mattes`]).
