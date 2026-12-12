@@ -758,7 +758,7 @@ pub fn render(
     fault: Option<crate::Fault>,
     display: bool,
 ) -> Option<Output> {
-    let _in_flight = InFlight::new();
+    let _in_flight = InFlight::new(&RENDERS);
     let mut t = profiling().then(std::time::Instant::now);
     // Each stage is submitted on its own; under `LIGHTCRAFT_PROFILE` also waited for, so the
     // timings are real.
@@ -865,7 +865,7 @@ pub fn render(
         dark: prep.dark.is_some(),
         chroma: masks.is_some() && prep.chroma.is_some(),
     };
-    let mut finish = Finish::new(&mut cx, &plan, info, req, prep.air, &terms, present)?;
+    let mut finish = Finish::new(&mut cx, &plan, info, req, prep.air, &terms, &present)?;
     // the finish kernel's `tex` binding: the texture plane, then the sharpening plane (one binding
     // for both keeps the kernel within the storage-buffer count every supported device has)
     let tex_buf: Option<Arc<Buf>> = match (&prep.texture, &prep.sharpen) {
@@ -1023,7 +1023,7 @@ impl Finish {
         req: &RenderRequest,
         air: f32,
         terms: &[[f32; MASK_TERMS]],
-        present: Present,
+        present: &Present,
     ) -> Option<Self> {
         let mut fp = FinishParams::new(FinishParamsInput {
             settings: &plan.settings,
@@ -1042,7 +1042,7 @@ impl Finish {
         if let Some(d) = req.display.as_ref().filter(|_| !deep) {
             fp.for_display(d, req.proof);
         }
-        let (p, aux) = finish_block(&fp, terms, &present, deep);
+        let (p, aux) = finish_block(&fp, terms, present, deep);
         if crate::ctx::failed() {
             return None; // a malformed parameter block failed the render: the CPU fallback redoes it
         }
@@ -1108,6 +1108,11 @@ fn write_band(gpu: &Gpu, dst: &Buf, offset: usize, data: &[f32]) -> Option<()> {
     Some(())
 }
 
+#[cfg(test)]
+thread_local! {
+    static BAND_PREPARATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Keep filters, global statistics and mask evaluation on the whole photo.
 /// Only the pointwise finish is independent of neighbouring rows. Read each
 /// band before allocating the next so device storage stays bounded.
@@ -1122,15 +1127,27 @@ fn banded(
 ) -> Option<Rendered> {
     let mut cx = Cx::new(gpu);
     let (w, h) = (plan.w, plan.h);
-    let p = lightcraft_pipeline::prepare_for_finish(src, info, plan, req.quality);
-    let terms: Vec<_> = p.masks.iter().map(|m| mask_terms(&m.adjust)).collect();
+    // The mask terms and optional planes are known before evaluating any
+    // pixels. Bind the actual tables once so a device limit rejects this
+    // path before the CPU has run noise reduction and the other filters.
+    let terms: Vec<_> = lightcraft_pipeline::masks::evaluated(&plan.settings.masks, &plan.frame, w, h).map(|m| mask_terms(&m.adjust)).collect();
+    let planes = local::plane_sigmas(&plan.settings, plan.px_per_long, plan.native_long as f64, req.quality, plan.lr_tone);
     let present = Present {
-        clarity: p.clarity_blur.is_some(),
-        texture: p.texture_blur.is_some(),
-        sharpen: p.sharpen_blur.is_some(),
-        dark: p.dark.is_some(),
-        chroma: !terms.is_empty() && p.chroma_blur.is_some(),
+        clarity: planes.clarity.is_some(),
+        texture: planes.texture.is_some(),
+        sharpen: planes.sharpen.is_some(),
+        dark: planes.dark.is_some(),
+        chroma: !terms.is_empty() && planes.chroma.is_some(),
     };
+    let mut finish = Finish::new(&mut cx, plan, info, req, 0., &terms, &present)?;
+    #[cfg(test)]
+    BAND_PREPARATIONS.set(BAND_PREPARATIONS.get() + 1);
+    let p = lightcraft_pipeline::prepare_for_finish(src, info, plan, req.quality);
+    // Only airlight depends on the prepared photo. Use the gain resolved
+    // by FinishParams, including any changes from the selected profile.
+    let gain = f32::from_bits(finish.params[crate::params::index("GAIN")?]);
+    finish.params[crate::params::index("AIR_PRE")?] = p.air.to_bits();
+    finish.params[crate::params::index("AIR")?] = (p.air * gain).to_bits();
     // Allocate once. Dropping fresh uploads after each readback would fill
     // the device pool with buffers the next upload never uses.
     let cap = rows * w;
@@ -1151,7 +1168,6 @@ fn banded(
         dark: dark.as_ref(),
         masks: masks.as_ref(),
     };
-    let mut finish = Finish::new(&mut cx, plan, info, req, p.air, &terms, present)?;
     let mut pixels = Vec::new();
     let mut samples = Vec::new();
     if finish.deep {
@@ -1496,19 +1512,19 @@ static RENDERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize:
 /// memory would together ask for more than there is.
 static BANDS: Mutex<()> = Mutex::new(());
 
-/// Counts a render in [`RENDERS`] while it lives.
-struct InFlight;
+/// Counts a render while it lives. The guard test has its own counter.
+struct InFlight<'a>(&'a std::sync::atomic::AtomicUsize);
 
-impl InFlight {
-    fn new() -> Self {
-        RENDERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        InFlight
+impl<'a> InFlight<'a> {
+    fn new(counter: &'a std::sync::atomic::AtomicUsize) -> Self {
+        counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Self(counter)
     }
 }
 
-impl Drop for InFlight {
+impl Drop for InFlight<'_> {
     fn drop(&mut self) {
-        RENDERS.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
     }
 }
 
@@ -1999,6 +2015,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn oversized_auxiliary_binding_skips_band_preparation() {
+        if !crate::available() {
+            lightcraft_testkit::skip!(Gpu, "no GPU adapter");
+            return;
+        }
+        let src = Arc::new(Rgb32f::from_fn(512, 343, |_, _| [0.2; 3]));
+        let info = SourceInfo::default();
+        let mut s = DevelopSettings::default();
+        s.grain.amount = 25.;
+        let req = RenderRequest::fit(512, 343);
+        let before = BAND_PREPARATIONS.get();
+        crate::inject_fault(crate::Fault::Limit(1 << 20));
+        let result = crate::try_render(&src, &info, &s, &req, None);
+        assert!(matches!(result, Err(crate::Fallback::Failed(ref why)) if why.contains("exceeds")), "{:?}", result.err());
+        assert_eq!(BAND_PREPARATIONS.get(), before);
+        s.grain.amount = 0.;
+        crate::inject_fault(crate::Fault::Limit(1 << 20));
+        assert!(crate::try_render(&src, &info, &s, &req, None).is_ok());
+        assert_eq!(BAND_PREPARATIONS.get(), before + 1);
+    }
+
+    #[test]
     fn missing_final_storage_band_invalidates_the_whole_render() {
         if !crate::available() {
             lightcraft_testkit::skip!(Gpu, "no GPU adapter");
@@ -2031,13 +2069,14 @@ mod tests {
         let two = band_budget_from(free, pooled, 2);
         assert_eq!(two, alone - VRAM_RESERVE as usize);
         assert_eq!(band_budget_from(100 << 20, 0, 3), 0, "nothing left: no band fits, the CPU runs the step");
-        let before = RENDERS.load(std::sync::atomic::Ordering::Relaxed);
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let count = AtomicUsize::new(0);
         {
-            let _a = InFlight::new();
-            let _b = InFlight::new();
-            assert!(RENDERS.load(std::sync::atomic::Ordering::Relaxed) >= before + 2);
+            let _a = InFlight::new(&count);
+            let _b = InFlight::new(&count);
+            assert_eq!(count.load(Ordering::Relaxed), 2);
         }
-        assert!(RENDERS.load(std::sync::atomic::Ordering::Relaxed) < before + 2, "a finished render no longer counts");
+        assert_eq!(count.load(Ordering::Relaxed), 0);
     }
 
     #[test]
