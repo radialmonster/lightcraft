@@ -1270,6 +1270,14 @@ impl Session {
     pub(crate) fn redo_step_with(&mut self, fs: &dyn rename::MoveFs) -> Result<String> {
         let mut e = self.redo.pop().ok_or_else(|| EngineError::Other("nothing to redo".into()))?;
         let album_order = self.album_removal_order(&e.op);
+        // Finish the drag with its original Auto Sync selection. A new edit
+        // clears redo, so hold this entry out of the stack until it commits.
+        if (album_order.is_some() || e.album_selection.is_some())
+            && let Err(err) = self.end_interaction()
+        {
+            self.redo.push(e);
+            return Err(err);
+        }
         let undo = match self.apply_with_files(&mut e, fs) {
             Ok(r) => r,
             Err(err) => {

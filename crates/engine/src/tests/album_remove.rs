@@ -260,3 +260,48 @@ fn undo_does_not_select_a_photo_hidden_by_a_new_filter() {
     assert!(!s.visible().contains(&shown[0]));
     assert_eq!(s.selection, Selection::single(shown[1]));
 }
+
+#[test]
+fn removing_the_only_visible_stack_top_selects_the_revealed_member() {
+    let (mut s, folder, album, ids) = imported("stack-survivor");
+    s.execute("library.source", &json!({"kind":"album","id":album})).unwrap();
+    let (a, b) = (ids[0], ids[1]);
+    s.execute("album.removePhotos", &json!({"ids":[ids[2].0]})).unwrap();
+    s.execute("stack.group", &json!({"ids":[a.0,b.0],"top":a.0})).unwrap();
+    s.selection = Selection::single(a);
+    assert_eq!(s.visible_cloned(), vec![a]);
+    s.execute("album.removePhotos", &json!({})).unwrap();
+    assert_eq!(s.visible_cloned(), vec![b]);
+    assert_eq!(s.selection, Selection::single(b));
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(s.selection, Selection::single(a));
+    s.execute("edit.redo", &json!({})).unwrap();
+    assert_eq!(s.selection, Selection::single(b));
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+#[test]
+fn redoing_album_removal_finishes_auto_sync_on_the_original_selection() {
+    let (mut s, folder, album, ids) = imported("redo-drag");
+    s.execute("library.source", &json!({"kind":"album","id":album})).unwrap();
+    let (a, b) = (ids[0], ids[1]);
+    s.selection = Selection::single(a);
+    s.execute("album.removePhotos", &json!({})).unwrap();
+    s.execute("edit.undo", &json!({})).unwrap();
+    s.selection = Selection { ids: vec![a, b], active: Some(a) };
+    s.auto_sync = true;
+    let exposure = |s: &Session, id| s.develop_of(id).unwrap().light.exposure;
+    let original = exposure(&s, b);
+    s.execute("develop.beginInteraction", &json!({"label":"Exposure"})).unwrap();
+    s.execute("develop.set", &json!({"control":"light.exposure","value":original+0.5})).unwrap();
+    s.execute("edit.redo", &json!({})).unwrap();
+    assert_eq!(s.selection, Selection::single(b));
+    s.end_interaction().unwrap();
+    assert_eq!(exposure(&s, b), original + 0.5);
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(s.active(), Some(a));
+    assert_eq!(exposure(&s, b), original + 0.5);
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(exposure(&s, b), original);
+    let _ = std::fs::remove_dir_all(folder);
+}
