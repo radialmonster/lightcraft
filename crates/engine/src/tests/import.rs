@@ -1216,6 +1216,13 @@ fn find_missing_keeps_legacy_lists_and_rejects_damaged_worker_stamps() {
     let plan = plan_find_missing(&find_candidates(&s), &dir.join("moved").to_string_lossy()).unwrap();
     let mut pending = plan.to_json();
     assert_eq!(FindPlan::from_json(&pending), plan);
+    for field in ["snapshotLibrary", "snapshotRevision"] {
+        let mut partial = pending.clone();
+        partial.as_object_mut().unwrap().remove(field);
+        let revision = s.catalog.revision;
+        assert!(s.execute("library.findMissing", &partial).is_err(), "missing {field}");
+        assert_eq!(s.catalog.revision, revision);
+    }
     pending["snapshotRevision"] = json!("invalid");
     assert!(s.execute("library.findMissing", &pending).is_err());
 

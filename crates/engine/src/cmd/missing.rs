@@ -616,8 +616,8 @@ fn find_missing(s: &mut Session, p: &Value) -> Result<Value> {
         // An explicit list without a stamp is supported. A damaged worker
         // stamp must never silently downgrade to such a list.
         let plan = FindPlan::from_json(p);
-        if (p.get("snapshotRevision").is_some() && plan.snapshot_revision.is_none())
-            || (p.get("snapshotLibrary").is_some() && (plan.snapshot_library.is_none() || plan.snapshot_revision.is_none()))
+        if (p.get("snapshotRevision").is_some() || p.get("snapshotLibrary").is_some())
+            && (plan.snapshot_revision.is_none() || plan.snapshot_library.is_none())
         {
             return Err(bad(C, "invalid search snapshot"));
         }
