@@ -527,7 +527,13 @@ fn a_lut_group_named_camera_profiles_joins_the_camera_profiles_group() {
     let dir = temp_dir("group");
     let (mut s, _id, dcp_id) = library_with_profile(&dir);
     for (id, group) in [("lut:a", crate::cmd::dcp_profiles::DCP_GROUP), ("lut:z", "Zebra")] {
-        s.lut_profiles.push(crate::cmd::lut_profiles::LutProfile { id: id.into(), name: id.into(), group: group.into(), file: String::new() });
+        s.lut_profiles.push(crate::cmd::lut_profiles::LutProfile {
+            id: id.into(),
+            name: id.into(),
+            group: group.into(),
+            file: String::new(),
+            look: None,
+        });
     }
     let menu = s.profile_menu();
     let groups: Vec<&str> = menu["groups"].as_array().unwrap().iter().filter_map(|g| g["name"].as_str()).collect();

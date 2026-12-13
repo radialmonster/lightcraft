@@ -904,7 +904,8 @@ pub fn specs() -> Vec<CommandSpec> {
                 return Err(bad("develop.profile", format!("camera profile `{id}` can't be used: its file is missing or damaged")));
             }
             // the same for an imported LUT that couldn't be loaded: the photo would render with no profile
-            if s.lut_profiles.iter().any(|x| x.id == id) && lightcraft_pipeline::lut::get(&id).is_none() {
+            // (a profile file of the other app has no LUT: its settings are its look)
+            if s.lut_profiles.iter().any(|x| x.id == id && x.look.is_none()) && lightcraft_pipeline::lut::get(&id).is_none() {
                 return Err(bad("develop.profile", format!("LUT profile `{id}` can't be used: its file is missing or damaged")));
             }
             edit(s, "develop.profile", "Profile", |d| {

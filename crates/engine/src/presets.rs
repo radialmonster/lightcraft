@@ -611,6 +611,9 @@ impl Session {
             if let Some(d) = self.dcp_profiles.iter().find(|d| &d.id == id) {
                 v["cameraModel"] = json!(d.camera_model);
             }
+            if self.lut_profiles.iter().any(|p| &p.id == id && p.missing_color_table()) {
+                v["colorTable"] = json!("unsupported");
+            }
             v
         };
         let lut_item = |id: &str| imported.iter().find(|p| p.0 == id).map(imported_item);

@@ -617,6 +617,10 @@ pub fn read_presets(name: &str, bytes: &[u8], group: Option<String>) -> Result<V
             let text = String::from_utf8_lossy(bytes);
             let d = lightcraft_meta::parse_xmp(text.trim_start_matches('\u{feff}')).map_err(|e| e.to_string())?;
             let props = &d.properties;
+            // a profile file of the other app is a profile, not a preset (`look_profiles`)
+            if props.get("crs:PresetType").and_then(|v| v.first()).is_some_and(|t| t.trim().eq_ignore_ascii_case("look")) {
+                return Ok(Vec::new());
+            }
             let name = props.get("crs:Name").and_then(|v| v.first()).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).unwrap_or(stem);
             build(props, &d.values, name, group, false).map(|i| vec![i]).ok_or_else(|| "no develop settings in this XMP file".into())
         }

@@ -237,8 +237,9 @@ angle zero is the full image, and an explicit `HasCrop="False"` always clears th
 
 **Profiles named by presets (`Look`, issue #1001).** A preset keeps the profile it names (`crs:Look`: `Name`, `Group`,
 `UUID`, `Amount`; in `.lrtemplate` files the `Look` table) as `profile.look` in its settings. When the user has imported
-a profile of that name (`profile.import`; the name compared ignoring case and repeated spaces, the group breaking
-ties), applying the preset selects it at the look's amount (`Amount` 1 = 100 %). Lightroom's basic profiles map to our
+a profile it names (`profile.import`, or a profile file in the same preset import; matched by `UUID` when both sides
+have one, else by name compared ignoring case and repeated spaces, the group breaking ties), applying the preset selects
+it at the look's amount (`Amount` 1 = 100 %; a profile without `SupportsAmount` at 100 %). Lightroom's basic profiles map to our
 own (`Adobe Color` → Color, `Adobe Neutral`, `Adobe Vivid`, `Adobe Landscape`, `Adobe Portrait`, `Adobe Monochrome`
 → Monochrome). Any other `Adobe …` / `Camera …` profile and the numbered creative ones (`Artistic 01`, `B&W 05`,
 `Modern 10`, `Vintage 02`) can't be used here, and a third-party profile not imported yet leaves the photo's profile as it
@@ -368,6 +369,19 @@ take the Amount slider (0–200 %) like the built-in looks. The LUT is applied t
 (trilinear; `DOMAIN_MIN` / `DOMAIN_MAX` honoured; 1D LUTs are not supported); photos with a LUT profile render on the
 CPU. A library on disk keeps a copy of each file in its `Profiles/` folder. XMP camera/creative profiles with embedded
 tables are not read.
+
+## Profiles: profile files (`.xmp`, `crs:PresetType="Look"`)
+
+Profile packs for the other app ship their profiles as XMP files with `crs:PresetType="Look"`. Both imports
+(`profile.import` and `preset.import`, single files, folders and `.zip` bundles, so packs that mix presets and profiles
+work) route these to the profiles, never to the presets. A profile keeps its name (`crs:Name`), group (`crs:Group`, else
+`crs:Cluster`, else its folder or zip), `crs:UUID` (what presets name it by), `crs:SupportsAmount`, and its own develop
+settings (mapped like a preset's), which render at the profile's Amount on top of the photo's own, as the built-in looks
+do: numeric controls move by the profile's change times the Amount, other settings (a curve, black & white) apply where
+the photo still has the neutral value. Its colour table (`crs:RGBTable` naming a `crs:Table_<id>`) is **not read yet**:
+the profile is kept with its settings and marked `colorTable: "unsupported"` in the import row, `profiles.list` and
+`profiles.menu`, and a preset that uses it says so in its `unmapped` list. A library on disk keeps a copy of the file in
+its `Profiles/` folder.
 
 ## Profiles: camera profiles (`.dcp`)
 

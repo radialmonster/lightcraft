@@ -3,7 +3,9 @@
 //! A Lightroom preset doesn't carry its profile's look: it names it (`crs:Look`: name, group,
 //! UUID, amount), and many presets get most of their look from that profile. On import the
 //! reference is kept in the preset's settings as `profile.look`, and resolved against the
-//! profiles the user has imported (by name, the group breaking ties), so the preset applies the
+//! profiles the user has imported (`.cube` LUTs and the other app's profile files, see
+//! [`crate::look_profiles`]): by UUID when both sides have one, else by name with the group
+//! breaking ties, so the preset applies the
 //! profile like the other app does. The six basic profiles of the other app map to our own basic
 //! profiles; its other built-in profiles can't be used here and the import says so.
 //!
@@ -74,6 +76,13 @@ fn other_app_builtin(name: &str) -> bool {
 
 /// Resolve `look` (a `profile.look` value) against the imported profiles.
 pub fn resolve(look: &Value, luts: &[LutProfile]) -> Resolved {
+    // the profile's own UUID first: names repeat across packs
+    let uuid = look.get("uuid").and_then(Value::as_str).map(str::to_ascii_lowercase).filter(|u| !u.is_empty());
+    if let Some(u) = uuid
+        && let Some(p) = luts.iter().find(|p| p.look.as_ref().is_some_and(|l| l.uuid == u))
+    {
+        return Resolved::Imported(p.id.clone());
+    }
     let name = norm(look.get("name").and_then(Value::as_str).unwrap_or_default());
     let group = look.get("group").and_then(Value::as_str).map(norm);
     if !name.is_empty() {
@@ -99,8 +108,11 @@ pub fn apply(settings: &mut Value, luts: &[LutProfile]) -> Option<(Resolved, boo
     let before = (profile.get("id").cloned(), profile.get("amount").cloned());
     match &r {
         Resolved::Imported(id) | Resolved::BuiltIn(id) => {
+            // a profile without an Amount is used at 100 %
+            let fixed = luts.iter().find(|p| &p.id == id).and_then(|p| p.look.as_ref()).is_some_and(|l| !l.supports_amount);
+            let amount = if fixed { json!(100.0) } else { look.get("amount").cloned().unwrap_or(json!(100.0)) };
             profile.insert("id".into(), json!(id));
-            profile.insert("amount".into(), look.get("amount").cloned().unwrap_or(json!(100.0)));
+            profile.insert("amount".into(), amount);
         }
         // the photo keeps its own profile
         Resolved::OtherAppBuiltIn | Resolved::NotImported => {
@@ -112,11 +124,16 @@ pub fn apply(settings: &mut Value, luts: &[LutProfile]) -> Option<(Resolved, boo
     Some((r, changed))
 }
 
-/// How the import reports a reference it couldn't resolve (one of the preset's `unmapped` names).
-pub fn report(look: &Value, r: &Resolved) -> Option<String> {
+/// How the import reports a reference it couldn't resolve, or resolved to a profile that is
+/// missing its colour table (one of the preset's `unmapped` names).
+pub fn report(look: &Value, r: &Resolved, luts: &[LutProfile]) -> Option<String> {
     let name = look.get("name").and_then(Value::as_str).unwrap_or_default();
     match r {
-        Resolved::Imported(_) | Resolved::BuiltIn(_) => None,
+        Resolved::Imported(id) => {
+            let p = luts.iter().find(|p| &p.id == id).filter(|p| p.missing_color_table())?;
+            Some(format!("Profile “{}”: its colour table isn't supported yet", p.name))
+        }
+        Resolved::BuiltIn(_) => None,
         Resolved::OtherAppBuiltIn => Some(format!("Profile “{name}” (Lightroom's own)")),
         Resolved::NotImported => Some(format!("Profile “{name}” (not imported yet)")),
     }
@@ -153,7 +170,27 @@ mod tests {
     use super::*;
 
     fn lut(id: &str, name: &str, group: &str) -> LutProfile {
-        LutProfile { id: id.into(), name: name.into(), group: group.into(), file: String::new() }
+        LutProfile { id: id.into(), name: name.into(), group: group.into(), ..Default::default() }
+    }
+
+    fn look(id: &str, name: &str, group: &str, uuid: &str) -> LutProfile {
+        let info =
+            crate::cmd::lut_profiles::LookInfo { uuid: uuid.into(), supports_amount: true, settings: Value::Null, color_table: Some("ab".into()) };
+        LutProfile { look: Some(info), ..lut(id, name, group) }
+    }
+
+    #[test]
+    fn the_uuid_wins_over_name_and_group() {
+        let luts = [look("lut:a", "Portra", "Pack A", "aa11"), look("lut:b", "Portra", "Pack B", "bb22")];
+        // the group says A, the UUID says B
+        assert_eq!(resolve(&json!({"name": "Portra", "group": "Pack A", "uuid": "BB22"}), &luts), Resolved::Imported("lut:b".into()));
+        // an unknown UUID falls back to the name and group
+        assert_eq!(resolve(&json!({"name": "Portra", "group": "Pack B", "uuid": "cc33"}), &luts), Resolved::Imported("lut:b".into()));
+        // a renamed profile is still found by its UUID
+        assert_eq!(resolve(&json!({"name": "Portra (old name)", "uuid": "aa11"}), &luts), Resolved::Imported("lut:a".into()));
+        let r = resolve(&json!({"uuid": "aa11", "name": "Portra"}), &luts);
+        assert_eq!(report(&json!({"name": "Portra"}), &r, &luts).as_deref(), Some("Profile “Portra”: its colour table isn't supported yet"));
+        assert_eq!(report(&json!({"name": "Portra"}), &Resolved::Imported("lut:x".into()), &[lut("lut:x", "Portra", "Mine")]), None);
     }
 
     #[test]

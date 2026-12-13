@@ -2487,19 +2487,7 @@ fn failed_files(v: &Value) -> impl Iterator<Item = String> + '_ {
 fn import_luts(app: &mut LightcraftApp, lut_paths: &[&String], news: &mut ImportNews) -> Value {
     match app.session.execute("profile.import", &json!({"paths": lut_paths})) {
         Ok(v) => {
-            let all = v["imported"].as_array().map_or(0, Vec::len);
-            let already = v["imported"].as_array().into_iter().flatten().filter(|i| i["existing"] == true).count();
-            let profiles = all - already;
-            if profiles > 0 {
-                news.parts.push(crate::i18n::tr_format!(
-                    "Imported {profiles} profile{} (Profile browser → their groups)",
-                    crate::i18n::plural_s(profiles),
-                    profiles = profiles
-                ));
-            }
-            if already > 0 {
-                news.parts.push(crate::i18n::tr_format!("{already} profile{} already imported", crate::i18n::plural_s(already), already = already));
-            }
+            profiles_news(&v["imported"], news);
             news.problems.extend(failed_files(&v));
             v
         }
@@ -2507,6 +2495,28 @@ fn import_luts(app: &mut LightcraftApp, lut_paths: &[&String], news: &mut Import
             news.problems.push(e.to_string());
             json!({"error": e.to_string()})
         }
+    }
+}
+
+/// What an import's profile rows (`profile.import`'s `imported`, `preset.import`'s `profiles`) have to say: how many
+/// were added or were there already, and once that colour tables of the other app's profile files aren't read yet.
+fn profiles_news(rows: &Value, news: &mut ImportNews) {
+    let rows = rows.as_array().map(Vec::as_slice).unwrap_or_default();
+    let already = rows.iter().filter(|i| i["existing"] == true).count();
+    let profiles = rows.len() - already;
+    if profiles > 0 {
+        let mut msg = crate::i18n::tr_format!(
+            "Imported {profiles} profile{} (Profile browser → their groups)",
+            crate::i18n::plural_s(profiles),
+            profiles = profiles
+        );
+        if rows.iter().any(|i| i["existing"] != true && i["colorTable"] == "unsupported") {
+            msg += crate::i18n::tr(" — colour tables aren't supported yet, only their settings apply");
+        }
+        news.parts.push(msg);
+    }
+    if already > 0 {
+        news.parts.push(crate::i18n::tr_format!("{already} profile{} already imported", crate::i18n::plural_s(already), already = already));
     }
 }
 
@@ -2559,6 +2569,10 @@ fn import_preset_files(app: &mut LightcraftApp, preset_paths: &[&String], news: 
         if v["effects"].as_array().is_some_and(|e| !e.is_empty()) {
             news.parts.push(crate::panels::mask_effects::import_toast(v));
         }
+        // the other app's profile files picked with the presets (those in zips and folders came through
+        // profile.import already, and are reported there)
+        let new_profiles: Vec<Value> = v["profiles"].as_array().into_iter().flatten().filter(|r| r["existing"] != true).cloned().collect();
+        profiles_news(&Value::Array(new_profiles), news);
         let profile_news = !news.parts.is_empty() || !news.problems.is_empty();
         news.parts.extend(presets_sentence(v, profile_news));
         if v["imported"].as_array().is_some_and(|i| !i.is_empty()) {

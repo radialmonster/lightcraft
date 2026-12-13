@@ -9,6 +9,13 @@
 
 ## Unreleased
 
+### Profile files in preset packs import as profiles
+- A pack's profile files (XMP files that are profiles, not presets) now become profiles, whether they come through
+  Import Profiles or Import Presets, one by one, in a folder or in a zip. Before, they were imported as presets, so the
+  presets naming them reported "not imported yet". Presets find their profile by its UUID first, then by name and
+  group, in either order. A profile's own settings apply at its Amount; its colour table isn't read yet, and the import
+  report says so (issue #1001).
+
 ### The loupe stays smooth in a big library
 - Opening the loupe and stepping through photos no longer freezes the window for seconds in a library of many photos
   (about 2.4 s at 100,000 photos). The filmstrip and the photos prepared ahead used to copy and search the whole

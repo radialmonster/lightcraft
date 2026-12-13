@@ -377,12 +377,21 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(read "presets.list", "List Presets", [], None, "{}", always, |s, _| {
             Ok(Value::Array(s.presets.iter().map(|p| json!({"id": p.id, "name": p.name, "group": p.group, "favorite": p.favorite, "builtin": p.builtin})).collect()))
         }),
-        cmd!(read "profiles.list", "List Profiles", [], None, "{} — every profile (built-in, then imported LUTs marked `imported`) with its group and favourite flag", always, |s, _| {
+        cmd!(read "profiles.list", "List Profiles", [], None, "{} — every profile (built-in, then imported ones marked `imported`) with its group and favourite flag; colorTable: \"unsupported\" on an imported profile file whose colour table isn't applied yet, supportsAmount: false on one without an Amount", always, |s, _| {
             let favorite = |id: &str| s.profile_favorites.iter().any(|f| f == id);
             let builtin = crate::presets::PROFILES.iter().map(|p| json!({"id": p.id, "name": p.name, "group": p.group, "favorite": favorite(p.id)}));
             // imported LUT profiles too (#618), marked as in `profiles.menu`
-            let imported =
-                s.lut_profiles.iter().map(|p| json!({"id": p.id, "name": p.name, "group": p.group, "favorite": favorite(&p.id), "imported": true}));
+            let imported = s.lut_profiles.iter().map(|p| {
+                let mut v = json!({"id": p.id, "name": p.name, "group": p.group, "favorite": favorite(&p.id), "imported": true});
+                // a profile file whose colour table isn't applied (tables aren't read yet), or without an Amount
+                if p.missing_color_table() {
+                    v["colorTable"] = json!("unsupported");
+                }
+                if p.look.as_ref().is_some_and(|l| !l.supports_amount) {
+                    v["supportsAmount"] = json!(false);
+                }
+                v
+            });
             Ok(Value::Array(builtin.chain(imported).collect()))
         }),
         cmd!(read "profiles.menu", "Profile Menu", [], None, "{} — favourites, recent (newest first) and groups", always, |s, _| Ok(s.profile_menu())),

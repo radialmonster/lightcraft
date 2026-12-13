@@ -1,7 +1,8 @@
 //! Imported profiles: `.cube` 3D LUTs used as creative profiles (Amount 0–200 % like the
-//! built-in ones). A library on disk keeps a copy of each file in its `Profiles/` folder; the
-//! list lives in the library's prefs and the LUTs are registered with the pipeline when the
-//! library opens.
+//! built-in ones), and the other app's profile files (XMP with `crs:PresetType="Look"`, see
+//! [`crate::look_profiles`]). A library on disk keeps a copy of each file in its `Profiles/`
+//! folder; the list lives in the library's prefs and the LUTs and profile settings are registered
+//! with the pipeline when the library opens.
 
 use std::path::{Path, PathBuf};
 
@@ -10,15 +11,49 @@ use serde_json::{Value, json};
 use super::{CommandSpec, always, bad, cmd, str_param};
 use crate::{Result, Session};
 
-/// One imported LUT profile.
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+/// One imported profile: a LUT, or a profile file of the other app (`look`).
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LutProfile {
     /// `lut:<slug>`.
     pub id: String,
     pub name: String,
     pub group: String,
-    /// The library's copy of the `.cube` file (empty without a library on disk).
+    /// The library's copy of the `.cube` (or profile `.xmp`) file (empty without a library on disk).
     pub file: String,
+    /// What a profile file of the other app carries (`None`: a `.cube` LUT). Lists saved before
+    /// these profiles existed have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub look: Option<LookInfo>,
+}
+
+/// A profile file's own parts (issue #1001).
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LookInfo {
+    /// Lowercase; presets name the profile by it (`crs:Look/crs:UUID`). Empty: none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub uuid: String,
+    /// Whether the profile has an Amount (fixed at 100 % when not).
+    #[serde(default = "yes")]
+    pub supports_amount: bool,
+    /// Its develop settings (a partial, like a preset's), rendered at the profile's amount.
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    pub settings: Value,
+    /// The id of its colour table (`crs:RGBTable`, lowercase). The table's encoding isn't read
+    /// yet, so a profile that has one renders without it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color_table: Option<String>,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl LutProfile {
+    /// A profile file whose colour table isn't applied (it has one, and tables aren't read yet).
+    pub fn missing_color_table(&self) -> bool {
+        self.look.as_ref().is_some_and(|l| l.color_table.is_some())
+    }
 }
 
 fn profiles_dir(s: &Session) -> Option<PathBuf> {
@@ -51,6 +86,12 @@ pub fn register_all(s: &mut Session, profiles: Option<&Path>) {
         }
     }
     for p in &s.lut_profiles {
+        if p.look.is_some() {
+            // a profile file: its settings (the copy of the file only matters for its colour table)
+            lightcraft_pipeline::lut::unregister(&p.id);
+            crate::look_profiles::register(p);
+            continue;
+        }
         // an entry without a file (imported with no library on disk) has only its registration
         if p.file.is_empty() {
             continue;
@@ -116,9 +157,10 @@ fn cube_files(paths: &[String]) -> (Vec<(String, String, Option<String>)>, Vec<V
                 Ok(t) => out.push((stem(path), t, None)),
                 Err(e) => failed.push(json!([stem(path), e.to_string()])),
             }
-        } else if !path.extension().is_some_and(|x| x.eq_ignore_ascii_case("dcp")) {
-            // (a .dcp is a camera profile: `dcp_profiles::import_files` takes it)
-            failed.push(json!([stem(path), "not a .cube, .dcp or .zip file"]));
+        } else if !path.extension().is_some_and(|x| x.eq_ignore_ascii_case("dcp") || x.eq_ignore_ascii_case("xmp")) {
+            // (a .dcp is a camera profile: `dcp_profiles::import_files` takes it; an .xmp profile
+            // file `look_profiles::scan`)
+            failed.push(json!([stem(path), "not a .cube, .dcp, .xmp or .zip file"]));
         }
     }
     (out, failed)
@@ -167,7 +209,7 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
                 lightcraft_pipeline::lut::get(&p.id).is_some_and(|l| same_table(&l))
             }
         };
-        let same = s.lut_profiles.iter().find(|p| p.name == display && p.group == group && same_copy(p));
+        let same = s.lut_profiles.iter().find(|p| p.look.is_none() && p.name == display && p.group == group && same_copy(p));
         if let Some(p) = same {
             // twice in one batch (a folder and its zip): one entry
             if !imported.iter().any(|i| i["id"] == p.id.as_str()) {
@@ -196,9 +238,13 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
             None => String::new(),
         };
         lightcraft_pipeline::lut::register(&id, lut);
-        s.lut_profiles.push(LutProfile { id: id.clone(), name: display.clone(), group: group.clone(), file });
+        s.lut_profiles.push(LutProfile { id: id.clone(), name: display.clone(), group: group.clone(), file, look: None });
         imported.push(json!({"id": id, "name": display, "group": group}));
     }
+    // the other app's profile files (.xmp) among them
+    let mut looks = Vec::new();
+    crate::look_profiles::scan(&paths, &mut looks, &mut failed);
+    imported.extend(add_looks(s, looks).map_err(|e| bad(C, e))?);
     // camera profiles (.dcp) among them
     let (cameras, camera_failed) = super::dcp_profiles::import_files(s, &paths)?;
     imported.extend(cameras);
@@ -209,6 +255,25 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"imported": imported, "failed": failed}))
 }
 
+/// Add profile files to the session's profiles (kept in the library's `Profiles/` folder) and
+/// register their settings; the import rows. The caller saves the prefs and refreshes presets.
+pub(crate) fn add_looks(s: &mut Session, looks: Vec<crate::look_profiles::LookFile>) -> std::result::Result<Vec<Value>, String> {
+    if looks.is_empty() {
+        return Ok(Vec::new());
+    }
+    let dir = profiles_dir(s);
+    if let Some(d) = &dir {
+        std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+    }
+    let rows = crate::look_profiles::merge(&mut s.lut_profiles, looks, dir.as_deref())?;
+    for r in &rows {
+        if let Some(p) = s.lut_profiles.iter().find(|p| r["id"] == p.id.as_str()) {
+            crate::look_profiles::register(p);
+        }
+    }
+    Ok(rows)
+}
+
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(
@@ -216,7 +281,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Import Profiles",
             [],
             None,
-            "{paths: [.cube / .dcp file, folder or .zip]} — 3D LUTs become creative profiles (Amount 0–200 %; rendered on the CPU) in the profile browser's groups (folder / zip name, else Imported); DNG camera profiles (.dcp, the user's own) become camera profiles (dcp: ids, group Camera Profiles) that replace a raw file's colour model when it is decoded → {imported: [{id, name, group | cameraModel, existing?}], failed} (existing: true when that profile was already imported and nothing was added)",
+            "{paths: [.cube / .dcp / .xmp file, folder or .zip]} — profile files of the other app (.xmp, crs:PresetType=\"Look\") become profiles with their settings (colorTable: \"unsupported\" when they carry a colour table, which isn't read yet; presets beside them in folders and zips are left to preset.import); 3D LUTs become creative profiles (Amount 0–200 %; rendered on the CPU) in the profile browser's groups (folder / zip name, else Imported); DNG camera profiles (.dcp, the user's own) become camera profiles (dcp: ids, group Camera Profiles) that replace a raw file's colour model when it is decoded → {imported: [{id, name, group | cameraModel, existing?, note?, colorTable?, updated?}], failed} (existing: true when that profile was already imported and nothing was added)",
             always,
             import
         ),
@@ -233,6 +298,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 let _ = std::fs::remove_file(&gone.file);
             }
             lightcraft_pipeline::lut::unregister(&id);
+            lightcraft_pipeline::profiles::unregister_look(&id);
             s.save_prefs()?;
             crate::profile_refs::refresh(s);
             Ok(json!({"deleted": id}))
