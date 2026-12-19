@@ -1910,7 +1910,7 @@ fn hdr_float_render_matches() {
         with_lut.profiles.set(id, lightcraft_pipeline::imported::Registration { table: Some(table), ..Default::default() });
     }
     // (name, edit, whether samples leave SDR)
-    let cases: [(&str, Edit, bool); 11] = [
+    let cases: [(&str, Edit, bool); 12] = [
         ("HDR vignette out", |s| s.vignette.amount = -40.0, true),
         ("HDR vignette lighten", |s| s.vignette.amount = 40.0, true),
         ("HDR saturated", saturated, true),
@@ -1971,6 +1971,18 @@ fn hdr_float_render_matches() {
             "HDR colour table that extends",
             |s| {
                 s.profile.id = "lut:gpu-test-hdr-extend".into();
+                s.profile.amount = 100.0;
+            },
+            true,
+        ),
+        // the table sees colours outside the output's gamut as they are (below 0 too, through the curves) and the
+        // output's bounds come after it
+        (
+            "HDR saturated curves colour table that clips to a wider space",
+            |s| {
+                saturated(s);
+                s.curve.master = vec![Point::new(0.0, 0.05), Point::new(0.5, 0.55), Point::new(1.0, 0.95)];
+                s.profile.id = "lut:gpu-test-hdr-clip-2020".into();
                 s.profile.amount = 100.0;
             },
             true,

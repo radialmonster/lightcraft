@@ -840,6 +840,9 @@ fn finish_pixels<const GLOBAL_ONLY: bool, T: Copy + Default + Send>(
     // decode or bake a profile's colour table they don't use)
     let p_lut = if stop == Stop::Output { fp.lut().cloned() } else { None };
     let lut_clip = fp.lut_clip_space();
+    // (HDR through a colour table that clips to its space: the table sees the colour as it is, outside the output's
+    // gamut included, since its space may be wider; the output's bounds are enforced after it)
+    let lut_first = fp.peak > 1.0 && lut_clip.is_some() && p_lut.is_some();
     let lut_knees = p_lut.as_ref().map_or((0, 0), |(l, _)| {
         let (k0, k1) = crate::color_table::hdr_knees(l.size, &l.domain_min, &l.domain_max);
         (k0 as u32, k1 as u32)
@@ -970,33 +973,19 @@ fn finish_pixels<const GLOBAL_ONLY: bool, T: Copy + Default + Send>(
             if fp.proof.as_ref().is_some_and(|pp| pp.display_warning) && warn.is_none() && out_of_gamut(r, t) {
                 warn = Some(crate::output::PROOF_DISPLAY_WARNING);
             }
+            let signed = r;
             r = mapped;
 
             // --- encode, curves, grain
-            let mut e = if hdr {
-                // HDR: the (unbounded) sRGB curve, so values above SDR white encode above 1
-                r.map(|v| {
-                    if v > 1.0 {
-                        linear_to_srgb(v)
-                    } else if exact {
-                        linear_to_srgb(v.max(0.0))
-                    } else {
-                        encode_srgb(srgb, v)
-                    }
-                })
-            } else if exact {
-                r.map(|v| linear_to_srgb(v.clamp(0.0, 1.0)))
+            let mut e = if lut_first {
+                // the colour as it is (below 0: the sRGB curve, odd-symmetric), mapped after the table
+                signed.map(|v| linear_to_srgb(v.abs()).copysign(v))
             } else {
-                r.map(|v| encode_srgb(srgb, v))
+                encode_output(r, hdr, exact, srgb)
             };
             if let Some(l) = curves {
                 let e0 = e;
-                e = if hdr {
-                    // above SDR white the curves continue with slope 1 from their end point
-                    std::array::from_fn(|k| if e[k] > 1.0 { l[k].eval(1.0) + (e[k] - 1.0) } else { l[k].eval(e[k]) })
-                } else {
-                    [l[0].eval(e[0]), l[1].eval(e[1]), l[2].eval(e[2])]
-                };
+                e = if hdr { std::array::from_fn(|k| hdr_curve(&l[k], e[k])) } else { [l[0].eval(e[0]), l[1].eval(e[1]), l[2].eval(e[2])] };
                 if fp.refine_sat < 1.0 {
                     e = refine_saturation(e0, e, fp.refine_sat);
                 }
@@ -1018,10 +1007,53 @@ fn finish_pixels<const GLOBAL_ONLY: bool, T: Copy + Default + Send>(
                 }
                 None => e,
             };
+            // (the output's bounds after a table that clips: its result lies in its own space, which may be wider)
+            let e = if lut_first { gamut_map_encoded(e, out_luma, peak) } else { e };
             *px = store(vx_u + x, vy_u + y, warn.unwrap_or(e));
         }
     });
     out
+}
+
+/// Linear output colour `r` encoded with the sRGB curve: in HDR unbounded above SDR white (values above it encode
+/// above 1), else within 0–1; `exact`: the exact curve, else (below SDR white) the table `srgb`.
+fn encode_output(r: [f32; 3], hdr: bool, exact: bool, srgb: &[f32; SRGB_LUT_N + 1]) -> [f32; 3] {
+    if hdr {
+        r.map(|v| {
+            if v > 1.0 {
+                linear_to_srgb(v)
+            } else if exact {
+                linear_to_srgb(v.max(0.0))
+            } else {
+                encode_srgb(srgb, v)
+            }
+        })
+    } else if exact {
+        r.map(|v| linear_to_srgb(v.clamp(0.0, 1.0)))
+    } else {
+        r.map(|v| encode_srgb(srgb, v))
+    }
+}
+
+/// Curve `l` at encoded `v` in an HDR render: above SDR white it continues with slope 1 from its end point, and below 0
+/// (a colour outside the output's gamut on its way to a colour table that clips, which sees it as it is) from its start
+/// point.
+fn hdr_curve(l: &Lut1, v: f32) -> f32 {
+    if v > 1.0 {
+        l.eval(1.0) + (v - 1.0)
+    } else if v < 0.0 {
+        l.eval(0.0) + v
+    } else {
+        l.eval(v)
+    }
+}
+
+/// Encoded colour `e` (the sRGB curve, odd-symmetric) mapped into the output's gamut ([`gamut_map_to`] with the output's
+/// `luma`, up to `peak`) and encoded again: the output's bounds, enforced after a colour table that clips to a space
+/// that may be wider than the output's.
+fn gamut_map_encoded(e: [f32; 3], luma: &[f32; 3], peak: f32) -> [f32; 3] {
+    let (m, _) = gamut_map_to(e.map(|v| lightcraft_color::transfer::srgb_to_linear(v.abs()).copysign(v)), *luma, peak);
+    m.map(|v| linear_to_srgb(v.max(0.0)))
 }
 
 /// LUT `l` at `k` on an HDR render's encoded colour `e` (above 1: above SDR white). A `.cube` LUT

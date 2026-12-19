@@ -74,6 +74,10 @@ fn curve(ch: u32, x: f32) -> f32 {
     if (x > 1.0 && pf(F_PEAK) > 1.0) {
         return v + (x - 1.0);
     }
+    // (below 0: a colour outside the output's gamut on its way to a colour table that clips, `lut_first`)
+    if (x < 0.0 && pf(F_PEAK) > 1.0) {
+        return v + x;
+    }
     return v;
 }
 
@@ -1206,11 +1210,20 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (pu(F_PROOF) != 0u && pu(F_PROOF_DISP_WARN) != 0u && warn == 0u && out_of_gamut(r, tg)) {
         warn = 2u;
     }
+    let signed = r;
     r = gamut_apply(r, oy, tg, peak);
+    // (`lut_first` in finish.rs) HDR through a colour table that clips to its space: the table sees the colour as it
+    // is, outside the output's gamut included (its space may be wider); the output's bounds are enforced after it
+    let lut_first = hdr && pu(F_LUT) != 0u && pu(F_LUT_CLIP) != 0u;
 
     // --- encode, curves, grain
     var e = vec3<f32>(encode_srgb(r.x), encode_srgb(r.y), encode_srgb(r.z));
-    if (deep) {
+    if (lut_first) {
+        // the exact curve, odd-symmetric below 0
+        for (var k = 0u; k < 3u; k++) {
+            e[k] = sign(signed[k]) * srgb_exact(abs(signed[k]));
+        }
+    } else if (deep) {
         // the exact curve; an HDR render's values above SDR white encode above 1
         let q = select(clamp(r, vec3<f32>(0.0), vec3<f32>(1.0)), max(r, vec3<f32>(0.0)), hdr);
         e = vec3<f32>(srgb_exact(q.x), srgb_exact(q.y), srgb_exact(q.z));
@@ -1268,6 +1281,15 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         } else {
             e = e + (m - e) * pf(F_LUT_AMT);
         }
+    }
+    if (lut_first) {
+        // the output's bounds, after the table (its result lies in its own space, which may be wider)
+        var lin = e;
+        for (var k = 0u; k < 3u; k++) {
+            lin[k] = sign(e[k]) * srgb_linear(abs(e[k]));
+        }
+        let q = max(gamut_apply(lin, oy, gamut_scale(lin, oy, peak), peak), vec3<f32>(0.0));
+        e = vec3<f32>(srgb_exact(q.x), srgb_exact(q.y), srgb_exact(q.z));
     }
     if (warn == 1u) {
         e = vec3<f32>(PROOF_DEST_R, PROOF_DEST_G, PROOF_DEST_B);

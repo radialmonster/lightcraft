@@ -429,6 +429,39 @@ fn an_hdr_colour_inside_a_clipping_tables_space_keeps_its_headroom() {
     assert_eq!(ext.domain(&OutputSpace::Srgb.from_working(), peak), [1.0; 3]);
 }
 
+/// In HDR a table that clips to its space sees the colour as it is, outside the output's gamut included (its space may
+/// be wider than the output's), and the output's bounds are enforced after it. A Rec. 2020 table that takes every colour
+/// to the grey of its components' mean gives, in an sRGB render, the grey of the colour the photo has in Rec. 2020.
+/// Before, the colour was mapped into the sRGB gamut first (desaturated towards its luminance) and the table gave the
+/// grey of that other colour.
+#[test]
+fn in_hdr_a_clipping_table_sees_the_colour_before_the_output_gamut_map() {
+    let id = "lut:test-table-hdr-clip-before-gamut-map";
+    let grey = |c: [f64; 3]| [(c[0] + c[1] + c[2]) / 3.0; 3];
+    let render = |space: OutputSpace| {
+        let mut s = DevelopSettings::default();
+        s.profile.id = id.into();
+        s.profile.amount = 100.0;
+        s.hdr.enabled = true;
+        s.hdr.max_ev = 3.0;
+        let mut req = RenderRequest::fit(16, 8);
+        req.depth = OutputDepth::F32Hdr;
+        req.space = space;
+        let src = Arc::new(Rgb32f::from_fn(16, 8, |_, _| [0.02, 0.5, 0.03]));
+        let r = crate::render(&src, &info(), &s, &req);
+        let Some(DeepSamples::F32(v)) = r.deep.map(|d| d.samples) else { panic!("no float render") };
+        let i = (4 * 16 + 8) * 3;
+        [v[i], v[i + 1], v[i + 2]].map(f64::from)
+    };
+    // (no table yet: the photo's colour in Rec. 2020)
+    let plain = render(OutputSpace::Rec2020);
+    let in_srgb = REC2020.to_space(&SRGB).apply(plain);
+    assert!(plain.iter().all(|v| *v > 0.0) && in_srgb.iter().any(|v| *v < -0.01), "inside Rec. 2020, outside sRGB: {plain:?}, {in_srgb:?}");
+    let got = with_table(id, &table(17, grey, (4, 1, 0, 0.0, 2.0)), || render(OutputSpace::Srgb));
+    let want = dec(grey(enc(plain)));
+    assert!(close(got, want, 0.003), "{got:?}: the grey of {plain:?} is {want:?}");
+}
+
 /// The cache's budget counts the table text each entry keeps alive: tables padded with whitespace (which reading
 /// skips) to 16 MiB each, more of them than the budget holds, never keep more than the budget in texts and values.
 #[test]
