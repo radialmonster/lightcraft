@@ -23,6 +23,13 @@ fn legacy_parts() -> (Catalog, String, Catalog) {
     (base, format!("{}\n", encode_record(3, &op)), c)
 }
 
+/// `c` as an upgrade from before format 23 leaves it: its file photos record the profile they have as the one their
+/// sidecar was read with ([`Catalog::record_sidecar_read_profiles`]).
+pub(crate) fn upgraded(mut c: Catalog) -> Catalog {
+    c.record_sidecar_read_profiles();
+    c
+}
+
 fn snapshot_version(m: &MemStore) -> u64 {
     let v: serde_json::Value = serde_json::from_slice(&m.get(SNAPSHOT).unwrap()).unwrap();
     v["version"].as_u64().unwrap()
@@ -35,7 +42,7 @@ fn v1_library_loads_and_is_upgraded() {
     m.set(SNAPSHOT, format!("{{\"format\":\"lightcraft-catalog\",\"version\":1,\"seq\":2,\"catalog\":{}}}\n", base.to_snapshot()).into_bytes());
     m.set(LOG, log.into_bytes());
     let (mut j, c, r) = Journal::open(Box::new(m.clone())).unwrap();
-    assert_eq!(c.to_snapshot(), full.to_snapshot());
+    assert_eq!(c.to_snapshot(), upgraded(full).to_snapshot());
     assert_eq!((r.replayed, r.upgraded_from), (1, Some(1)));
     // rewritten in this format before anything is appended
     assert_eq!(snapshot_version(&m), u64::from(VERSION));
@@ -55,7 +62,7 @@ fn v2_library_loads_and_is_upgraded() {
     m.set(SNAPSHOT, format!("{{\"format\":\"lightcraft-catalog\",\"version\":2,\"seq\":2,\"catalog\":{}}}\n", base.to_snapshot()).into_bytes());
     m.set(LOG, log.into_bytes());
     let (_, c, r) = Journal::open(Box::new(m.clone())).unwrap();
-    assert_eq!(c.to_snapshot(), full.to_snapshot());
+    assert_eq!(c.to_snapshot(), upgraded(full).to_snapshot());
     assert_eq!((r.replayed, r.upgraded_from), (1, Some(2)));
     assert_eq!(snapshot_version(&m), u64::from(VERSION));
 }
@@ -69,7 +76,7 @@ fn v3_library_loads_and_is_upgraded() {
     m.set(SNAPSHOT, format!("{{\"format\":\"lightcraft-catalog\",\"version\":3,\"seq\":2,\"catalog\":{}}}\n", base.to_snapshot()).into_bytes());
     m.set(LOG, log.into_bytes());
     let (_, c, r) = Journal::open(Box::new(m.clone())).unwrap();
-    assert_eq!(c.to_snapshot(), full.to_snapshot());
+    assert_eq!(c.to_snapshot(), upgraded(full).to_snapshot());
     assert_eq!((r.replayed, r.upgraded_from), (1, Some(3)));
     assert_eq!(snapshot_version(&m), u64::from(VERSION));
 }
@@ -1728,4 +1735,37 @@ fn film_search_tokens_wait_for_the_format_22_snapshot() {
             assert_eq!(journal.append(&[op]).is_ok(), accepted, "{search:?}");
         }
     }
+}
+
+/// A library from before the sidecar-read profile was recorded (format 23) gives its file photos the profile they have
+/// as that record, once, with the upgrade: a photo whose other-app sidecar was read then still has its first save tell
+/// a profile change from none. Before, the record stayed empty, and that save kept the other app's profile reference
+/// beside the new settings. A virtual copy (no sidecar of its own) gets none, and a later open changes nothing.
+#[test]
+fn format_22_library_records_its_photos_profiles_once_on_upgrade() {
+    use serde_json::json;
+    let mut c = Catalog::new();
+    let op = photo(&mut c);
+    c.apply(op).unwrap();
+    let id = c.photos().next().unwrap().id;
+    let mut d = (*c.photo(id).unwrap().develop).clone();
+    d.profile.id = "lc.vivid".into();
+    c.apply(Op::SetDevelop { id, settings: Arc::new(d), label: "Profile".into(), edited: Some("2026-01-02".into()) }).unwrap();
+    let copy = c.alloc_photo_id();
+    let mut vc = (**c.photo(id).unwrap()).clone();
+    (vc.id, vc.copy_of, vc.copy_name) = (copy, Some(id), Some("Copy 1".into()));
+    c.apply(Op::AddPhoto { photo: Box::new(vc) }).unwrap();
+    let snap = serde_json::to_vec(&json!({"format":"lightcraft-catalog", "version":22, "seq":3, "catalog":c})).unwrap();
+    let files = MemStore::new();
+    files.set(SNAPSHOT, snap);
+
+    let (_, catalog, report) = Journal::open(Box::new(files.clone())).unwrap();
+    assert_eq!(report.upgraded_from, Some(22));
+    assert_eq!(catalog.photo(id).unwrap().sidecar_read_profile.as_deref(), Some("lc.vivid"), "the profile it has now");
+    assert_eq!(catalog.photo(copy).unwrap().sidecar_read_profile, None, "a virtual copy has no sidecar");
+    assert_eq!(snapshot_version(&files), u64::from(VERSION));
+
+    let (_, reopened, report) = Journal::open(Box::new(files)).unwrap();
+    assert_eq!(report.upgraded_from, None);
+    assert_eq!(reopened.photo(id).unwrap().sidecar_read_profile.as_deref(), Some("lc.vivid"), "written with the upgrade");
 }

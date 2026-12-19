@@ -145,6 +145,8 @@ const ATTENUATION_FORMAT_VERSION: u32 = 20;
 const MISSING_FORMAT_VERSION: u32 = 21;
 /// The format that marks History's Import step (`HistoryStep.start`).
 const START_STEP_FORMAT_VERSION: u32 = 22;
+/// The format that records the profile a photo had when another app's sidecar was read (`Photo.sidecar_read_profile`).
+const SIDECAR_READ_FORMAT_VERSION: u32 = 23;
 /// The format that records and replays film notes, film rules and film search tokens.
 const FILM_FORMAT_VERSION: u32 = 25;
 /// The catalog format this build writes (and the newest it reads). See the module docs →
@@ -869,6 +871,11 @@ impl Journal {
         let older = (!report.created && snapshot_version != Some(VERSION)).then(|| snapshot_version.unwrap_or(0));
         if older.is_some_and(|version| version < DENOISER_FORMAT_VERSION) {
             catalog.pin_legacy_denoise(resolve)?;
+        }
+        // (only a snapshot stamped older is known to predate the record: a library with none can be one this build
+        // couldn't yet write a snapshot for)
+        if snapshot_version.is_some_and(|version| version < SIDECAR_READ_FORMAT_VERSION) {
+            catalog.record_sidecar_read_profiles();
         }
         if let Some(at) = damaged_at {
             let name = format!("{LOG}.damaged-{}", j.seq);

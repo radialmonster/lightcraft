@@ -815,6 +815,25 @@ impl Catalog {
         Ok(())
     }
 
+    /// A library from before [`Photo::sidecar_read_profile`] existed (format 23) recorded no profile for the sidecars
+    /// it read, so the first save of a photo after another app's sidecar was read couldn't tell that its profile had
+    /// changed since, and kept the other app's profile reference beside the new settings. Its file photos are given the
+    /// profile they have now, once, with the format upgrade (and no history), as the profile a later save compares
+    /// with. The record is only read beside a sidecar that holds another app's reference and no settings of ours, so
+    /// for every other photo it says nothing; the first save clears it as it does any.
+    fn record_sidecar_read_profiles(&mut self) {
+        let unrecorded = |p: &Photo| p.sidecar_read_profile.is_none() && p.copy_of.is_none() && matches!(p.source, Source::File { .. });
+        for p in self.photos.values_mut().filter(|p| unrecorded(p)) {
+            let p = Arc::make_mut(p);
+            self.index.text_moved(p.id, p);
+            let at_baseline = p.local_baseline.is_some_and(|b| b == p.fingerprint());
+            p.sidecar_read_profile = Some(p.develop.profile.id.clone());
+            if at_baseline {
+                p.set_local_baseline();
+            }
+        }
+    }
+
     fn photo_mut(&mut self, id: PhotoId) -> Result<&mut Photo> {
         self.touch(id);
         let p = self.photos.get_mut(&id).map(Arc::make_mut).ok_or(CatalogError::NoPhoto(id))?;
