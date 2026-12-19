@@ -215,6 +215,7 @@ pub fn files(paths: &[String]) -> (Vec<LookFile>, Vec<Value>) {
     for p in paths {
         let path = Path::new(p);
         if path.is_dir() {
+            // (a folder not read whole is reported by `profile.import`'s `.cube` half, which walks it the same way)
             for f in crate::walk::files_in(path, None, crate::walk::Limits::default(), is_xmp).files {
                 // an XMP file in a folder may be a preset, or a sidecar (passed over); one that
                 // can't be read or isn't XMP is reported

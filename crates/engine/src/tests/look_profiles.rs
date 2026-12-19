@@ -748,6 +748,42 @@ fn unreadable_xmp_files_in_folders_and_zips_are_reported() {
     let _ = std::fs::remove_dir_all(&src);
 }
 
+/// A folder that couldn't be read whole (here: a subfolder below the deepest level a walk goes to, as a folder past the
+/// walk's limits or one that can't be listed would be) is a failed row of its own, named by the folder's path, beside
+/// what was found in it: once for Import Profiles (its `.cube`, XMP and camera profile halves walk the same folder) and
+/// once for Import Presets, which hands the folder to both commands under the same name, so the app says it once.
+/// Before, both reported only what they found, as if the folder had been read whole.
+#[test]
+fn a_folder_not_read_whole_is_reported_beside_what_was_found() {
+    let src = temp_dir("partfolder");
+    let pack = src.join("Partial Pack");
+    std::fs::create_dir_all(&pack).unwrap();
+    write(&pack, "good.xmp", &look_xmp("Part Good", Some("Partial Pack 5763"), "5763A", SETTINGS, None));
+    write(&pack, "preset.xmp", &preset_naming_mb1(UUID));
+    let deep = (0..crate::walk::MAX_DEPTH + 2).fold(pack.clone(), |d, _| d.join("d"));
+    std::fs::create_dir_all(&deep).unwrap();
+    write(&deep, "deep.xmp", &look_xmp("Part Deep", Some("Partial Pack 5763"), "5763B", SETTINGS, None));
+    let folder = pack.to_string_lossy().to_string();
+    let partial = |r: &Value| -> Vec<Value> {
+        r["failed"].as_array().unwrap().iter().filter(|f| f[1].as_str().is_some_and(|w| w.starts_with("part of the folder"))).cloned().collect()
+    };
+    let mut s = Session::with_demo();
+    let r = s.execute("profile.import", &json!({"paths": [&folder]})).unwrap();
+    let names: Vec<&str> = r["imported"].as_array().unwrap().iter().filter_map(|i| i["name"].as_str()).collect();
+    assert_eq!(names, ["Part Good"], "what was found is imported: {r}");
+    let rows = partial(&r);
+    assert_eq!(rows.len(), 1, "one row for the folder: {r}");
+    assert_eq!(rows[0][0], folder.as_str(), "{r}");
+    let r = s.execute("preset.import", &json!({"paths": [&folder]})).unwrap();
+    assert_eq!(r["imported"][0]["name"], "mb1 preset", "{r}");
+    assert_eq!(partial(&r), rows, "the same row, so the app can say it once: {r}");
+    // a folder read whole has no such row
+    std::fs::remove_dir_all(pack.join("d")).unwrap();
+    let r = s.execute("profile.import", &json!({"paths": [&folder]})).unwrap();
+    assert!(partial(&r).is_empty(), "{r}");
+    let _ = std::fs::remove_dir_all(&src);
+}
+
 /// A colour table that swaps red and green (sRGB, Amount 0–200 %).
 fn swap_table() -> String {
     lightcraft_pipeline::color_table::decode::encode::table(17, |c| [c[1], c[0], c[2]], (0, 1, 0, 0.0, 2.0))

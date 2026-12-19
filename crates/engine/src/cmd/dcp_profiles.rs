@@ -85,6 +85,7 @@ pub fn dcp_files(paths: &[String]) -> Vec<PathBuf> {
     for p in paths {
         let path = Path::new(p);
         if path.is_dir() {
+            // (a folder not read whole is reported by `profile.import`'s `.cube` half, which walks it the same way)
             out.extend(crate::walk::files_in(path, None, crate::walk::Limits::default(), is_dcp).files);
         } else if is_dcp(path) {
             out.push(path.to_path_buf());

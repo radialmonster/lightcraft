@@ -50,6 +50,24 @@ pub struct Walked {
     pub skipped: usize,
 }
 
+impl Walked {
+    /// Why the walk didn't read everything below its folder, when it didn't: folders whose contents couldn't be listed
+    /// ([`Self::unreadable`]), or a [`Limits`] bound reached ([`Self::truncated`]). A command that imports what a walk
+    /// found reports this as a failure of the folder, beside what it imported, so a partial read never passes for a
+    /// complete one.
+    pub fn incomplete(&self) -> Option<String> {
+        let mut why = Vec::new();
+        if self.unreadable > 0 {
+            let n = self.unreadable;
+            why.push(format!("{n} folder{} in it couldn't be read", if n == 1 { "" } else { "s" }));
+        }
+        if self.truncated {
+            why.push("it holds more than one import searches (the rest wasn't looked at)".to_string());
+        }
+        (!why.is_empty()).then(|| format!("part of the folder wasn't read: {}", why.join("; ")))
+    }
+}
+
 /// Whether the entry has a dot-prefixed name or a Windows or macOS hidden attribute.
 pub fn is_hidden_entry(entry: &std::fs::DirEntry) -> bool {
     hidden_with_metadata(&entry.path(), || entry.metadata())
@@ -701,6 +719,17 @@ mod tests {
         assert_eq!(rel, ["a.jpg", "c.jpg"]);
         assert_eq!((w.unreadable, w.skipped, w.truncated), (1, 0, false), "{w:?}");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// What a walk that didn't read everything says of it: the folders it couldn't list, the limit it reached, both;
+    /// nothing for a walk that read everything.
+    #[test]
+    fn an_incomplete_walk_says_why() {
+        assert_eq!(Walked::default().incomplete(), None);
+        let one = Walked { unreadable: 1, ..Default::default() }.incomplete().unwrap();
+        assert!(one.contains("1 folder in it couldn't be read"), "{one}");
+        let both = Walked { unreadable: 3, truncated: true, ..Default::default() }.incomplete().unwrap();
+        assert!(both.contains("3 folders") && both.contains("more than one import searches"), "{both}");
     }
 
     /// Folder imports must not revisit the user's own library through symlinks

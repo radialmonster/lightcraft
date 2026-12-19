@@ -482,7 +482,14 @@ fn cube_files(paths: &[String]) -> (Vec<(String, String, Option<String>)>, Vec<V
         let path = Path::new(p);
         if path.is_dir() {
             let cube = |f: &Path| f.extension().is_some_and(|x| x.eq_ignore_ascii_case("cube"));
-            for ep in crate::walk::files_in(path, None, crate::walk::Limits::default(), cube).files {
+            let walked = crate::walk::files_in(path, None, crate::walk::Limits::default(), cube);
+            // a folder that couldn't be read whole is a failure of its own beside what was found in it. Reported here
+            // once for `profile.import`: its XMP and camera profile halves walk the same folder within the same
+            // limits, which reach the same folders whatever files each keeps
+            if let Some(why) = walked.incomplete() {
+                failed.push(json!([p, why]));
+            }
+            for ep in walked.files {
                 match read_cube(&ep) {
                     Ok(t) => {
                         let group = ep.parent().and_then(|d| d.file_name()).map(|n| n.to_string_lossy().to_string());

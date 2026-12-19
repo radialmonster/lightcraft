@@ -3122,7 +3122,8 @@ fn import_preset_files(app: &mut LightcraftApp, preset_paths: &[&String], news: 
             }
         }
         let profile_news = !news.parts.is_empty() || !news.problems.is_empty();
-        // a zip goes to both halves: one the profile half already listed as a problem is not counted again (#6016)
+        // a zip or a folder goes to both halves: one the profile half already listed as a problem is not counted again
+        // (#6016; a folder not read whole is named by its path in both)
         let mut shown = v.clone();
         if let Some(failed) = shown["failed"].as_array_mut() {
             // (the profile half names a file by its stem, this half by its path)
@@ -3132,7 +3133,8 @@ fn import_preset_files(app: &mut LightcraftApp, preset_paths: &[&String], news: 
                 let zip = path.and_then(|p| p.extension()).is_some_and(|e| e.eq_ignore_ascii_case("zip"));
                 let stem = path.and_then(|p| p.file_stem()).and_then(|s| s.to_str());
                 let reason = f.get(1).and_then(Value::as_str).unwrap_or_default();
-                !(zip && stem.is_some_and(|stem| news.problems.contains(&format!("{stem}: {reason}"))))
+                let folder = news.problems.contains(&failed_line(f));
+                !(folder || zip && stem.is_some_and(|stem| news.problems.contains(&format!("{stem}: {reason}"))))
             });
         }
         news.parts.extend(presets_sentence(&shown, profile_news));

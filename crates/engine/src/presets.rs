@@ -232,23 +232,28 @@ pub fn parse_preset_file(name: &str, bytes: &[u8]) -> Result<Vec<Preset>, String
 }
 
 /// Expand files/folders (recursively, bounded: see [`crate::walk`]) into preset files
-/// (`.lcpreset`, `.xmp`).
-pub fn expand_preset_paths(paths: &[String]) -> Vec<String> {
+/// (`.lcpreset`, `.xmp`), and the folders that couldn't be read whole (`[folder, reason]`:
+/// [`crate::walk::Walked::incomplete`]), whose files that were found are given still.
+pub fn expand_preset_paths(paths: &[String]) -> (Vec<String>, Vec<serde_json::Value>) {
     let preset_file = |p: &Path| {
         let ext = p.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
         ext == LCPRESET_EXT || ["xmp", "lrtemplate", "zip", "lmp", "mplumpack", crate::cmd::mask_effect_files::EFFECT_EXT].contains(&ext.as_str())
     };
     let mut out = Vec::new();
+    let mut failed = Vec::new();
     for p in paths {
         let path = Path::new(p);
         if path.is_dir() {
             let w = crate::walk::files_in(path, None, crate::walk::Limits::default(), preset_file);
+            if let Some(why) = w.incomplete() {
+                failed.push(serde_json::json!([p, why]));
+            }
             out.extend(w.files.into_iter().map(|f| f.to_string_lossy().to_string()));
         } else {
             out.push(p.clone());
         }
     }
-    out
+    (out, failed)
 }
 
 /// How long a preview whose photo didn't load stands before the photo is read again.

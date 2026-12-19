@@ -30,7 +30,10 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
     let mut profiles = Vec::new();
     for top in &paths {
         let from_dir = std::path::Path::new(top).is_dir();
-        for f in expand_preset_paths(std::slice::from_ref(top)) {
+        let (files, unread) = expand_preset_paths(std::slice::from_ref(top));
+        // (a folder not read whole is a failure beside the files found in it)
+        failed.extend(unread);
+        for f in files {
             // presets in a folder go to a group named after it (unless the file names its own)
             // the path from the imported folder (inclusive) to the file's folder (as `preset_import::folder_group`
             // works it out for `profile.import`, so a profile file without a group lands in the same one either way)
