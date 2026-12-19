@@ -111,6 +111,8 @@ const FIELDS: &[(&str, usize)] = &[
     ("LUT_N", 1),
     ("LUT_AMT", 1),
     ("LUT_CLIP", 1),
+    // the LUT is a colour table's bake: in HDR it is looked up over its whole domain (`finish::HdrLut::Table`)
+    ("LUT_TABLE", 1),
     // where a colour table's grid reaches 0 and SDR white (`color_table::hdr_knees`)
     ("LUT_KNEE0", 1),
     ("LUT_KNEE", 1),
@@ -499,6 +501,7 @@ pub fn finish_block(fp: &FinishParams, masks: &[[f32; MASK_TERMS]], present: &Pr
         p.u("LUT_N", l.size as u32);
         p.f("LUT_AMT", *amount);
         p.b("LUT_CLIP", fp.lut_clips());
+        p.b("LUT_TABLE", fp.lut_is_table());
         let (k0, k1) = lightcraft_pipeline::color_table::hdr_knees(l.size, &l.domain_min, &l.domain_max);
         p.u("LUT_KNEE0", k0 as u32);
         p.u("LUT_KNEE", k1 as u32);

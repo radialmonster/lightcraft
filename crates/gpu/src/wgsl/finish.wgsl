@@ -1246,11 +1246,13 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     if (pu(F_LUT) != 0u) {
         let clips = hdr && pu(F_LUT_CLIP) != 0u;
-        // (`lut_hdr` in finish.rs) a colour table that clips to its space is baked over that space
-        // past SDR white and below 0: the colour is held to the table's space (`lut_hold`), which lies within the
-        // bake's domain, never to the output's 0-1 first
-        let lo = select(vec3<f32>(0.0), vec3<f32>(pf(F_LUT_MIN), pf(F_LUT_MIN + 1u), pf(F_LUT_MIN + 2u)), clips);
-        let hi = select(vec3<f32>(1.0), max(vec3<f32>(pf(F_LUT_MAX), pf(F_LUT_MAX + 1u), pf(F_LUT_MAX + 2u)), lo), clips);
+        // (`lut_hdr` in finish.rs) a colour table is looked up over its bake's whole domain: an extending one's
+        // covers the headroom (what lies past its cube is carried over in its own encoding, in the bake), and one
+        // that clips to its space is baked over that space past SDR white and below 0: the colour is held to the
+        // table's space (`lut_hold`), which lies within the bake's domain, never to the output's 0-1 first
+        let table = hdr && pu(F_LUT_TABLE) != 0u;
+        let lo = select(vec3<f32>(0.0), vec3<f32>(pf(F_LUT_MIN), pf(F_LUT_MIN + 1u), pf(F_LUT_MIN + 2u)), table);
+        let hi = select(vec3<f32>(1.0), max(vec3<f32>(pf(F_LUT_MAX), pf(F_LUT_MAX + 1u), pf(F_LUT_MAX + 2u)), lo), table);
         // (a branch, not `select`: `select` evaluates both sides, so every pixel would pay for `lut_hold` whenever a
         // table is on, SDR and tables that don't clip included)
         var held = e;
@@ -1258,11 +1260,12 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
             held = lut_hold(e);
         }
         let lc = clamp(held, lo, hi);
-        let two = clips && (any(hi > vec3<f32>(1.0)) || any(lo < vec3<f32>(0.0)));
+        let two = table && (any(hi > vec3<f32>(1.0)) || any(lo < vec3<f32>(0.0)));
         let m = lut_apply(select(lc, lut_hdr_axis(lc, lo, hi), two));
         if (hdr) {
-            // the LUT sees SDR values; the part above SDR white is carried over, except through a
-            // colour table that clips to its space (its result is all there is)
+            // a `.cube` LUT sees SDR values and the part above SDR white is carried over, a colour table the part
+            // past its bake's domain (none past an extending table's), except through one that clips to its space
+            // (its result is all there is)
             let base = select(e, lc, clips);
             e = base + (m - lc) * pf(F_LUT_AMT);
         } else {

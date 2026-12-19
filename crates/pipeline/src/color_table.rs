@@ -364,9 +364,18 @@ impl ColorTable {
     /// channel of the output (the most of each row of the matrix from the table's linear RGB to
     /// the output's, over the table's cube), at most `top`, never below 1. Clipping in the output
     /// space before the table (the grid's 0–1) would flatten an HDR colour the table's space holds.
+    /// A table that extends its space covers `top` in every channel: it carries the part of a colour past its cube
+    /// over in its own encoding ([`Gamut::Extend`]), which a bake over 0–1 that carries the part above SDR white over
+    /// in the output's encoding instead gets wrong wherever the two curves or spaces differ.
     pub fn domain(&self, to_out: &[[f32; 3]; 3], top: f32) -> [f32; 3] {
-        if top.is_nan() || top <= 1.0 || self.gamut != Gamut::Clip {
+        if top.is_nan() || top <= 1.0 {
             return [1.0; 3];
+        }
+        if self.gamut == Gamut::Extend {
+            // (its space holds every colour: the bake covers the output up to `top`, so what the table carries past
+            // its cube is carried in its own encoding, at each grid point, never in the output's)
+            let e = srgb_enc(f64::from(top)) as f32;
+            return [if e.is_finite() { e.max(1.0) } else { 1.0 }; 3];
         }
         let to_out = Mat3(to_out.map(|r| r.map(f64::from)));
         let back = to_out.mul(&self.primaries.space().to_space(&REC2020));

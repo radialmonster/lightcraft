@@ -1904,13 +1904,18 @@ fn hdr_float_render_matches() {
     // inside it), one that extends it, and one that clips to a wider space than the output's
     // (Rec. 2020: an HDR colour inside it keeps its headroom, baked past SDR white)
     let swap = |c: [f64; 3]| [c[1], c[0], c[2]];
-    for (id, primaries, gamut) in [("lut:gpu-test-hdr-clip", 0, 0), ("lut:gpu-test-hdr-extend", 0, 1), ("lut:gpu-test-hdr-clip-2020", 4, 0)] {
+    for (id, primaries, gamut) in [
+        ("lut:gpu-test-hdr-clip", 0, 0),
+        ("lut:gpu-test-hdr-extend", 0, 1),
+        ("lut:gpu-test-hdr-clip-2020", 4, 0),
+        ("lut:gpu-test-hdr-extend-2020", 4, 1),
+    ] {
         let text = lightcraft_pipeline::color_table::decode::encode::table(9, swap, (primaries, 1, gamut, 0.0, 2.0));
         let table = lightcraft_pipeline::color_table::decode(&text).unwrap();
         with_lut.profiles.set(id, lightcraft_pipeline::imported::Registration { table: Some(table), ..Default::default() });
     }
     // (name, edit, whether samples leave SDR)
-    let cases: [(&str, Edit, bool); 11] = [
+    let cases: [(&str, Edit, bool); 12] = [
         ("HDR vignette out", |s| s.vignette.amount = -40.0, true),
         ("HDR vignette lighten", |s| s.vignette.amount = 40.0, true),
         ("HDR saturated", saturated, true),
@@ -1971,6 +1976,17 @@ fn hdr_float_render_matches() {
             "HDR colour table that extends",
             |s| {
                 s.profile.id = "lut:gpu-test-hdr-extend".into();
+                s.profile.amount = 100.0;
+            },
+            true,
+        ),
+        // an extending table in another space than the output's: its bake covers the headroom, which it carries over
+        // in its own encoding
+        (
+            "HDR saturated colour table that extends a wider space",
+            |s| {
+                saturated(s);
+                s.profile.id = "lut:gpu-test-hdr-extend-2020".into();
                 s.profile.amount = 100.0;
             },
             true,
