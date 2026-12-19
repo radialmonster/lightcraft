@@ -2907,9 +2907,19 @@ struct ImportNews {
 /// profile already said is said again only when the later file changed it (`updated`): that version is the one said
 /// (its camera, its colour table), as imported when the import so far imported it new. An unchanged duplicate (a zip
 /// handed to both halves) is said once.
+///
+/// Each later row finds its slot by id in an index built once (the rows keep their order, an updated row its slot), so
+/// merging a pack of tens of thousands of profiles takes time linear in the rows, never a scan of them per row.
 fn merge_profile_rows(rows: &mut Vec<Value>, later: &[Value]) {
+    // (the first row with each id, as a scan in order would find)
+    let mut at_id: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for (i, x) in rows.iter().enumerate() {
+        if let Some(id) = x["id"].as_str() {
+            at_id.entry(id.to_string()).or_insert(i);
+        }
+    }
     for r in later {
-        let at = r["id"].as_str().and_then(|id| rows.iter().position(|x| x["id"].as_str() == Some(id)));
+        let at = r["id"].as_str().and_then(|id| at_id.get(id).copied());
         match at.and_then(|i| rows.get_mut(i)) {
             Some(slot) if r["updated"] == true => {
                 let mut merged = r.clone();
@@ -2922,7 +2932,12 @@ fn merge_profile_rows(rows: &mut Vec<Value>, later: &[Value]) {
                 *slot = merged;
             }
             Some(_) => {}
-            None => rows.push(r.clone()),
+            None => {
+                if let Some(id) = r["id"].as_str() {
+                    at_id.entry(id.to_string()).or_insert(rows.len());
+                }
+                rows.push(r.clone());
+            }
         }
     }
 }

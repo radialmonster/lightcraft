@@ -115,3 +115,32 @@ fn a_later_version_from_the_preset_half_is_the_one_said() {
     let told = parts(&rows).join(" | ");
     assert!(told.contains("Updated 1 profile") && !told.contains("already"), "{told}");
 }
+
+/// Merging the preset half's rows into a pack of tens of thousands finds each row's slot by its id in an index, never
+/// by scanning the rows so far: 40 000 + 40 000 rows (half of them new, half later versions of the first half's) take
+/// a fraction of a second. Before, each later row scanned every row collected, billions of comparisons (20 000 + 20 000
+/// already took 10 s in the test build); the bound is generous enough for a loaded runner and far below that. Order is kept: an
+/// updated row stays in its slot, a new one is appended, a duplicate within the later rows is merged into the first.
+#[test]
+fn merging_tens_of_thousands_of_profile_rows_is_linear() {
+    const N: usize = 40_000;
+    let mut rows: Vec<serde_json::Value> = (0..N).map(|i| json!({"id": format!("lut:{i}")})).collect();
+    let later: Vec<serde_json::Value> = (0..N)
+        .map(|i| {
+            if i % 2 == 0 {
+                json!({"id": format!("lut:{i}"), "existing": true, "updated": true, "cameraModel": "Test Cam X1"})
+            } else {
+                json!({"id": format!("lut:new{i}")})
+            }
+        })
+        .chain([json!({"id": "lut:new1", "existing": true})])
+        .collect();
+    let started = std::time::Instant::now();
+    super::merge_profile_rows(&mut rows, &later);
+    let took = started.elapsed();
+    assert_eq!(rows.len(), N + N / 2, "one row per id");
+    assert_eq!(rows[0], json!({"id": "lut:0", "cameraModel": "Test Cam X1"}), "an updated row keeps its slot");
+    assert_eq!(rows[1], json!({"id": "lut:1"}));
+    assert_eq!(rows[N], json!({"id": "lut:new1"}), "new rows are appended in order, a duplicate said once");
+    assert!(took.as_secs() < 3, "merging {N} + {N} rows took {took:?}");
+}
