@@ -455,6 +455,29 @@ impl ClipSpace {
         let t = mul(&self.into, e.map(dec)).map(|v| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 });
         mul(&self.back, t).map(enc)
     }
+
+    /// Linear output colour `r` brought into the table's space the way a render into that space brings a colour into
+    /// its gamut ([`crate::finish::gamut_map_to`]: desaturated towards its luminance, `luma` being the output's
+    /// luminance weights, up to `peak`), as linear output RGB. A colour the table's space holds comes back as it is.
+    /// What an HDR render whose table's space reaches outside the output's gamut hands the table instead of the colour
+    /// mapped into the output's gamut ([`Self::reaches_outside`]); the table's clip to its cube ([`Self::hold`]) then
+    /// only cuts what lies above its white. The GPU does the same (`lut_map_into` in `finish.wgsl`).
+    pub fn map_into(&self, r: [f32; 3], luma: [f32; 3], peak: f32) -> [f32; 3] {
+        let mul = |m: &[[f32; 3]; 3], v: [f32; 3]| std::array::from_fn::<f32, 3, _>(|i| m[i][0] * v[0] + m[i][1] * v[1] + m[i][2] * v[2]);
+        // (the luminance of the table's linear RGB: the output's weights on the colour taken back to the output)
+        let b = &self.back;
+        let table_luma: [f32; 3] = std::array::from_fn(|j| luma[0] * b[0][j] + luma[1] * b[1][j] + luma[2] * b[2][j]);
+        let (t, _) = crate::finish::gamut_map_to(mul(&self.into, r), table_luma, peak);
+        mul(b, t)
+    }
+
+    /// Whether a table's bake, from `lo` ([`ColorTable::domain_below`]), reaches below 0 in the output: the table's
+    /// space holds colours outside the output's gamut. Only then does an HDR render hand the table the colour before
+    /// the output's gamut map ([`Self::map_into`]); a table in the output's own space or a narrower one sees the
+    /// colour mapped into the output's gamut, as with no table and as in SDR, so an identity table changes nothing.
+    pub fn reaches_outside(lo: &[f32; 3]) -> bool {
+        lo.iter().any(|v| *v < 0.0)
+    }
 }
 
 impl ColorTable {

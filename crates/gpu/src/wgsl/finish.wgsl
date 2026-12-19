@@ -819,6 +819,16 @@ fn lut_hold(c: vec3<f32>) -> vec3<f32> {
     return out;
 }
 
+// (`color_table::ClipSpace::map_into`) linear output colour `r` mapped into the space of a colour table that clips the
+// way a render into that space maps it into its gamut (`gamut_scale`/`gamut_apply` with the table's luminance weights,
+// up to `top`), as linear output RGB
+fn lut_map_into(r: vec3<f32>, oy: vec3<f32>, top: f32) -> vec3<f32> {
+    let b = mat_at(F_LUT_BACK);
+    let luma = oy.x * b[0] + oy.y * b[1] + oy.z * b[2];
+    let t = mul3(mat_at(F_LUT_INTO), r);
+    return mul3(b, gamut_apply(t, luma, gamut_scale(t, luma, top), top));
+}
+
 const BAYER_8X8 = array<f32, 64>(
      0.0, 32.0,  8.0, 40.0,  2.0, 34.0, 10.0, 42.0,
     48.0, 16.0, 56.0, 24.0, 50.0, 18.0, 58.0, 26.0,
@@ -1210,11 +1220,16 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (pu(F_PROOF) != 0u && pu(F_PROOF_DISP_WARN) != 0u && warn == 0u && out_of_gamut(r, tg)) {
         warn = 2u;
     }
-    let signed = r;
+    // (`lut_first` in finish.rs) HDR through a colour table that clips to a space reaching outside the output's gamut
+    // (its bake reaches below 0): the table sees the colour mapped into its own space (`lut_map_into`), not the
+    // output's; the output's bounds are enforced after it
+    let lut_lo = vec3<f32>(pf(F_LUT_MIN), pf(F_LUT_MIN + 1u), pf(F_LUT_MIN + 2u));
+    let lut_first = hdr && pu(F_LUT) != 0u && pu(F_LUT_CLIP) != 0u && any(lut_lo < vec3<f32>(0.0));
+    var signed = r;
+    if (lut_first) {
+        signed = lut_map_into(r, oy, peak);
+    }
     r = gamut_apply(r, oy, tg, peak);
-    // (`lut_first` in finish.rs) HDR through a colour table that clips to its space: the table sees the colour as it
-    // is, outside the output's gamut included (its space may be wider); the output's bounds are enforced after it
-    let lut_first = hdr && pu(F_LUT) != 0u && pu(F_LUT_CLIP) != 0u;
 
     // --- encode, curves, grain
     var e = vec3<f32>(encode_srgb(r.x), encode_srgb(r.y), encode_srgb(r.z));

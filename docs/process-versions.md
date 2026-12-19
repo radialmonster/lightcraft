@@ -76,6 +76,15 @@ on the panel and keep their contrast, as twigs do. V8 differs from V7 under High
 about as fine as the radius, mostly where it is packed closely (lettering, grilles). V2 to V7
 are released and keep the blocks (`tests_legacy` locks V1 and V2); Update to Current Process moves a photo past them.
 
+**HDR renders through a colour table that clips to a space wider than the output's** (issue #6077), such as a
+Rec. 2020 table in an sRGB render, hand the table the colour as a render into the table's space would: mapped into
+that space (desaturated towards its luminance, `color_table::ClipSpace::map_into`, `finish.wgsl::lut_map_into`) rather
+than into the output's gamut, which now applies after the table. Before, a saturated colour the table's space holds was
+first desaturated into the output's gamut and the table worked on that other colour. Only tables whose space reaches
+outside the output's gamut take the new order (`ClipSpace::reaches_outside`); a table in the output's own space or a
+narrower one, `.cube` LUTs, tables that extend their space and SDR renders are unchanged, so an identity table still
+changes nothing. It landed in place as a bug fix: the table didn't see the photo's colour, not a look anyone chose.
+
 ## Adding a process
 
 1. Add a variant to `Process` (`V2`), append it to `Process::ALL` (oldest first), give it its number in

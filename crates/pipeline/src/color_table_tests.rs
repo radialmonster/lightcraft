@@ -462,6 +462,97 @@ fn in_hdr_a_clipping_table_sees_the_colour_before_the_output_gamut_map() {
     assert!(close(got, want, 0.003), "{got:?}: the grey of {plain:?} is {want:?}");
 }
 
+/// The middle pixel of a flat photo of linear Rec. 2020 colour `c` rendered into `space` with `id` as its profile at
+/// `amount`: in HDR (3 EV of headroom, float output with values above SDR white kept) or SDR (float output).
+fn render_colour(id: &str, c: [f32; 3], space: OutputSpace, hdr: bool, amount: f64) -> [f64; 3] {
+    let mut s = DevelopSettings::default();
+    s.profile.id = id.into();
+    s.profile.amount = amount;
+    s.hdr.enabled = hdr;
+    s.hdr.max_ev = 3.0;
+    let mut req = RenderRequest::fit(16, 8);
+    req.depth = if hdr { OutputDepth::F32Hdr } else { OutputDepth::F32Linear };
+    req.space = space;
+    let src = Arc::new(Rgb32f::from_fn(16, 8, |_, _| c));
+    let r = crate::render(&src, &info(), &s, &req);
+    let Some(DeepSamples::F32(v)) = r.deep.map(|d| d.samples) else { panic!("no float render") };
+    let i = (4 * 16 + 8) * 3;
+    [v[i], v[i + 1], v[i + 2]].map(f64::from)
+}
+
+/// Saturated Rec. 2020 colours outside the sRGB and Display P3 gamuts (green, red, a bright cyan).
+const OUT_OF_GAMUT: [[f32; 3]; 3] = [[0.02, 0.5, 0.03], [0.6, 0.02, 0.02], [0.02, 0.9, 0.8]];
+
+/// The table code of an output space's primaries.
+fn primaries_code(space: OutputSpace) -> u32 {
+    match space {
+        OutputSpace::Srgb => 0,
+        OutputSpace::AdobeRgb => 1,
+        OutputSpace::ProPhoto => 2,
+        OutputSpace::DisplayP3 => 3,
+        OutputSpace::Rec2020 => 4,
+    }
+}
+
+/// An identity colour table that clips, in the output's own space or a wider one, leaves every colour as it is with no
+/// table, in HDR and SDR alike and at any Amount: a colour outside the output's gamut included, which the render maps
+/// into the gamut (desaturated towards its luminance) with or without the table. Before, an HDR render handed such a
+/// colour to a table in the output's own space unmapped, and the table's clip to its space cut its channels instead:
+/// an sRGB green gained 16 % luminance and lost its blue.
+#[test]
+fn an_identity_clipping_table_as_wide_as_the_output_or_wider_changes_nothing() {
+    use OutputSpace::{DisplayP3, Rec2020, Srgb};
+    for (space, in_table) in [(Srgb, Srgb), (DisplayP3, DisplayP3), (Rec2020, Rec2020), (Srgb, DisplayP3), (Srgb, Rec2020), (DisplayP3, Rec2020)] {
+        let id = format!("lut:test-table-identity-{space:?}-{in_table:?}");
+        let text = table(17, |c| c, (primaries_code(in_table), 1, 0, 0.0, 2.0));
+        for c in OUT_OF_GAMUT {
+            for hdr in [false, true] {
+                let plain = render_colour("lut:test-table-identity-none", c, space, hdr, 100.0);
+                for amount in [100.0, 50.0] {
+                    let got = with_table(&id, &text, || render_colour(&id, c, space, hdr, amount));
+                    // (through a wider table an HDR colour outside the output's gamut is looked up on the bake's
+                    // coarser grid below 0, whose cells near the table's edge take in points the table clips: compared
+                    // encoded, within that grid's accuracy, `an_hdr_colour_with_negative_output_components_inside_a_
+                    // clipping_tables_space_is_not_clamped`)
+                    let same = if space == in_table { close(got, plain, 2e-3) } else { close(enc(got), enc(plain), 0.01) };
+                    assert!(same, "{space:?} output, {in_table:?} table, {c:?}, HDR {hdr}, Amount {amount}: {got:?}, without the table {plain:?}");
+                }
+            }
+        }
+    }
+}
+
+/// An identity colour table that clips, in a space narrower than the output's (sRGB in Display P3 and Rec. 2020
+/// renders), clips a colour outside its space the same way in HDR as in SDR, at any Amount: the render maps the colour
+/// into the output's gamut (as with no table) and the table clips that to its own space (an identity table that clips
+/// gives the clipped colour at any Amount). Before, an HDR render handed the table the colour outside the output's
+/// gamut, clipped in the table's space channel by channel without the output's gamut map first, and HDR drifted from
+/// SDR.
+#[test]
+fn an_identity_clipping_table_narrower_than_the_output_clips_alike_in_hdr_and_sdr() {
+    let id = "lut:test-table-identity-narrow";
+    let text = table(17, |c| c, (0, 1, 0, 0.0, 2.0));
+    for space in [OutputSpace::DisplayP3, OutputSpace::Rec2020] {
+        let out = Mat3(space.from_working().map(|r| r.map(f64::from)));
+        let (into, back) = (REC2020.to_space(&SRGB).mul(&out.inverse().unwrap()), out.mul(&SRGB.to_space(&REC2020)));
+        for c in OUT_OF_GAMUT {
+            let plain = render_colour("lut:test-table-identity-none", c, space, false, 100.0);
+            let plain_hdr = render_colour("lut:test-table-identity-none", c, space, true, 100.0);
+            assert!(close(plain, plain_hdr, 1e-3), "{space:?} {c:?}: SDR {plain:?} and HDR {plain_hdr:?} agree without a table");
+            let want = back.apply(into.apply(plain).map(|v| v.clamp(0.0, 1.0)));
+            assert!(!close(want, plain, 0.01), "{space:?} {c:?}: outside the table's space");
+            for amount in [100.0, 50.0] {
+                let (sdr, hdr) = with_table(id, &text, || (render_colour(id, c, space, false, amount), render_colour(id, c, space, true, amount)));
+                // (compared encoded; the HDR render holds the colour to the table's space exactly and looks it up on
+                // the bake's grid, the SDR bake clips at its grid points, so on the table's edge its interpolation is
+                // coarser)
+                assert!(close(enc(hdr), enc(want), 0.01), "{space:?} {c:?} at {amount}: HDR {hdr:?}, clipped to the table's space {want:?}");
+                assert!(close(enc(sdr), enc(want), 0.02), "{space:?} {c:?} at {amount}: SDR {sdr:?}, clipped to the table's space {want:?}");
+            }
+        }
+    }
+}
+
 /// The cache's budget counts the table text each entry keeps alive: tables padded with whitespace (which reading
 /// skips) to 16 MiB each, more of them than the budget holds, never keep more than the budget in texts and values.
 #[test]

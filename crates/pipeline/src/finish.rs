@@ -840,9 +840,12 @@ fn finish_pixels<const GLOBAL_ONLY: bool, T: Copy + Default + Send>(
     // decode or bake a profile's colour table they don't use)
     let p_lut = if stop == Stop::Output { fp.lut().cloned() } else { None };
     let lut_clip = fp.lut_clip_space();
-    // (HDR through a colour table that clips to its space: the table sees the colour as it is, outside the output's
-    // gamut included, since its space may be wider; the output's bounds are enforced after it)
-    let lut_first = fp.peak > 1.0 && lut_clip.is_some() && p_lut.is_some();
+    // (HDR through a colour table that clips to a space reaching outside the output's gamut: the table sees the colour
+    // as a render into its own space would, mapped into that space rather than the output's; the output's bounds are
+    // enforced after it. A table in the output's space or a narrower one sees the colour mapped into the output's
+    // gamut, as with no table and as in SDR.)
+    let lut_first =
+        fp.peak > 1.0 && lut_clip.is_some() && p_lut.as_ref().is_some_and(|(l, _)| crate::color_table::ClipSpace::reaches_outside(&l.domain_min));
     let lut_knees = p_lut.as_ref().map_or((0, 0), |(l, _)| {
         let (k0, k1) = crate::color_table::hdr_knees(l.size, &l.domain_min, &l.domain_max);
         (k0 as u32, k1 as u32)
@@ -973,16 +976,9 @@ fn finish_pixels<const GLOBAL_ONLY: bool, T: Copy + Default + Send>(
             if fp.proof.as_ref().is_some_and(|pp| pp.display_warning) && warn.is_none() && out_of_gamut(r, t) {
                 warn = Some(crate::output::PROOF_DISPLAY_WARNING);
             }
-            let signed = r;
-            r = mapped;
-
             // --- encode, curves, grain
-            let mut e = if lut_first {
-                // the colour as it is (below 0: the sRGB curve, odd-symmetric), mapped after the table
-                signed.map(|v| linear_to_srgb(v.abs()).copysign(v))
-            } else {
-                encode_output(r, hdr, exact, srgb)
-            };
+            let mut e = encode_for_table(r, mapped, lut_clip.as_ref().filter(|_| lut_first), (*out_luma, peak), (hdr, exact, srgb));
+            r = mapped;
             if let Some(l) = curves {
                 let e0 = e;
                 e = if hdr { std::array::from_fn(|k| hdr_curve(&l[k], e[k])) } else { [l[0].eval(e[0]), l[1].eval(e[1]), l[2].eval(e[2])] };
@@ -1032,6 +1028,26 @@ fn encode_output(r: [f32; 3], hdr: bool, exact: bool, srgb: &[f32; SRGB_LUT_N + 
         r.map(|v| linear_to_srgb(v.clamp(0.0, 1.0)))
     } else {
         r.map(|v| encode_srgb(srgb, v))
+    }
+}
+
+/// The encoded colour the curves, grain and LUT start from: output colour `r` (linear, before the output's gamut map)
+/// mapped into the space of a colour table that clips to a space wider than the output's (`wider`, [`ClipSpace::map_into`]
+/// with the output's luminance weights and peak, `at`), the sRGB curve odd-symmetric below 0, the output's gamut map
+/// coming after the table; else `mapped` (`r` in the output's gamut) as [`encode_output`] encodes it with `how`
+/// (whether the render is HDR, the exact curve, the curve's table).
+///
+/// [`ClipSpace::map_into`]: crate::color_table::ClipSpace::map_into
+fn encode_for_table(
+    r: [f32; 3],
+    mapped: [f32; 3],
+    wider: Option<&crate::color_table::ClipSpace>,
+    at: ([f32; 3], f32),
+    how: (bool, bool, &[f32; SRGB_LUT_N + 1]),
+) -> [f32; 3] {
+    match wider {
+        Some(space) => space.map_into(r, at.0, at.1).map(|v| linear_to_srgb(v.abs()).copysign(v)),
+        None => encode_output(mapped, how.0, how.1, how.2),
     }
 }
 

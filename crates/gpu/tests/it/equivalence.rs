@@ -2010,6 +2010,14 @@ fn hdr_float_render_matches() {
     s.profile.id = "lut:gpu-test-hdr-clip-2020".into();
     s.profile.amount = 100.0;
     check_hdr("HDR colours outside a clipping table's space", &vivid, &with_lut, &s, &req, true);
+    // through a Display P3 table that clips (wider than the sRGB output, narrower than these colours), colours outside
+    // its space are mapped into it towards their luminance before the table (`lut_map_into`, as the CPU's
+    // `ClipSpace::map_into`), and into the output's gamut after it
+    let text = lightcraft_pipeline::color_table::decode::encode::table(9, swap, (3, 1, 0, 0.0, 2.0));
+    let table = lightcraft_pipeline::color_table::decode(&text).unwrap();
+    with_lut.profiles.set("lut:gpu-test-hdr-clip-p3", lightcraft_pipeline::imported::Registration { table: Some(table), ..Default::default() });
+    s.profile.id = "lut:gpu-test-hdr-clip-p3".into();
+    check_hdr("HDR colours outside a wider clipping table's space", &vivid, &with_lut, &s, &req, true);
     // a profile made for SDR only: the photo's darkening vignette darkens the range up to SDR white and keeps the
     // headroom above it (`VIG_KEEP`), in each style
     // (a look that changes the photo, at Amount 100: an empty one, or one at 0 %, isn't in the render at all, and being
