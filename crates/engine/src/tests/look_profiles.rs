@@ -3159,3 +3159,103 @@ fn a_paced_folder_read_counts_kept_profiles_when_it_commits() {
     let _ = std::fs::remove_dir_all(&src);
     let _ = std::fs::remove_dir_all(&lib);
 }
+
+/// The other app's sidecar naming "Their Profile" beside its own settings (an exposure and grain of its own).
+fn their_sidecar() -> String {
+    preset_naming_mb1("FEEDFACE").replace(r#"crs:Name="mb1 profile""#, r#"crs:Name="Their Profile""#)
+}
+
+/// The library at `lib` reopened after its snapshot was stamped `version` (a library a build of that format wrote;
+/// the fields it would not have are absent or empty here).
+fn reopened_at(s: Session, lib: &Path, version: u32) -> Session {
+    let mut s = s;
+    s.persist().unwrap();
+    s.close_library().unwrap();
+    drop(s);
+    let snap = lib.join(lightcraft_catalog::journal::SNAPSHOT);
+    let mut v: Value = serde_json::from_slice(&std::fs::read(&snap).unwrap()).unwrap();
+    v["version"] = json!(version);
+    std::fs::write(&snap, serde_json::to_vec(&v).unwrap()).unwrap();
+    let mut s = Session::new().with_fs();
+    assert_eq!(s.open_library(lib, false).unwrap().upgraded_from, Some(version));
+    s
+}
+
+/// A photo of a library from before the profile at a sidecar read was recorded (format 23): the other app's sidecar
+/// was read into it with no record, as such a build read it. Returns the session, the photo and its profile then.
+fn read_before_the_record_existed(src: &Path, lib: &Path) -> (Session, lightcraft_catalog::PhotoId, String) {
+    super::xmp::write_jpeg(&src.join("photo.jpg"), None);
+    let mut s = Session::new().with_fs();
+    s.open_library(lib, false).unwrap();
+    s.execute("library.import", &json!({"paths": [src.join("photo.jpg").to_string_lossy()]})).unwrap();
+    let photo = s.catalog.photos().next().unwrap().id;
+    s.execute("library.select", &json!({"ids": [photo.0]})).unwrap();
+    std::fs::write(src.join("photo.xmp"), their_sidecar()).unwrap();
+    s.execute("photo.readMetadataFromFile", &json!({})).unwrap();
+    s.apply_system(lightcraft_catalog::Op::SetSidecarReadProfile { id: photo, profile: None }).unwrap();
+    let at_read = s.develop_of(photo).unwrap().profile.id.clone();
+    (s, photo, at_read)
+}
+
+fn another_profile(id: &str) -> &'static str {
+    if id == "lc.vivid" { "lc.color" } else { "lc.vivid" }
+}
+
+/// A library from before the record (format 22): the other app's sidecar was read, the photo was given another
+/// profile in that build, and the library was then upgraded. The first save removes the reference, which names a
+/// profile the photo no longer uses: the photo's History shows the profile it had at the read. Before, the save kept
+/// it with no read recorded (and a record made at the upgrade held the profile changed already).
+#[test]
+fn a_profile_change_before_the_upgrade_removes_a_foreign_look_reference() {
+    let (src, lib) = (temp_dir("foreignlook-preupgrade"), temp_dir("foreignlook-preupgrade-lib"));
+    let (mut s, photo, at_read) = read_before_the_record_existed(&src, &lib);
+    s.execute("develop.profile", &json!({"id": another_profile(&at_read), "amount": 100})).unwrap();
+    // (an edit made after the profile change does not hide the read)
+    s.execute("develop.merge", &json!({"settings": {"light": {"contrast": 12}}})).unwrap();
+    let mut s = reopened_at(s, &lib, 22);
+    assert_eq!(s.catalog.photo(photo).unwrap().sidecar_read_profile, None, "no record");
+    s.save_sidecar(photo).unwrap();
+    assert_eq!(sidecar_look_on_disk(&s, photo), None, "the photo no longer uses the profile the reference stood beside");
+    let _ = std::fs::remove_dir_all(&src);
+    let _ = std::fs::remove_dir_all(&lib);
+}
+
+/// The same library with the profile left as it was at the read: a save (a rating) keeps the other app's reference.
+#[test]
+fn a_save_without_a_profile_change_keeps_a_foreign_look_reference_read_before_the_record() {
+    let (src, lib) = (temp_dir("foreignlook-prekeep"), temp_dir("foreignlook-prekeep-lib"));
+    let (s, photo, _) = read_before_the_record_existed(&src, &lib);
+    let mut s = reopened_at(s, &lib, 22);
+    s.execute("library.select", &json!({"ids": [photo.0]})).unwrap();
+    s.execute("photo.increaseRating", &json!({})).unwrap();
+    s.save_sidecar(photo).unwrap();
+    let kept = sidecar_look_on_disk(&s, photo);
+    assert_eq!(kept.as_ref().and_then(|l| l["name"].as_str()), Some("Their Profile"), "kept: {kept:?}");
+    let _ = std::fs::remove_dir_all(&src);
+    let _ = std::fs::remove_dir_all(&lib);
+}
+
+/// A sidecar the other app wrote after the photo's last read, never read here (no record, as documented): a save after
+/// a profile change keeps its reference, in an upgraded library too, since no History step holds its settings. Before,
+/// a record made for every file photo at the upgrade made the save take the change for one made since a read.
+#[test]
+fn a_sidecar_that_appeared_after_the_last_read_keeps_its_look_reference() {
+    let (src, lib) = (temp_dir("foreignlook-later"), temp_dir("foreignlook-later-lib"));
+    super::xmp::write_jpeg(&src.join("photo.jpg"), None);
+    let mut s = Session::new().with_fs();
+    s.open_library(&lib, false).unwrap();
+    s.execute("library.import", &json!({"paths": [src.join("photo.jpg").to_string_lossy()]})).unwrap();
+    let photo = s.catalog.photos().next().unwrap().id;
+    s.execute("library.select", &json!({"ids": [photo.0]})).unwrap();
+    let first = s.develop_of(photo).unwrap().profile.id.clone();
+    s.execute("develop.profile", &json!({"id": another_profile(&first), "amount": 100})).unwrap();
+    let mut s = reopened_at(s, &lib, 22);
+    std::fs::write(src.join("photo.xmp"), their_sidecar()).unwrap();
+    s.execute("library.select", &json!({"ids": [photo.0]})).unwrap();
+    s.execute("develop.profile", &json!({"id": first, "amount": 100})).unwrap();
+    s.save_sidecar(photo).unwrap();
+    let kept = sidecar_look_on_disk(&s, photo);
+    assert_eq!(kept.as_ref().and_then(|l| l["name"].as_str()), Some("Their Profile"), "kept: {kept:?}");
+    let _ = std::fs::remove_dir_all(&src);
+    let _ = std::fs::remove_dir_all(&lib);
+}

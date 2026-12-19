@@ -1150,8 +1150,11 @@ pub(crate) struct ProfileAtSave<'a> {
     /// The profile the photo had when another app's sidecar (one without develop settings of ours) was last read into
     /// it, as recorded then ([`lightcraft_catalog::Photo::sidecar_read_profile`], [`merge_into`]): our read never
     /// applies the other app's reference. `None` when no such read is recorded (the sidecar appeared after the
-    /// photo's last read and save, or the photo was catalogued before the record existed).
+    /// photo's last read and save, or the photo was catalogued before the record existed: then [`Self::unrecorded`]).
     pub at_read: Option<&'a str>,
+    /// With no read recorded, the photo (and how its sidecars' face regions are read), whose History may still show
+    /// the read of a library from before the record existed ([`unrecorded_read_profile`]).
+    pub unrecorded: Option<(&'a Photo, lightcraft_meta::RegionFrame)>,
     /// The imported profiles, which the other app's reference is resolved against
     /// ([`crate::profile_refs::resolve`]).
     pub luts: &'a [crate::cmd::lut_profiles::LutProfile],
@@ -1164,9 +1167,12 @@ pub(crate) struct ProfileAtSave<'a> {
 /// of ours, the photo's first save after the other app's sidecar was read), the photo has another profile now than
 /// the one it had when the sidecar was read ([`ProfileAtSave::at_read`]) and than the one the reference resolves to
 /// here. Otherwise the reference is another app's, which our read never applied, and the photo's profile is the one
-/// it had beside it: a save that doesn't change the profile (a rating) keeps it. With no read recorded there is no
-/// change to tell, and the reference is kept.
+/// it had beside it: a save that doesn't change the profile (a rating) keeps it. With no read recorded, the profile at
+/// the read is the one the photo's History shows for it ([`unrecorded_read_profile`]: a library from before the record
+/// existed); with none shown there is no change to tell (the sidecar appeared or changed after the photo's last read),
+/// and the reference is kept.
 fn look_reference_replaced(old: &str, fresh: &str, profile: &ProfileAtSave) -> bool {
+    let old_text = old.strip_prefix('\u{feff}').unwrap_or(old);
     let parse = |t: &str| lightcraft_meta::parse_xmp(t.strip_prefix('\u{feff}').unwrap_or(t)).ok();
     let Some(old) = parse(old) else { return true };
     let Some(fresh) = parse(fresh) else { return true };
@@ -1184,7 +1190,8 @@ fn look_reference_replaced(old: &str, fresh: &str, profile: &ProfileAtSave) -> b
         // the other app's settings and reference, which our read never applied: theirs while the photo keeps the
         // profile it had when they were read (or is given the one the reference names here)
         (None, Some(Some(now))) => {
-            let Some(at_read) = profile.at_read else { return false };
+            let unrecorded = || profile.unrecorded.and_then(|(p, frame)| unrecorded_read_profile(p, old_text, frame, profile.luts));
+            let Some(at_read) = profile.at_read.map(str::to_string).or_else(unrecorded) else { return false };
             let named = match crate::profile_refs::resolve(&look, profile.luts) {
                 crate::profile_refs::Resolved::Imported(id) | crate::profile_refs::Resolved::BuiltIn(id) => Some(id),
                 crate::profile_refs::Resolved::OtherAppBuiltIn | crate::profile_refs::Resolved::NotImported => None,
@@ -1195,6 +1202,40 @@ fn look_reference_replaced(old: &str, fresh: &str, profile: &ProfileAtSave) -> b
         (None, _) => false,
         (Some(_), None) => true,
     }
+}
+
+/// The profile photo `p` had when the other app's sidecar `old` (no develop settings of ours) was read into it, for a
+/// photo with no read recorded ([`lightcraft_catalog::Photo::sidecar_read_profile`]): a library from before the
+/// record existed (format 23) read sidecars without it. Our read applies the sidecar's develop settings and never its
+/// profile, and the photo's History records the settings it gave: the latest run of steps (up to the one the photo is
+/// at) that hold the sidecar's settings (reading it again would change nothing) starts at the read, or, when the read
+/// changed no setting, at the oldest step that already held them, and that step's profile is the one the photo had
+/// beside the sidecar. `None` when no step holds them (the sidecar was never read as it is: it appeared or changed
+/// after the photo's last read), when the sidecar carries no develop settings to tell by, or when the photo has no
+/// History: the reference is then kept, as with no read recorded.
+fn unrecorded_read_profile(
+    p: &Photo,
+    old: &str,
+    frame: lightcraft_meta::RegionFrame,
+    luts: &[crate::cmd::lut_profiles::LutProfile],
+) -> Option<String> {
+    let sc = parse_sidecar_with(old, crate::crs::Target::for_photo(p), frame).ok()?;
+    sc.develop.as_ref()?;
+    // (one copy, without its History, that each step's settings are put on)
+    let mut q = Photo { history: Vec::new(), ..p.clone() };
+    let mut holds = |settings: &Arc<DevelopSettings>| {
+        q.develop = Arc::clone(settings);
+        !merge_develop(&mut q, &sc, luts, "").develop
+    };
+    let steps = p.history.get(..=p.history_index()?)?;
+    let latest = steps.iter().rposition(|step| holds(&step.settings))?;
+    let mut read = latest;
+    while let Some(before) = read.checked_sub(1)
+        && steps.get(before).is_some_and(|step| holds(&step.settings))
+    {
+        read = before;
+    }
+    steps.get(read).map(|step| step.settings.profile.id.clone())
 }
 
 /// Write `data` to `path` atomically: a temp file next to it, synced, then renamed over it.
@@ -1829,8 +1870,12 @@ impl Session {
         let err = |e: std::io::Error| EngineError::Other(format!("{}: {e}", path.display()));
         let (gps_owned, captured_owned) = (self.gps_edited.contains(&id), self.captured_edited.contains(&id));
         let read = p.sidecar_read_profile.is_some();
-        let profile =
-            ProfileAtSave { known: self.profile_reference_known(&p.develop), at_read: p.sidecar_read_profile.as_deref(), luts: &self.lut_profiles };
+        let profile = ProfileAtSave {
+            known: self.profile_reference_known(&p.develop),
+            at_read: p.sidecar_read_profile.as_deref(),
+            unrecorded: Some((p, self.xmp.region_frame)),
+            luts: &self.lut_profiles,
+        };
         let (data, merged, backup) =
             sidecar_contents(&path, self.sidecar_packet_of(p), &(self.clock)(), gps_owned, captured_owned, &profile).map_err(err)?;
         write_atomic(&path, data.as_bytes()).map_err(err)?;
@@ -2438,8 +2483,15 @@ mod tests {
         std::fs::write(&path, &old).unwrap();
         let fresh = lightcraft_meta::write_xmp_lc(&lightcraft_meta::Metadata { rating: Some(3), ..Default::default() }, &[("settings", "{}")]);
         assert!(
-            super::sidecar_contents(&path, fresh, "t", false, false, &super::ProfileAtSave { known: true, at_read: Some("lc.color"), luts: &[] })
-                .is_err()
+            super::sidecar_contents(
+                &path,
+                fresh,
+                "t",
+                false,
+                false,
+                &super::ProfileAtSave { known: true, at_read: Some("lc.color"), unrecorded: None, luts: &[] }
+            )
+            .is_err()
         );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), old);
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "no backup was made");
@@ -2461,7 +2513,7 @@ mod tests {
             "t",
             false,
             false,
-            &super::ProfileAtSave { known: true, at_read: Some("lc.color"), luts: &[] },
+            &super::ProfileAtSave { known: true, at_read: Some("lc.color"), unrecorded: None, luts: &[] },
         )
         .unwrap();
         assert!(!merged && data == fresh);
@@ -2484,8 +2536,15 @@ mod tests {
         std::fs::write(&path, &old).unwrap();
         let fresh = lightcraft_meta::write_xmp_lc(&lightcraft_meta::Metadata { rating: Some(3), ..Default::default() }, &[("settings", "{}")]);
         assert!(
-            super::sidecar_contents(&path, fresh, "t", false, false, &super::ProfileAtSave { known: true, at_read: Some("lc.color"), luts: &[] })
-                .is_err()
+            super::sidecar_contents(
+                &path,
+                fresh,
+                "t",
+                false,
+                false,
+                &super::ProfileAtSave { known: true, at_read: Some("lc.color"), unrecorded: None, luts: &[] }
+            )
+            .is_err()
         );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), old);
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "no backup was made");

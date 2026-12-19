@@ -127,7 +127,7 @@ fn v9_catalog_with_inline_grids_loads_and_is_upgraded() {
     m.set(SNAPSHOT, format!("{{\"format\":\"lightcraft-catalog\",\"version\":9,\"seq\":2,\"catalog\":{body}}}\n").into_bytes());
     let (_, loaded, report) = open(&m);
     assert_eq!((report.replayed, report.upgraded_from), (0, Some(9)));
-    assert_eq!(loaded.to_snapshot(), crate::tests_format_version::upgraded(live).to_snapshot());
+    assert_eq!(loaded.to_snapshot(), live.to_snapshot());
     // rewritten in this format before anything is appended, with the grid once
     assert_eq!(snapshot_version(&m), u64::from(VERSION));
     let rewritten_bytes = m.get(SNAPSHOT).unwrap();
