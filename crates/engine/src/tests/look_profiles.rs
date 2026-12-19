@@ -1435,8 +1435,9 @@ fn made_for(name: &str, group: &str, camera: &str) -> String {
         .replace(r#"crs:CameraModelRestriction="""#, &format!(r#"crs:CameraModelRestriction="{camera}""#))
 }
 
-/// A zip entry that can't be unpacked (a damaged compressed stream) fails the zip: both readers of a profile import
-/// (`.cube` files and profile XMP files) report it, once, instead of passing the zip over as if it were empty.
+/// A zip entry that can't be unpacked (a damaged compressed stream) is reported, once for both readers of a profile
+/// import (`.cube` files and profile XMP files), and the zip's other profiles are still imported. Through Import Presets
+/// the same: the good profile and the presets beside it are imported, the damaged entry is a failed row.
 #[test]
 fn a_zip_entry_that_cant_be_unpacked_is_reported() {
     let src = temp_dir("zipinflate");
@@ -1451,8 +1452,29 @@ fn a_zip_entry_that_cant_be_unpacked_is_reported() {
     let r = s.execute("profile.import", &json!({"paths": [path.to_string_lossy()]})).unwrap();
     let failed = r["failed"].as_array().unwrap();
     assert_eq!(failed.len(), 1, "reported once: {r}");
-    assert_eq!(failed[0][0], "inflate", "{r}");
+    assert_eq!(failed[0][0], "damaged", "{r}");
     assert!(failed[0][1].as_str().is_some_and(|e| e.contains("damaged.xmp")), "the entry is named: {r}");
+    assert_eq!(r["imported"].as_array().map(Vec::len), Some(1), "the good profile is imported: {r}");
+    // Import Presets: a pack of two presets, the profile and the damaged entry
+    let preset = |n: &str| preset_naming_mb1(UUID).replace("mb1 preset", n).replace("77AA77AA", &format!("{n:0>8}"));
+    let (one, two) = (preset("One"), preset("Two"));
+    let entries: [(&str, &[u8]); 4] = [
+        (name, look.as_bytes()),
+        ("Inflate Pack/good.xmp", look.as_bytes()),
+        ("Inflate Pack/one.xmp", one.as_bytes()),
+        ("Inflate Pack/two.xmp", two.as_bytes()),
+    ];
+    let mut zip = crate::preset_import::tests::zip(&entries, true);
+    zip[30 + name.len()] = 0xFF;
+    std::fs::write(&path, zip).unwrap();
+    let mut s = Session::with_demo();
+    let r = s.execute("preset.import", &json!({"paths": [path.to_string_lossy()]})).unwrap();
+    let names: Vec<&str> = r["imported"].as_array().unwrap().iter().filter_map(|i| i["name"].as_str()).collect();
+    assert_eq!(names, ["One", "Two"], "{r}");
+    assert_eq!(r["lookProfiles"][0]["name"], "Inflate Good", "{r}");
+    let failed = r["failed"].as_array().unwrap();
+    assert_eq!(failed.len(), 1, "{r}");
+    assert!(failed[0][0].as_str().is_some_and(|f| f.ends_with("inflate.zip/Inflate Pack/damaged.xmp")), "{r}");
     let _ = std::fs::remove_dir_all(&src);
 }
 

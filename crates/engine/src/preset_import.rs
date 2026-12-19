@@ -34,21 +34,33 @@ pub const MAX_ZIP_ENTRY: usize = 256 << 20;
 /// The most a whole preset zip may hold unpacked.
 pub const MAX_ZIP_TOTAL: usize = 1 << 30;
 
-/// The files of a zip archive: (path inside the archive, bytes). Stored and deflated entries;
-/// directories, macOS resource forks and hidden files are skipped. An entry that unpacks past
-/// [`MAX_ZIP_ENTRY`], or an archive past [`MAX_ZIP_TOTAL`], is an error (a zip bomb would make
-/// the allocation fail, which ends the app).
-pub fn read_zip(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
+/// What a zip archive held ([`read_zip`]).
+#[derive(Debug, Default)]
+pub struct ZipMembers {
+    /// The members unpacked: (path inside the archive, bytes).
+    pub files: Vec<(String, Vec<u8>)>,
+    /// The members that couldn't be unpacked (a bad local header, data cut short, more than they state or than the
+    /// limits allow, a compression method we don't read): (path inside the archive, reason). Each is a failure of its
+    /// own, reported by the reader that would have read it, next to what the other members gave.
+    pub failed: Vec<(String, String)>,
+}
+
+/// The files of a zip archive: stored and deflated members; directories, macOS resource forks and
+/// hidden files are skipped. A member that unpacks past [`MAX_ZIP_ENTRY`], or past what is left of
+/// [`MAX_ZIP_TOTAL`] for the archive, is refused (a zip bomb would make the allocation fail, which
+/// ends the app): it is one of [`ZipMembers::failed`], as is any member that can't be unpacked, and the
+/// others are still read. Only an archive whose central directory can't be read is an error.
+pub fn read_zip(bytes: &[u8]) -> Result<ZipMembers, String> {
     read_zip_limited(bytes, MAX_ZIP_ENTRY, MAX_ZIP_TOTAL)
 }
 
-pub(crate) fn read_zip_limited(bytes: &[u8], max_entry: usize, max_total: usize) -> Result<Vec<(String, Vec<u8>)>, String> {
+pub(crate) fn read_zip_limited(bytes: &[u8], max_entry: usize, max_total: usize) -> Result<ZipMembers, String> {
     read_zip_spending(bytes, max_entry, max_total, &mut 0)
 }
 
-/// [`read_zip_limited`] that adds to `spent` the bytes of each entry as it is unpacked, so they
-/// are counted when a later entry fails; an entry that fails for size spends its whole limit.
-pub(crate) fn read_zip_spending(bytes: &[u8], max_entry: usize, max_total: usize, spent: &mut usize) -> Result<Vec<(String, Vec<u8>)>, String> {
+/// [`read_zip_limited`] that adds to `spent` the bytes of each member as it is unpacked, so they
+/// are counted when a later member fails; a member that fails for size spends its whole limit.
+pub(crate) fn read_zip_spending(bytes: &[u8], max_entry: usize, max_total: usize, spent: &mut usize) -> Result<ZipMembers, String> {
     let u16_at = |o: usize| bytes.get(o..o.checked_add(2)?).map(|b| u16::from_le_bytes([b[0], b[1]]) as usize);
     let u32_at = |o: usize| bytes.get(o..o.checked_add(4)?).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
     // offsets from the file, added up without overflowing (a 32-bit build reads them too)
@@ -58,9 +70,10 @@ pub(crate) fn read_zip_spending(bytes: &[u8], max_entry: usize, max_total: usize
     let eocd = (tail..bytes.len().saturating_sub(21)).rev().find(|&i| bytes[i..].starts_with(b"PK\x05\x06")).ok_or("not a zip file")?;
     let count = u16_at(eocd + 10).ok_or("bad zip")?;
     let mut at = u32_at(eocd + 16).ok_or("bad zip")?;
-    let mut out = Vec::new();
+    let mut out = ZipMembers::default();
     let total = spent;
     for _ in 0..count {
+        // (the central directory lists the members: without it, none can be found)
         if !bytes.get(at..).is_some_and(|b| b.starts_with(b"PK\x01\x02")) {
             return Err("bad zip central directory".into());
         }
@@ -77,48 +90,61 @@ pub(crate) fn read_zip_spending(bytes: &[u8], max_entry: usize, max_total: usize
         if skip {
             continue;
         }
-        if !bytes.get(local..).is_some_and(|b| b.starts_with(b"PK\x03\x04")) {
-            return Err(format!("{name}: bad local header"));
+        let limit = max_entry.min(max_total.saturating_sub(*total));
+        // a member that can't be unpacked is that member's failure: the others are still read
+        match unpack_member(bytes, local, csize, usize_, method, limit, total) {
+            Ok(content) => {
+                *total = total.saturating_add(content.len());
+                out.files.push((name, content));
+            }
+            Err(e) => out.failed.push((name, e)),
         }
-        let data_at = add(add(add(local, 30)?, u16_at(add(local, 26)?).ok_or("bad zip")?)?, u16_at(add(local, 28)?).ok_or("bad zip")?)?;
-        let data = bytes.get(data_at..add(data_at, csize)?).ok_or_else(|| format!("{name}: truncated"))?;
-        let left = max_total.saturating_sub(*total);
-        let limit = max_entry.min(left);
-        let too_big = || format!("{name}: unpacks to more than {} MB, too much for a preset", limit >> 20);
-        let content = match method {
-            0 if data.len() > limit => {
-                *total = total.saturating_add(limit);
-                return Err(too_big());
-            }
-            0 => data.to_vec(),
-            8 => {
-                // the entry's own stated size, with slack, caps the inflate below `limit`
-                let cap = usize_.max(1).saturating_mul(2).saturating_add(1024);
-                match miniz_oxide::inflate::decompress_to_vec_with_limit(data, cap.min(limit)) {
-                    Ok(v) => v,
-                    Err(e) if matches!(e.status, miniz_oxide::inflate::TINFLStatus::HasMoreOutput) && cap < limit => {
-                        // not over the budget: only what was unpacked is spent
-                        *total = total.saturating_add(e.output.len());
-                        return Err(format!("{name}: unpacks to more than its stated size"));
-                    }
-                    Err(e) if matches!(e.status, miniz_oxide::inflate::TINFLStatus::HasMoreOutput) => {
-                        // past the budget (or the entry limit): its whole limit is spent
-                        *total = total.saturating_add(limit);
-                        return Err(too_big());
-                    }
-                    Err(e) => {
-                        // what a corrupt stream unpacked before failing was still unpacked: charge it
-                        *total = total.saturating_add(e.output.len());
-                        return Err(format!("{name}: {:?}", e.status));
-                    }
-                }
-            }
-            m => return Err(format!("{name}: unsupported compression method {m}")),
-        };
-        *total = total.saturating_add(content.len());
-        out.push((name, content));
     }
     Ok(out)
+}
+
+/// Unpack the member whose local header is at `local` (`csize` bytes packed, `stated` unpacked by its own word, with
+/// compression `method`) within `limit` bytes. On a failure, adds to `total` what was unpacked before it (all of
+/// `limit` when the member is too large), so the budget it shares with the archive's other members is spent the same.
+fn unpack_member(bytes: &[u8], local: usize, csize: usize, stated: usize, method: usize, limit: usize, total: &mut usize) -> Result<Vec<u8>, String> {
+    let u16_at = |o: usize| bytes.get(o..o.checked_add(2)?).map(|b| u16::from_le_bytes([b[0], b[1]]) as usize);
+    let add = |a: usize, b: usize| a.checked_add(b).ok_or("bad local header");
+    if !bytes.get(local..).is_some_and(|b| b.starts_with(b"PK\x03\x04")) {
+        return Err("bad local header".into());
+    }
+    let data_at = add(add(add(local, 30)?, u16_at(add(local, 26)?).ok_or("bad local header")?)?, u16_at(add(local, 28)?).ok_or("bad local header")?)?;
+    let data = bytes.get(data_at..add(data_at, csize)?).ok_or("truncated")?;
+    let too_big = || format!("unpacks to more than {} MB, too much for a preset", limit >> 20);
+    match method {
+        0 if data.len() > limit => {
+            *total = total.saturating_add(limit);
+            Err(too_big())
+        }
+        0 => Ok(data.to_vec()),
+        8 => {
+            // the member's own stated size, with slack, caps the inflate below `limit`
+            let cap = stated.max(1).saturating_mul(2).saturating_add(1024);
+            match miniz_oxide::inflate::decompress_to_vec_with_limit(data, cap.min(limit)) {
+                Ok(v) => Ok(v),
+                Err(e) if matches!(e.status, miniz_oxide::inflate::TINFLStatus::HasMoreOutput) && cap < limit => {
+                    // not over the budget: only what was unpacked is spent
+                    *total = total.saturating_add(e.output.len());
+                    Err("unpacks to more than its stated size".into())
+                }
+                Err(e) if matches!(e.status, miniz_oxide::inflate::TINFLStatus::HasMoreOutput) => {
+                    // past the budget (or the member limit): its whole limit is spent
+                    *total = total.saturating_add(limit);
+                    Err(too_big())
+                }
+                Err(e) => {
+                    // what a corrupt stream unpacked before failing was still unpacked: charge it
+                    *total = total.saturating_add(e.output.len());
+                    Err(format!("{:?}", e.status))
+                }
+            }
+        }
+        m => Err(format!("unsupported compression method {m}")),
+    }
 }
 
 // ------------------------------------------------------------------------------- Lua tables
@@ -658,7 +684,17 @@ fn read(
             let mut errors = Vec::new();
             let profiles_before = profiles.len();
             let mut local = false;
-            let entries = read_zip(bytes)?;
+            let ZipMembers { files: entries, failed: unpacked_not } = read_zip(bytes)?;
+            // a member that couldn't be unpacked, of a kind read here, is a damaged entry like one that can't be read
+            // (a mask effect's too: which reader it is for can't be told without its bytes)
+            for (inner, e) in unpacked_not {
+                let iext = Path::new(&inner).extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+                let read_here =
+                    PRESET_EXTS.contains(&iext.as_str()) || iext == crate::presets::LCPRESET_EXT || iext == crate::cmd::mask_effect_files::EFFECT_EXT;
+                if read_here && iext != "zip" {
+                    errors.push((inner, e));
+                }
+            }
             // what the archive's entries left of the unpack budget: the Luminar packs inside it
             // (archives themselves) unpack within it, not each with a budget of its own
             let mut budget = MAX_ZIP_TOTAL.saturating_sub(entries.iter().map(|(_, d)| d.len()).sum());
@@ -971,8 +1007,9 @@ text]], z = ZSTR "loc" }"#,
         let cd = lying.windows(4).position(|w| w == b"PK\x01\x02").unwrap();
         lying[cd + 24..cd + 28].copy_from_slice(&1u32.to_le_bytes());
         let mut spent = 0;
-        let e = read_zip_spending(&lying, 1 << 20, 1 << 20, &mut spent).unwrap_err();
-        assert!(e.contains("stated size"), "{e}");
+        let z = read_zip_spending(&lying, 1 << 20, 1 << 20, &mut spent).unwrap();
+        assert!(z.files.is_empty(), "{z:?}");
+        assert!(z.failed[0].1.contains("stated size"), "{z:?}");
         assert!(spent > 0 && spent <= 2048, "{spent}");
     }
 
@@ -982,25 +1019,35 @@ text]], z = ZSTR "loc" }"#,
         let zeros = vec![0u8; 3 << 20];
         let z = zip(&[("Pack/huge.xmp", &zeros)], true);
         assert!(z.len() < 64 << 10, "a small archive: {} bytes", z.len());
-        let e = read_zip_limited(&z, 1 << 20, 1 << 30).unwrap_err();
-        assert!(e.contains("Pack/huge.xmp") && e.contains("more than 1 MB"), "{e}");
-        // the whole archive counts too
+        let r = read_zip_limited(&z, 1 << 20, 1 << 30).unwrap();
+        assert!(r.files.is_empty(), "{r:?}");
+        assert_eq!(r.failed[0].0, "Pack/huge.xmp");
+        assert!(r.failed[0].1.contains("more than 1 MB"), "{r:?}");
+        // the whole archive counts too: the member past what is left is refused, the first is read
         let two = zip(&[("a.xmp", &zeros[..1 << 20]), ("b.xmp", &zeros[..1 << 20])], true);
-        assert!(read_zip_limited(&two, 2 << 20, (3 << 20) / 2).is_err());
-        assert_eq!(read_zip_limited(&two, 2 << 20, 3 << 20).unwrap().len(), 2);
+        let r = read_zip_limited(&two, 2 << 20, (3 << 20) / 2).unwrap();
+        assert_eq!((r.files.len(), r.failed.len()), (1, 1), "{:?}", r.failed);
+        assert_eq!(r.failed[0].0, "b.xmp");
+        assert_eq!(read_zip_limited(&two, 2 << 20, 3 << 20).unwrap().files.len(), 2);
         // and stored entries
         let stored = zip(&[("s.xmp", &zeros[..2 << 20])], false);
-        assert!(read_zip_limited(&stored, 1 << 20, 1 << 30).is_err());
+        assert_eq!(read_zip_limited(&stored, 1 << 20, 1 << 30).unwrap().failed.len(), 1);
         // the size an entry states (here 4 GB) no longer sets how much may be unpacked
         let mut lying = zip(&[("a.xmp", b"<x:xmpmeta/>")], true);
         let cd = lying.windows(4).position(|w| w == b"PK\x01\x02").unwrap();
         lying[cd + 24..cd + 28].copy_from_slice(&u32::MAX.to_le_bytes());
-        assert_eq!(read_zip(&lying).unwrap()[0].1, b"<x:xmpmeta/>");
+        assert_eq!(read_zip(&lying).unwrap().files[0].1, b"<x:xmpmeta/>");
         // offsets near the top of a u32 are an error, not an overflow
         let mut far = zip(&[("a.xmp", b"x")], false);
         let cd = far.windows(4).position(|w| w == b"PK\x01\x02").unwrap();
         far[cd + 42..cd + 46].copy_from_slice(&u32::MAX.to_le_bytes());
-        assert!(read_zip(&far).is_err());
+        let r = read_zip(&far).unwrap();
+        assert!(r.files.is_empty() && r.failed.len() == 1, "{r:?}");
+        // a central directory that can't be read fails the archive
+        let mut cut = zip(&[("a.xmp", b"x")], false);
+        let cd = cut.windows(4).position(|w| w == b"PK\x01\x02").unwrap();
+        cut[cd] = b'X';
+        assert!(read_zip(&cut).is_err());
     }
 
     #[test]
@@ -1035,6 +1082,30 @@ text]], z = ZSTR "loc" }"#,
         assert_eq!(read_presets_and_profiles("pack.zip", &z, None).entry_errors.len(), 1);
         let only_broken = zip(&[("Pack/Broken.lrtemplate", b"not a template")], true);
         assert!(read_presets("broken.zip", &only_broken, None).unwrap_err().contains("Broken.lrtemplate"));
+    }
+
+    /// A member that can't be unpacked (here: cut short, its data running past the end of the archive's members) is a
+    /// failure of its own: the zip's other presets are read, and the member is named with its reason. Only an archive
+    /// whose members can't be listed fails whole. Before, the one member lost every preset of the zip.
+    #[test]
+    fn a_member_that_cant_be_unpacked_loses_only_itself() {
+        let mut z = zip(&[("Pack/A.xmp", XMP.as_bytes()), ("Pack/Cut.xmp", XMP.as_bytes()), ("Pack/B.xmp", XMP.as_bytes())], true);
+        // the second member's packed size, in the central directory, runs past the end of the file
+        let cd = z.windows(4).enumerate().filter(|(_, w)| *w == b"PK\x01\x02").map(|(i, _)| i).nth(1).unwrap();
+        z[cd + 20..cd + 24].copy_from_slice(&(u32::MAX >> 1).to_le_bytes());
+        let r = read_zip(&z).unwrap();
+        let names: Vec<&str> = r.files.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, ["Pack/A.xmp", "Pack/B.xmp"]);
+        assert_eq!(r.failed, [("Pack/Cut.xmp".to_string(), "truncated".to_string())]);
+        let read = read_presets_and_profiles("pack.zip", &z, None);
+        assert_eq!(read.presets.unwrap().len(), 2, "both good presets are read");
+        assert_eq!(read.entry_errors, [("Pack/Cut.xmp".to_string(), "truncated".to_string())]);
+        // a member of a kind no reader here takes is passed over, as when it unpacks
+        let mut z = zip(&[("Pack/A.xmp", XMP.as_bytes()), ("Pack/readme.txt", b"thanks")], false);
+        let cd = z.windows(4).enumerate().filter(|(_, w)| *w == b"PK\x01\x02").map(|(i, _)| i).nth(1).unwrap();
+        z[cd + 10] = 14; // a compression method we don't read
+        let read = read_presets_and_profiles("pack.zip", &z, None);
+        assert_eq!((read.presets.unwrap().len(), read.entry_errors.len()), (1, 0));
     }
 
     #[test]

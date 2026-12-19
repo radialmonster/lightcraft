@@ -304,7 +304,8 @@ pub(super) fn zip_effects(
 pub fn found_in(file: &str, bytes: &[u8], dir_group: Option<String>, out: &mut Vec<Found>, failed: &mut Vec<(String, String)>) -> bool {
     let dir = std::path::Path::new(file).parent().map(|d| d.to_string_lossy().to_string()).unwrap_or_default();
     if ext_of(file) == "zip" {
-        let Ok(entries) = read_zip(bytes) else { return false };
+        // (a member that can't be unpacked is reported by the preset reader, which reads the zip too)
+        let Ok(entries) = read_zip(bytes).map(|z| z.files) else { return false };
         let mut take_effect = zip_effects(file, dir_group, out, failed);
         let mut any = false;
         for (inner, data) in entries {

@@ -500,9 +500,19 @@ fn cube_files(paths: &[String]) -> (Vec<(String, String, Option<String>)>, Vec<V
                     continue;
                 }
             };
-            // an entry that can't be unpacked fails the zip: reported, never passed over as empty
+            // a zip whose members can't be listed is reported, never passed over as empty; a member that can't be
+            // unpacked is reported on its own (a `.cube` or profile XMP one: what this command reads; here, once for
+            // both halves) and the others are still read
             let entries = match crate::preset_import::read_zip(&b) {
-                Ok(e) => e,
+                Ok(z) => {
+                    for (inner, e) in z.failed {
+                        let ip = Path::new(&inner);
+                        if ip.extension().is_some_and(|x| x.eq_ignore_ascii_case("cube") || x.eq_ignore_ascii_case("xmp")) {
+                            failed.push(json!([stem(ip), format!("{inner}: {e}")]));
+                        }
+                    }
+                    z.files
+                }
                 Err(e) => {
                     failed.push(json!([stem(path), e]));
                     failed_zips.insert(p.clone());
