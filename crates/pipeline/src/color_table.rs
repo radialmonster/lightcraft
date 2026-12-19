@@ -109,6 +109,53 @@ impl TableTransfer {
         e.copysign(v)
     }
 
+    /// [`Self::encode`] in `f32`, as a render applies a table that extends its space per pixel ([`ExtendSpace`]; the
+    /// GPU's `table_enc` in `finish.wgsl` is the same).
+    pub fn encode_f32(self, v: f32) -> f32 {
+        let a = v.abs();
+        let e = match self {
+            TableTransfer::Srgb => lightcraft_color::transfer::linear_to_srgb(a),
+            TableTransfer::Gamma18 => a.powf(1.0 / 1.8),
+            TableTransfer::Gamma22 => a.powf(256.0 / 563.0),
+            TableTransfer::Rec2020 => {
+                if a < 0.018 {
+                    4.5 * a
+                } else {
+                    1.099 * a.powf(0.45) - 0.099
+                }
+            }
+        };
+        e.copysign(v)
+    }
+
+    /// [`Self::decode`] in `f32` (the GPU's `table_dec`).
+    pub fn decode_f32(self, e: f32) -> f32 {
+        let a = e.abs();
+        let v = match self {
+            TableTransfer::Srgb => lightcraft_color::transfer::srgb_to_linear(a),
+            TableTransfer::Gamma18 => a.powf(1.8),
+            TableTransfer::Gamma22 => a.powf(563.0 / 256.0),
+            TableTransfer::Rec2020 => {
+                if a < 0.081 {
+                    a / 4.5
+                } else {
+                    ((a + 0.099) / 1.099).powf(1.0 / 0.45)
+                }
+            }
+        };
+        v.copysign(e)
+    }
+
+    /// The curve's number on the GPU (`LUT_TRC`: 0 sRGB, 1 gamma 1.8, 2 gamma 2.2, 3 Rec. 2020).
+    pub fn gpu_code(self) -> u32 {
+        match self {
+            TableTransfer::Srgb => 0,
+            TableTransfer::Gamma18 => 1,
+            TableTransfer::Gamma22 => 2,
+            TableTransfer::Rec2020 => 3,
+        }
+    }
+
     /// Encoded → linear (the inverse of [`Self::encode`]).
     pub fn decode(self, e: f64) -> f64 {
         let a = e.abs();
@@ -364,18 +411,9 @@ impl ColorTable {
     /// channel of the output (the most of each row of the matrix from the table's linear RGB to
     /// the output's, over the table's cube), at most `top`, never below 1. Clipping in the output
     /// space before the table (the grid's 0–1) would flatten an HDR colour the table's space holds.
-    /// A table that extends its space covers `top` in every channel: it carries the part of a colour past its cube
-    /// over in its own encoding ([`Gamut::Extend`]), which a bake over 0–1 that carries the part above SDR white over
-    /// in the output's encoding instead gets wrong wherever the two curves or spaces differ.
     pub fn domain(&self, to_out: &[[f32; 3]; 3], top: f32) -> [f32; 3] {
-        if top.is_nan() || top <= 1.0 {
+        if top.is_nan() || top <= 1.0 || self.gamut != Gamut::Clip {
             return [1.0; 3];
-        }
-        if self.gamut == Gamut::Extend {
-            // (its space holds every colour: the bake covers the output up to `top`, so what the table carries past
-            // its cube is carried in its own encoding, at each grid point, never in the output's)
-            let e = srgb_enc(f64::from(top)) as f32;
-            return [if e.is_finite() { e.max(1.0) } else { 1.0 }; 3];
         }
         let to_out = Mat3(to_out.map(|r| r.map(f64::from)));
         let back = to_out.mul(&self.primaries.space().to_space(&REC2020));
@@ -475,6 +513,49 @@ impl ColorTable {
         let into = REC2020.to_space(&space).mul(&to_out.inverse().unwrap_or(Mat3::IDENTITY));
         let back = to_out.mul(&space.to_space(&REC2020));
         ClipSpace { into: into.0.map(|r| r.map(|v| v as f32)), back: back.0.map(|r| r.map(|v| v as f32)) }
+    }
+
+    /// What an HDR render applies a table that extends its space with, per pixel ([`ExtendSpace::apply`]): the matrices
+    /// between the linear output RGB `to_out` takes linear Rec. 2020 to and the table's linear RGB, and its curve.
+    pub fn extend_space(&self, to_out: &[[f32; 3]; 3]) -> ExtendSpace {
+        let ClipSpace { into, back } = self.clip_space(to_out);
+        ExtendSpace { into, back, transfer: self.transfer }
+    }
+}
+
+/// A table that extends its space ([`Gamut::Extend`]) as an HDR render applies it to each pixel: the matrices between
+/// the output's linear RGB and the table's, and the table's curve ([`ColorTable::extend_space`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ExtendSpace {
+    /// Linear output RGB to the table's linear RGB.
+    pub into: [[f32; 3]; 3],
+    /// The table's linear RGB to linear output RGB.
+    pub back: [[f32; 3]; 3],
+    /// The table's curve.
+    pub transfer: TableTransfer,
+}
+
+impl ExtendSpace {
+    /// The table `lut` (its own values, over its cube in its encoding: [`ColorTable::lut`]) at Amount `k` on encoded
+    /// output colour `e` (the sRGB curve, odd-symmetric, above 1 above SDR white), as the table defines it
+    /// ([`ColorTable::apply_encoded`]): the colour taken to the table's encoding, the table looked up at it clamped to
+    /// the cube and the part past the cube carried over in that encoding, then taken back. Worked out per pixel, so
+    /// however far a colour reaches above SDR white it gets the table's own carry-over exactly: a bake over the
+    /// render's headroom spaces its cells above SDR white ever more coarsely as the headroom grows. The GPU does the
+    /// same (`lut_extend` in `finish.wgsl`).
+    pub fn apply(&self, lut: &Lut3d, k: f32, e: [f32; 3]) -> [f32; 3] {
+        let mul = |m: &[[f32; 3]; 3], v: [f32; 3]| std::array::from_fn::<f32, 3, _>(|i| m[i][0] * v[0] + m[i][1] * v[1] + m[i][2] * v[2]);
+        let lin = e.map(|v| lightcraft_color::transfer::srgb_to_linear(v.abs()).copysign(v));
+        let te = mul(&self.into, lin).map(|v| self.transfer.encode_f32(v));
+        let cl = te.map(|v| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 });
+        let m = lut.apply(cl);
+        // (at Amount `k` the table blends from the colour to the table's result with the excess carried over: the
+        // excess cancels out of the difference, [`ColorTable::apply_encoded`])
+        let out: [f32; 3] = std::array::from_fn(|i| te[i] + (m[i] - cl[i]) * k);
+        mul(&self.back, out.map(|v| self.transfer.decode_f32(v))).map(|v| {
+            let o = lightcraft_color::transfer::linear_to_srgb(v.abs()).copysign(v);
+            if o.is_finite() { o } else { 0.0 }
+        })
     }
 }
 

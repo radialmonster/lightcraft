@@ -397,7 +397,7 @@ fn an_hdr_colour_inside_a_clipping_tables_space_keeps_its_headroom() {
             enc(back.apply(r))
         };
         for e in [[1.2, 0.4, 0.3], [1.2, 0.0, 0.0], [1.1, 0.9, 0.2], [1.6, 1.6, 1.6], [0.5, 0.4, 0.3]] {
-            let got = crate::finish::lut_hdr(&lut, 1.0, e.map(|v| v as f32), crate::finish::HdrLut::Table(Some(&t.clip_space(&to_out))), knee(&lut))
+            let got = crate::finish::lut_hdr(&lut, 1.0, e.map(|v| v as f32), crate::finish::HdrLut::Clip(&t.clip_space(&to_out)), knee(&lut))
                 .map(f64::from);
             let want = direct(e);
             assert!(close(got, want, 0.01), "{space:?} table {primaries}/{transfer}, {e:?}: {got:?}, directly {want:?}");
@@ -409,7 +409,7 @@ fn an_hdr_colour_inside_a_clipping_tables_space_keeps_its_headroom() {
         for lin in [[3.0, 0.0, 0.0], [0.0, 4.0, 0.2], [2.5, -0.3, 0.1]] {
             let e = enc(lin);
             assert!((0..3).any(|c| e[c] as f32 > lut.domain_max[c] || (e[c] as f32) < lut.domain_min[c]), "{space:?} {lin:?}: outside the domain");
-            let got = crate::finish::lut_hdr(&lut, 1.0, e.map(|v| v as f32), crate::finish::HdrLut::Table(Some(&t.clip_space(&to_out))), knee(&lut))
+            let got = crate::finish::lut_hdr(&lut, 1.0, e.map(|v| v as f32), crate::finish::HdrLut::Clip(&t.clip_space(&to_out)), knee(&lut))
                 .map(f64::from);
             let want = direct(e);
             // (on the table's cube, where the grid past SDR white and below 0 is coarser: the bound of the colours with
@@ -417,7 +417,7 @@ fn an_hdr_colour_inside_a_clipping_tables_space_keeps_its_headroom() {
             assert!(close(got, want, 0.02), "{space:?} table {primaries}/{transfer}, out of its space {lin:?}: {got:?}, directly {want:?}");
         }
         // an sRGB red of 1.2 is inside these tables' spaces: it keeps headroom
-        let red = crate::finish::lut_hdr(&lut, 1.0, [1.2, 0.4, 0.3], crate::finish::HdrLut::Table(Some(&t.clip_space(&to_out))), knee(&lut));
+        let red = crate::finish::lut_hdr(&lut, 1.0, [1.2, 0.4, 0.3], crate::finish::HdrLut::Clip(&t.clip_space(&to_out)), knee(&lut));
         assert!(red[0] > 1.05, "{space:?} table {primaries}/{transfer}: {red:?}");
     }
     // an SDR render (top 1) and a table in the output's own space bake over 0–1 as before
@@ -426,13 +426,11 @@ fn an_hdr_colour_inside_a_clipping_tables_space_keeps_its_headroom() {
     let srgb = color_table::decode(&table(9, |c| c, (0, 1, 0, 0.0, 2.0))).unwrap();
     let d = srgb.domain(&OutputSpace::Srgb.from_working(), peak);
     assert!(d.iter().all(|v| (v - 1.0).abs() < 1e-4), "{d:?}");
-    // an extending table's bake covers the render's headroom (it carries the rest over in its own encoding,
-    // `in_hdr_an_extending_table_carries_the_excess_in_its_own_encoding`); in SDR it keeps its 0–1 bake
+    // an extending table keeps its 0–1 bake (an HDR render applies it per pixel instead,
+    // `in_hdr_an_extending_table_carries_the_excess_in_its_own_encoding`)
     let ext = color_table::decode(&table(9, |c| c, (4, 1, 1, 0.0, 2.0))).unwrap();
-    let top = TableTransfer::Srgb.encode(f64::from(peak)) as f32;
-    assert_eq!(ext.domain(&OutputSpace::Srgb.from_working(), peak), [top; 3]);
+    assert_eq!(ext.domain(&OutputSpace::Srgb.from_working(), peak), [1.0; 3]);
     assert_eq!(ext.domain_below(&OutputSpace::Srgb.from_working(), peak), [0.0; 3]);
-    assert_eq!(ext.domain(&OutputSpace::Srgb.from_working(), 1.0), [1.0; 3]);
 }
 
 /// In HDR a table that extends its space carries the part of a colour past its cube over in its own encoding, as it
@@ -442,7 +440,6 @@ fn an_hdr_colour_inside_a_clipping_tables_space_keeps_its_headroom() {
 /// back in the output's encoding, which moved the highlights (by 0.02 to 0.1 of the encoded value here).
 #[test]
 fn in_hdr_an_extending_table_carries_the_excess_in_its_own_encoding() {
-    let peak = 8.0f32;
     // (output space, table primaries and curve, what the table does in its encoding)
     let cases: [(OutputSpace, (u32, u32), fn([f64; 3]) -> [f64; 3]); 3] = [
         (OutputSpace::Srgb, (0, 3), |c| c.map(|v| v * 0.6)),
@@ -455,7 +452,7 @@ fn in_hdr_an_extending_table_carries_the_excess_in_its_own_encoding() {
         let out = Mat3(to_out.map(|r| r.map(f64::from)));
         let into_table = REC2020.to_space(&t.primaries.space()).mul(&out.inverse().unwrap());
         let back = out.mul(&t.primaries.space().to_space(&REC2020));
-        let lut = t.bake(&to_out, 1.0, peak).unwrap();
+        let lut = t.lut().unwrap();
         // the table applied where it is defined: the output colour taken to the table's encoding
         let direct = |e: [f64; 3]| {
             let te = into_table.apply(dec(e)).map(|v| t.transfer.encode(v));
@@ -463,10 +460,106 @@ fn in_hdr_an_extending_table_carries_the_excess_in_its_own_encoding() {
             enc(back.apply(r))
         };
         for e in [[1.3, 1.3, 1.3], [1.6, 0.9, 0.5], [1.2, 0.4, 0.3], [2.0, 1.8, 1.5], [0.5, 0.4, 0.3]] {
-            let got = crate::finish::lut_hdr(&lut, 1.0, e.map(|v| v as f32), crate::finish::HdrLut::Table(None), knee(&lut)).map(f64::from);
+            let got = crate::finish::lut_hdr(&lut, 1.0, e.map(|v| v as f32), crate::finish::HdrLut::Extend(&t.extend_space(&to_out)), (0, 0))
+                .map(f64::from);
             let want = direct(e);
-            assert!(close(got, want, 0.005), "{space:?} table {primaries}/{transfer}, {e:?}: {got:?}, directly {want:?}");
+            assert!(close(got, want, 2e-3), "{space:?} table {primaries}/{transfer}, {e:?}: {got:?}, directly {want:?}");
         }
+    }
+}
+
+/// An HDR render with 5 EV of headroom (a peak of 32) through a table that extends its space, whose curve and space
+/// aren't the output's (ProPhoto, gamma 1.8), gives each pixel the table applied directly to the colour it has without
+/// the table: saturated highlights far above SDR white, into sRGB and Display P3 outputs, at Amount 100 and 50. The
+/// part of a colour past the table's cube is carried over in the table's encoding at each pixel, so the error doesn't
+/// grow with the headroom. Before, the excess was baked into a grid whose cells above SDR white were up to 3.4 encoded
+/// units apart, and a saturated highlight at a peak of 32 was off by up to 0.34 of its encoded value.
+#[test]
+fn an_extending_table_in_a_wide_hdr_render_is_the_table_applied_directly() {
+    let id = "lut:test-table-hdr-extend-wide";
+    let f = |c: [f64; 3]| [c[0].powf(1.7), (0.8 * c[1] + 0.2 * c[2]).sqrt(), c[2] * (0.5 + 0.5 * c[0])];
+    let text = table(17, f, (2, 2, 1, 0.0, 2.0));
+    let t = color_table::decode(&text).unwrap();
+    let render = |id: &str, c: [f32; 3], space: OutputSpace, amount: f64| {
+        let mut s = DevelopSettings::default();
+        s.profile.id = id.into();
+        s.profile.amount = amount;
+        s.hdr.enabled = true;
+        s.hdr.max_ev = 5.0;
+        let mut req = RenderRequest::fit(16, 8);
+        req.depth = OutputDepth::F32Hdr;
+        req.space = space;
+        let src = Arc::new(Rgb32f::from_fn(16, 8, |_, _| c));
+        let r = crate::render(&src, &info(), &s, &req);
+        let Some(DeepSamples::F32(v)) = r.deep.map(|d| d.samples) else { panic!("no float render") };
+        let i = (4 * 16 + 8) * 3;
+        [v[i], v[i + 1], v[i + 2]].map(f64::from)
+    };
+    let mut brightest = 0f64;
+    for space in [OutputSpace::Srgb, OutputSpace::DisplayP3] {
+        let out = Mat3(space.from_working().map(|r| r.map(f64::from)));
+        let into_table = REC2020.to_space(&t.primaries.space()).mul(&out.inverse().unwrap());
+        let back = out.mul(&t.primaries.space().to_space(&REC2020));
+        for c in [
+            [6.0, 12.0, 12.0],
+            [20.0, 2.0, 1.0],
+            [3.0, 9.0, 1.5],
+            [10.0, 10.0, 10.0],
+            [0.3, 0.2, 0.1],
+            [14.0, 0.5, 6.0],
+            [1.0, 2.5, 7.0],
+            [9.0, 5.0, 0.2],
+        ] {
+            let plain = render("lut:test-table-hdr-extend-wide-none", c, space, 100.0);
+            brightest = brightest.max(plain.iter().fold(0f64, |m, v| m.max(*v)));
+            for amount in [100.0, 50.0] {
+                let k = t.amount_fraction(amount);
+                let te = into_table.apply(plain).map(|v| t.transfer.encode(v));
+                // (an HDR render's output is linear 0 to its peak)
+                let want = back.apply(t.apply_encoded(te, k).map(|v| t.transfer.decode(v))).map(|v| v.clamp(0.0, 32.0));
+                let got = with_table(id, &text, || render(id, c, space, amount));
+                // (compared encoded, where an error shows as it would on screen)
+                assert!(close(enc(got), enc(want), 2e-3), "{space:?} {c:?} at {amount}: {got:?}, the table directly {want:?} (from {plain:?})");
+            }
+        }
+    }
+    assert!(brightest > 16.0, "highlights far above SDR white: {brightest}");
+}
+
+/// The LUT step of an HDR render through a table that extends its space matches the table applied directly for
+/// saturated colours up to a peak of 32 (5 EV of headroom), in sRGB and Display P3 outputs, through a ProPhoto table
+/// with its gamma 1.8 curve: the colour's part past the table's cube is carried over in the table's encoding at each
+/// pixel, so the error doesn't grow with the headroom. Before, the excess was baked into a grid with at most half the
+/// SDR cells above SDR white over up to 3.4 encoded units, and the error grew with the peak (0.03 at a peak of 2, 0.34 at
+/// 32 in sRGB, 0.25 in Display P3).
+#[test]
+fn an_extending_tables_error_doesnt_grow_with_the_headroom() {
+    let f = |c: [f64; 3]| [c[0].powf(1.7), (0.8 * c[1] + 0.2 * c[2]).sqrt(), c[2] * (0.5 + 0.5 * c[0])];
+    let t = color_table::decode(&table(33, f, (2, 2, 1, 0.0, 2.0))).unwrap();
+    let lut = t.lut().unwrap();
+    for space in [OutputSpace::Srgb, OutputSpace::DisplayP3] {
+        let to_out = space.from_working();
+        let out = Mat3(to_out.map(|r| r.map(f64::from)));
+        let into_table = REC2020.to_space(&t.primaries.space()).mul(&out.inverse().unwrap());
+        let back = out.mul(&t.primaries.space().to_space(&REC2020));
+        let direct = |e: [f64; 3]| {
+            let te = into_table.apply(dec(e)).map(|v| t.transfer.encode(v));
+            enc(back.apply(t.apply_encoded(te, 1.0).map(|v| t.transfer.decode(v))))
+        };
+        let mut worst = 0f64;
+        for i in 0..2000u32 {
+            let h = |s: u32| f64::from((i.wrapping_mul(2_654_435_761).wrapping_add(s.wrapping_mul(40_503))) % 10_007) / 10_006.0;
+            // a saturated linear colour up to a peak of 32: one channel bright, the others a fraction of it
+            let top = 1.0 + 31.0 * h(1);
+            let lin = [top, top * h(2) * h(2), top * h(3) * 0.5];
+            let lin = [lin[(i % 3) as usize], lin[((i + 1) % 3) as usize], lin[((i + 2) % 3) as usize]];
+            let e = enc(lin);
+            let got = crate::finish::lut_hdr(&lut, 1.0, e.map(|v| v as f32), crate::finish::HdrLut::Extend(&t.extend_space(&to_out)), (0, 0))
+                .map(f64::from);
+            let want = direct(e);
+            worst = (0..3).fold(worst, |m, c| m.max((got[c] - want[c]).abs()));
+        }
+        assert!(worst < 2e-3, "{space:?}: off by up to {worst} of the encoded value");
     }
 }
 
@@ -501,7 +594,7 @@ fn an_in_range_colour_renders_the_same_in_sdr_and_hdr() {
     for i in 0..512u32 {
         let e = [(i % 8) as f32 / 7.3 + 0.013, (i / 8 % 8) as f32 / 7.7 + 0.021, (i / 64) as f32 / 7.9 + 0.007].map(|v| v.min(1.0));
         let in_sdr = sdr.apply(e);
-        let in_hdr = crate::finish::lut_hdr(&hdr, 1.0, e, crate::finish::HdrLut::Table(Some(&t.clip_space(&to_out))), knee(&hdr));
+        let in_hdr = crate::finish::lut_hdr(&hdr, 1.0, e, crate::finish::HdrLut::Clip(&t.clip_space(&to_out)), knee(&hdr));
         for c in 0..3 {
             worst = worst.max((in_sdr[c] - in_hdr[c]).abs());
         }
@@ -643,7 +736,7 @@ fn an_hdr_colour_with_negative_output_components_inside_a_clipping_tables_space_
                 continue;
             }
             checked += 1;
-            let got = crate::finish::lut_hdr(&lut, 1.0, e.map(|v| v as f32), crate::finish::HdrLut::Table(Some(&t.clip_space(&to_out))), knee(&lut))
+            let got = crate::finish::lut_hdr(&lut, 1.0, e.map(|v| v as f32), crate::finish::HdrLut::Clip(&t.clip_space(&to_out)), knee(&lut))
                 .map(f64::from);
             let want = direct(e);
             assert!(close(got, want, 0.02), "{space:?} table {primaries}/{transfer}, {e:?}: {got:?}, directly {want:?}");
@@ -696,13 +789,7 @@ fn colours_above_white_render_as_closely_as_colours_below() {
                 let e: [f64; 3] = std::array::from_fn(|c| e[c] * f64::from(dom[c]));
                 if e.iter().any(|v| *v > 1.0) {
                     above = above.max(worst(
-                        crate::finish::lut_hdr(
-                            &hdr,
-                            1.0,
-                            e.map(|v| v as f32),
-                            crate::finish::HdrLut::Table(Some(&t.clip_space(&to_out))),
-                            knee(&hdr),
-                        ),
+                        crate::finish::lut_hdr(&hdr, 1.0, e.map(|v| v as f32), crate::finish::HdrLut::Clip(&t.clip_space(&to_out)), knee(&hdr)),
                         direct(e),
                     ));
                 }

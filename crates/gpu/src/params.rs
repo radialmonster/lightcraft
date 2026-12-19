@@ -111,14 +111,17 @@ const FIELDS: &[(&str, usize)] = &[
     ("LUT_N", 1),
     ("LUT_AMT", 1),
     ("LUT_CLIP", 1),
-    // the LUT is a colour table's bake: in HDR it is looked up over its whole domain (`finish::HdrLut::Table`)
-    ("LUT_TABLE", 1),
+    // in HDR a colour table that extends its space, applied per pixel (`color_table::ExtendSpace`): the LUT is its own
+    // values, `LUT_INTO`/`LUT_BACK` its matrices and `LUT_TRC` its curve (`TableTransfer::gpu_code`)
+    ("LUT_EXT", 1),
+    ("LUT_TRC", 1),
     // where a colour table's grid reaches 0 and SDR white (`color_table::hdr_knees`)
     ("LUT_KNEE0", 1),
     ("LUT_KNEE", 1),
     ("LUT_MIN", 3),
     ("LUT_MAX", 3),
-    // a colour table that clips: linear output RGB to its linear RGB and back (`color_table::ClipSpace`)
+    // a colour table that clips (or, in HDR, extends): linear output RGB to its linear RGB and back
+    // (`color_table::ClipSpace`, `color_table::ExtendSpace`)
     ("LUT_INTO", 9),
     ("LUT_BACK", 9),
     // soft proofing (matrix proofs; `ProofParams`): working → proof RGB, its luma, proof → output, warnings
@@ -501,7 +504,6 @@ pub fn finish_block(fp: &FinishParams, masks: &[[f32; MASK_TERMS]], present: &Pr
         p.u("LUT_N", l.size as u32);
         p.f("LUT_AMT", *amount);
         p.b("LUT_CLIP", fp.lut_clips());
-        p.b("LUT_TABLE", fp.lut_is_table());
         let (k0, k1) = lightcraft_pipeline::color_table::hdr_knees(l.size, &l.domain_min, &l.domain_max);
         p.u("LUT_KNEE0", k0 as u32);
         p.u("LUT_KNEE", k1 as u32);
@@ -510,6 +512,12 @@ pub fn finish_block(fp: &FinishParams, masks: &[[f32; MASK_TERMS]], present: &Pr
         if let Some(c) = fp.lut_clip_space() {
             p.fs("LUT_INTO", c.into.as_flattened());
             p.fs("LUT_BACK", c.back.as_flattened());
+        }
+        if let Some(x) = fp.lut_extend_space() {
+            p.b("LUT_EXT", true);
+            p.u("LUT_TRC", x.transfer.gpu_code());
+            p.fs("LUT_INTO", x.into.as_flattened());
+            p.fs("LUT_BACK", x.back.as_flattened());
         }
     }
     if let Some(pp) = fp.proof.as_ref().filter(|pp| pp.table.is_none()) {

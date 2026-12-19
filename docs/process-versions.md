@@ -76,6 +76,15 @@ on the panel and keep their contrast, as twigs do. V8 differs from V7 under High
 about as fine as the radius, mostly where it is packed closely (lettering, grilles). V2 to V7
 are released and keep the blocks (`tests_legacy` locks V1 and V2); Update to Current Process moves a photo past them.
 
+**HDR renders through a colour table that extends its space** (issue #6078) carry the part of a colour outside the
+table's cube over in the table's own encoding, as the table defines it and as SDR renders always did: the table is
+applied to each pixel (`color_table::ExtendSpace::apply`, `finish.wgsl::lut_extend`). Before, an HDR render applied the
+table's SDR bake to the colour clamped to SDR white and added the part above white back in the output's encoding, so
+highlights moved wherever the table's curve or space differs from the output's (by 0.02 to 0.1 of the encoded value at
+a peak of 8). Colours below SDR white move by at most the SDR bake's interpolation error (a few thousandths). It landed
+in place as a bug fix: the old highlights were not the table's result, not a look anyone chose. Tables that clip,
+`.cube` LUTs, profiles made for SDR only and SDR renders are unchanged.
+
 ## Adding a process
 
 1. Add a variant to `Process` (`V2`), append it to `Process::ALL` (oldest first), give it its number in

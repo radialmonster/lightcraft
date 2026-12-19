@@ -815,6 +815,71 @@ fn lut_hold(c: vec3<f32>) -> vec3<f32> {
     return out;
 }
 
+// (`TableTransfer::encode_f32`) linear `v` encoded with a colour table's curve (`LUT_TRC`), odd-symmetric
+fn table_enc(v: f32) -> f32 {
+    let a = abs(v);
+    let kind = pu(F_LUT_TRC);
+    var o = 0.0;
+    if (kind == 0u) {
+        o = srgb_exact(a);
+    } else if (kind == 1u) {
+        o = pow(a, 1.0 / 1.8);
+    } else if (kind == 2u) {
+        o = pow(a, 256.0 / 563.0);
+    } else if (a < 0.018) {
+        o = 4.5 * a;
+    } else {
+        o = 1.099 * pow(a, 0.45) - 0.099;
+    }
+    return sign(v) * o;
+}
+
+// (`TableTransfer::decode_f32`) the inverse of `table_enc`
+fn table_dec(e: f32) -> f32 {
+    let a = abs(e);
+    let kind = pu(F_LUT_TRC);
+    var o = 0.0;
+    if (kind == 0u) {
+        o = srgb_linear(a);
+    } else if (kind == 1u) {
+        o = pow(a, 1.8);
+    } else if (kind == 2u) {
+        o = pow(a, 563.0 / 256.0);
+    } else if (a < 0.081) {
+        o = a / 4.5;
+    } else {
+        o = pow((a + 0.099) / 1.099, 1.0 / 0.45);
+    }
+    return sign(e) * o;
+}
+
+// (`color_table::ExtendSpace::apply`) a colour table that extends its space at `LUT_AMT` on encoded output colour `c`
+// (the sRGB curve, odd-symmetric): taken to the table's encoding (`LUT_INTO`, `table_enc`), the table (its own values
+// over its cube) looked up at it clamped to the cube, the part past the cube carried over in that encoding, and back
+fn lut_extend(c: vec3<f32>) -> vec3<f32> {
+    var lin = c;
+    for (var k = 0u; k < 3u; k++) {
+        lin[k] = sign(c[k]) * srgb_linear(abs(c[k]));
+    }
+    let t = mul3(mat_at(F_LUT_INTO), lin);
+    var te = t;
+    for (var k = 0u; k < 3u; k++) {
+        te[k] = table_enc(t[k]);
+    }
+    let cl = clamp(te, vec3<f32>(0.0), vec3<f32>(1.0));
+    let o = te + (lut_apply(cl) - cl) * pf(F_LUT_AMT);
+    var ol = o;
+    for (var k = 0u; k < 3u; k++) {
+        ol[k] = table_dec(o[k]);
+    }
+    let r = mul3(mat_at(F_LUT_BACK), ol);
+    var out = r;
+    for (var k = 0u; k < 3u; k++) {
+        out[k] = sign(r[k]) * srgb_exact(abs(r[k]));
+    }
+    return out;
+}
+
 const BAYER_8X8 = array<f32, 64>(
      0.0, 32.0,  8.0, 40.0,  2.0, 34.0, 10.0, 42.0,
     48.0, 16.0, 56.0, 24.0, 50.0, 18.0, 58.0, 26.0,
@@ -1244,15 +1309,17 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
             e = e + k;
         }
     }
-    if (pu(F_LUT) != 0u) {
+    if (hdr && pu(F_LUT) != 0u && pu(F_LUT_EXT) != 0u) {
+        // (`HdrLut::Extend` in finish.rs) a colour table that extends its space, applied per pixel: the part past its
+        // cube is carried over in its own encoding however far above SDR white the colour reaches
+        e = lut_extend(e);
+    } else if (pu(F_LUT) != 0u) {
         let clips = hdr && pu(F_LUT_CLIP) != 0u;
-        // (`lut_hdr` in finish.rs) a colour table is looked up over its bake's whole domain: an extending one's
-        // covers the headroom (what lies past its cube is carried over in its own encoding, in the bake), and one
-        // that clips to its space is baked over that space past SDR white and below 0: the colour is held to the
-        // table's space (`lut_hold`), which lies within the bake's domain, never to the output's 0-1 first
-        let table = hdr && pu(F_LUT_TABLE) != 0u;
-        let lo = select(vec3<f32>(0.0), vec3<f32>(pf(F_LUT_MIN), pf(F_LUT_MIN + 1u), pf(F_LUT_MIN + 2u)), table);
-        let hi = select(vec3<f32>(1.0), max(vec3<f32>(pf(F_LUT_MAX), pf(F_LUT_MAX + 1u), pf(F_LUT_MAX + 2u)), lo), table);
+        // (`lut_hdr` in finish.rs) a colour table that clips to its space is baked over that space
+        // past SDR white and below 0: the colour is held to the table's space (`lut_hold`), which lies within the
+        // bake's domain, never to the output's 0-1 first
+        let lo = select(vec3<f32>(0.0), vec3<f32>(pf(F_LUT_MIN), pf(F_LUT_MIN + 1u), pf(F_LUT_MIN + 2u)), clips);
+        let hi = select(vec3<f32>(1.0), max(vec3<f32>(pf(F_LUT_MAX), pf(F_LUT_MAX + 1u), pf(F_LUT_MAX + 2u)), lo), clips);
         // (a branch, not `select`: `select` evaluates both sides, so every pixel would pay for `lut_hold` whenever a
         // table is on, SDR and tables that don't clip included)
         var held = e;
@@ -1260,12 +1327,11 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
             held = lut_hold(e);
         }
         let lc = clamp(held, lo, hi);
-        let two = table && (any(hi > vec3<f32>(1.0)) || any(lo < vec3<f32>(0.0)));
+        let two = clips && (any(hi > vec3<f32>(1.0)) || any(lo < vec3<f32>(0.0)));
         let m = lut_apply(select(lc, lut_hdr_axis(lc, lo, hi), two));
         if (hdr) {
-            // a `.cube` LUT sees SDR values and the part above SDR white is carried over, a colour table the part
-            // past its bake's domain (none past an extending table's), except through one that clips to its space
-            // (its result is all there is)
+            // the LUT sees SDR values; the part above SDR white is carried over, except through a
+            // colour table that clips to its space (its result is all there is)
             let base = select(e, lc, clips);
             e = base + (m - lc) * pf(F_LUT_AMT);
         } else {

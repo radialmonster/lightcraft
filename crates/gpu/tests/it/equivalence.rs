@@ -1904,13 +1904,14 @@ fn hdr_float_render_matches() {
     // inside it), one that extends it, and one that clips to a wider space than the output's
     // (Rec. 2020: an HDR colour inside it keeps its headroom, baked past SDR white)
     let swap = |c: [f64; 3]| [c[1], c[0], c[2]];
-    for (id, primaries, gamut) in [
-        ("lut:gpu-test-hdr-clip", 0, 0),
-        ("lut:gpu-test-hdr-extend", 0, 1),
-        ("lut:gpu-test-hdr-clip-2020", 4, 0),
-        ("lut:gpu-test-hdr-extend-2020", 4, 1),
+    // (and one that extends ProPhoto with its gamma 1.8 curve, applied per pixel in HDR)
+    for (id, primaries, transfer, gamut) in [
+        ("lut:gpu-test-hdr-clip", 0, 1, 0),
+        ("lut:gpu-test-hdr-extend", 0, 1, 1),
+        ("lut:gpu-test-hdr-clip-2020", 4, 1, 0),
+        ("lut:gpu-test-hdr-extend-prophoto", 2, 2, 1),
     ] {
-        let text = lightcraft_pipeline::color_table::decode::encode::table(9, swap, (primaries, 1, gamut, 0.0, 2.0));
+        let text = lightcraft_pipeline::color_table::decode::encode::table(9, swap, (primaries, transfer, gamut, 0.0, 2.0));
         let table = lightcraft_pipeline::color_table::decode(&text).unwrap();
         with_lut.profiles.set(id, lightcraft_pipeline::imported::Registration { table: Some(table), ..Default::default() });
     }
@@ -1980,14 +1981,15 @@ fn hdr_float_render_matches() {
             },
             true,
         ),
-        // an extending table in another space than the output's: its bake covers the headroom, which it carries over
-        // in its own encoding
+        // an extending table in another space and curve than the output's, applied per pixel: what lies past its
+        // cube is carried over in its own encoding, here up to a peak of 32 (`lut_extend`, `ExtendSpace::apply`)
         (
-            "HDR saturated colour table that extends a wider space",
+            "HDR saturated 5 stops colour table that extends a wider space",
             |s| {
                 saturated(s);
-                s.profile.id = "lut:gpu-test-hdr-extend-2020".into();
-                s.profile.amount = 100.0;
+                s.hdr.max_ev = 5.0;
+                s.profile.id = "lut:gpu-test-hdr-extend-prophoto".into();
+                s.profile.amount = 70.0;
             },
             true,
         ),
