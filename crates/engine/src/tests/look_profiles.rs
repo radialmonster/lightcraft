@@ -294,6 +294,57 @@ fn a_failed_prefs_save_still_resolves_the_presets_naming_a_profile() {
     let _ = std::fs::remove_dir_all(&src);
 }
 
+/// A batch imported while the library's prefs.json can't be written is added whole (the command says the save failed,
+/// once, after it): the presets after the profile in the batch are imported too. And a profile it changes leaves the
+/// library's saved state whole: its new copy is a file of its own, so when the app ends before a save lands, the
+/// library opens with the profile as it was saved, its settings with the colour table that goes with them. Once a save
+/// lands, the copy it replaced is deleted. Before, the save inside the profile half stopped the batch there, and the
+/// new copy overwrote the saved one: the old settings opened with the new colour table.
+#[test]
+fn a_failed_prefs_save_keeps_the_batch_and_the_saved_profile_whole() {
+    let src = temp_dir("prefsdisk");
+    let lib = temp_dir("prefsdisk-lib");
+    let (group, uuid) = ("Prefs Disk Pack 5769", "5769A5769A");
+    let v1 = look_xmp("Disk Look", Some(group), uuid, SETTINGS, Some(&bw_table()));
+    let mut s = Session::new().with_fs();
+    s.open_library(&lib, true).unwrap();
+    s.execute("profile.import", &json!({"paths": [write(&src, "v1.xmp", &v1)]})).unwrap();
+    s.persist().unwrap();
+    let before = the_profile(&s);
+    let renders = s.media.imported_profiles.fingerprint(&before.id);
+    let prefs = lib.join("prefs.json");
+    let saved = std::fs::read(&prefs).unwrap();
+    // prefs.json can't be written now (a folder stands in its place)
+    std::fs::remove_file(&prefs).unwrap();
+    std::fs::create_dir(&prefs).unwrap();
+    let pack = src.join("pack");
+    std::fs::create_dir_all(&pack).unwrap();
+    let v2 = look_xmp("Disk Look", Some(group), uuid, r#"crs:Contrast2012="+55""#, Some(&swap_table()));
+    write(&pack, "a-v2.xmp", &v2);
+    write(&pack, "b-preset.xmp", &preset_naming_mb1(UUID));
+    let r = s.execute("preset.import", &json!({"paths": [pack.to_string_lossy()]}));
+    assert!(r.is_err(), "the save failed and the command says so: {r:?}");
+    assert!(s.presets.iter().any(|p| p.name == "mb1 preset"), "the batch's preset is imported too");
+    let changed = the_profile(&s);
+    assert_ne!(changed.file, before.file, "a copy of its own");
+    assert_eq!(std::fs::read_to_string(&before.file).unwrap(), v1, "the saved copy stands");
+    // the app ends before a save lands: the library on disk is as it was saved
+    drop(s);
+    std::fs::remove_dir(&prefs).unwrap();
+    std::fs::write(&prefs, &saved).unwrap();
+    let mut s = Session::new().with_fs();
+    s.open_library(&lib, false).unwrap();
+    assert_eq!(the_profile(&s), before, "as saved");
+    assert_eq!(s.media.imported_profiles.fingerprint(&before.id), renders, "its saved settings with its saved colour table");
+    // imported again with the prefs writable: the copy it replaced goes once the save lands
+    s.execute("profile.import", &json!({"paths": [write(&src, "v2.xmp", &v2)]})).unwrap();
+    let after = the_profile(&s);
+    assert_eq!(std::fs::read_to_string(&after.file).unwrap(), v2);
+    assert!(!Path::new(&before.file).exists(), "the replaced copy is deleted");
+    let _ = std::fs::remove_dir_all(&src);
+    let _ = std::fs::remove_dir_all(&lib);
+}
+
 /// A profile imported again by its UUID from a file that changes it (a new version) is reported as `updated`, not
 /// only as `existing` (which the toast says as \"already imported\"); the same file again is `existing` alone. Before,
 /// both were `existing`, and a new version was announced as already imported. A dry run says the same.

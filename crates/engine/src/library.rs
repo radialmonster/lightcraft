@@ -192,6 +192,10 @@ pub struct Library {
     /// (such as which photos' GPS is LightCraft's) exists only in memory: retried by
     /// [`Session::persist`], and counted as unsaved ([`Session::unsaved`]).
     prefs_error: Option<String>,
+    /// Library copies of imported profiles that a new copy replaced ([`Session::retire_profile_copy`]): the prefs.json
+    /// on disk may still name them, with the settings that go with them, so each is deleted only once a prefs.json
+    /// that no longer names it is written ([`Session::save_prefs`]). Until then a restart finds the profile as it was.
+    stale_profile_copies: Vec<PathBuf>,
     /// A `locations.json` write that failed: retried like `prefs_error`, reported by
     /// [`Session::unsaved`], and closing the library refuses while it stands.
     locations_error: Option<String>,
@@ -1205,6 +1209,7 @@ impl Session {
             unsaved_error: None,
             presets_error: None,
             prefs_error: None,
+            stale_profile_copies: Vec::new(),
             locations_error: None,
             log_held: None,
             retry_at: None,
@@ -1746,7 +1751,24 @@ impl Session {
         // a failed write stays pending (retried by persist) until one lands
         let written = lib.files.write_atomic("prefs.json", &v).map_err(|e| format!("prefs: {e}"));
         lib.prefs_error = written.as_ref().err().cloned();
+        if written.is_ok() {
+            // the profile copies a new one replaced: the prefs on disk name the new ones now (one the list names
+            // again is kept)
+            for f in std::mem::take(&mut lib.stale_profile_copies) {
+                if !self.lut_profiles.iter().any(|p| Path::new(&p.file) == f) {
+                    let _ = std::fs::remove_file(&f);
+                }
+            }
+        }
         written.map_err(EngineError::Other)
+    }
+
+    /// Note that `old`, a library copy of an imported profile, was replaced by a new copy under another name: it is
+    /// deleted once a prefs.json that no longer names it is written.
+    pub(crate) fn retire_profile_copy(&mut self, old: PathBuf) {
+        if let Some(lib) = self.library.as_mut() {
+            lib.stale_profile_copies.push(old);
+        }
     }
 
     /// Warnings about the open library not handed out yet: its settings files, an upgrade that

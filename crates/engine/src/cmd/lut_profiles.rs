@@ -627,6 +627,7 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
     let look_paths: Vec<String> = paths.iter().filter(|p| !failed_zips.contains(*p)).cloned().collect();
     let (looks, look_failed) = crate::look_profiles::files(&look_paths);
     failed.extend(look_failed);
+    // (saved with the rest of the batch below)
     let looks = crate::look_profiles::add(s, looks, false)?;
     imported.extend(looks.rows);
     failed.extend(looks.failed);

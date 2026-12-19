@@ -111,6 +111,11 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
     }
     failed.extend(effect_failed.into_iter().map(|(f, e)| json!([f, e])));
     let (effects, dividers) = mef::add_found(s, effects, group.as_deref(), dry)?;
+    // the imported profiles' list, saved once the whole batch is in (a failed save is the command's error, after every
+    // file is added; the prefs on disk keep naming the copies they had until a save lands)
+    if added.changed {
+        s.save_prefs()?;
+    }
     Ok(json!({
         "imported": imported,
         "skipped": skipped,
