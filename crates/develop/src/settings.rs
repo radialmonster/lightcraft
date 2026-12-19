@@ -594,12 +594,30 @@ pub struct Profile {
     /// settings without it keep their JSON (and hash).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub camera_local_tone: bool,
+    /// The profile reference a sidecar named the profile by (`crs:Look`) when it found no imported profile in this
+    /// library: the id is then one no profile has, made from the reference, and the reference is all that says which
+    /// profile it is. Kept with the settings so that every packet written for the photo names the profile again; it
+    /// counts only while the id is the one made from it (another profile chosen since leaves it unused). Omitted
+    /// when absent, so settings without it keep their JSON (and hash).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference: Option<ProfileReference>,
 }
 
 impl Default for Profile {
     fn default() -> Self {
-        Self { id: "lc.color".into(), amount: 100.0, camera_local_tone: false }
+        Self { id: "lc.color".into(), amount: 100.0, camera_local_tone: false, reference: None }
     }
+}
+
+/// A profile named by reference ([`Profile::reference`]): its name, group and UUID as the sidecar gave them.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProfileReference {
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub uuid: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

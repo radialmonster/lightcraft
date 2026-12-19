@@ -709,13 +709,13 @@ fn op_variants_are_versioned() {
             Op::SetSidecarReadProfile { .. } => 23,
         }
     }
-    /// v25: `Meta.film_stock`, `film_camera` and `film_lens`.
+    /// v26: `Profile.reference` (develop settings); v25: `Meta.film_stock`, `film_camera` and `film_lens`.
     /// v24: the `Negative` toning controls; v23: `Photo.sidecar_read_profile`; v22: `HistoryStep.start`;
     /// v21 adds `Filter.missing` to saved smart albums;
     /// v20: `EmbeddedVignette.k` attenuation; v19: `Negative.measure_border`;
     /// v18: `Op::Relink.kind` and `Photo.source_relative_wb`; v17: `EmbeddedLens.source = chosen`.
     /// Earlier fields include the lens lookup stamp (v16), denoiser choice (v15), rank (v14) and Lens Blur (v13).
-    const NEWEST_FIELDS: u32 = 25;
+    const NEWEST_FIELDS: u32 = 26;
     let newest = since(&Op::SetSidecarReadProfile { id: PhotoId(1), profile: None });
     assert_eq!(newest.max(NEWEST_FIELDS), VERSION, "the newest op's or fields' version must be the current format version");
 }

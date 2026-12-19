@@ -1746,6 +1746,54 @@ fn an_unresolved_sidecar_profile_never_takes_a_profile_imported_later_with_its_i
     let _ = std::fs::remove_dir_all(&lib);
 }
 
+/// A sidecar reference that finds no profile here is kept with the photo's settings, so a packet written without that
+/// sidecar beside it still names the profile: a fresh sidecar (the old one gone) and an exported original's packet
+/// carry its name, group, UUID and amount. Choosing another profile ends it. Before, only a save beside a sidecar that
+/// still held the reference kept it: every fresh packet looked the profile up among the library's, found nothing and
+/// wrote no reference.
+#[test]
+fn a_fresh_sidecar_and_an_export_still_name_an_unresolved_profile() {
+    let src = temp_dir("unresolvedfresh");
+    let lib = temp_dir("unresolvedfresh-lib");
+    super::xmp::write_jpeg(&src.join("photo.jpg"), None);
+    let mut s = Session::new().with_fs();
+    s.open_library(&lib, false).unwrap();
+    s.execute("library.import", &json!({"paths": [src.join("photo.jpg").to_string_lossy()]})).unwrap();
+    let photo = s.catalog.photos().next().unwrap().id;
+    let mut theirs_photo = (**s.catalog.photo(photo).unwrap()).clone();
+    let mut d = (*theirs_photo.develop).clone();
+    d.profile.id = "lut:their-profile".into();
+    d.profile.amount = 80.0;
+    theirs_photo.develop = std::sync::Arc::new(d);
+    let theirs = json!({"name": "Their Profile", "group": "Their Pack", "uuid": "feedfacefeedfacefeedfacefeedface", "amount": 80.0});
+    let packet = crate::sidecar::with_look(crate::sidecar::sidecar_packet(&theirs_photo, &s.catalog), Some(&theirs));
+    let lightcraft_catalog::Source::File { path } = &s.catalog.photo(photo).unwrap().source else { panic!("not a file") };
+    let file = crate::sidecar::sidecar_path(path, crate::sidecar::SidecarNaming::Stem);
+    std::fs::write(&file, packet).unwrap();
+    s.execute("photo.readMetadataFromFile", &json!({"ids": [photo.0]})).unwrap();
+    assert!(!s.lut_profiles.iter().any(|p| p.id == s.develop_of(photo).unwrap().profile.id), "a profile this library doesn't have");
+    // the sidecar is gone: the next save writes a fresh one
+    std::fs::remove_file(&file).unwrap();
+    s.save_sidecar(photo).unwrap();
+    let fresh = sidecar_look_on_disk(&s, photo);
+    assert_eq!(fresh.as_ref().and_then(|l| l["name"].as_str()), Some("Their Profile"), "a fresh sidecar names it: {fresh:?}");
+    assert_eq!(fresh.as_ref().and_then(|l| l["group"].as_str()), Some("Their Pack"), "{fresh:?}");
+    assert_eq!(fresh.as_ref().and_then(|l| l["uuid"].as_str()).map(str::to_ascii_lowercase).as_deref(), Some("feedfacefeedfacefeedfacefeedface"));
+    assert_eq!(fresh.as_ref().and_then(|l| l["amount"].as_f64()), Some(80.0), "{fresh:?}");
+    // an exported original's packet, and a converted DNG's, are written the same way
+    let exported = crate::profile_refs::sidecar_look(&s.develop_of(photo).unwrap(), &s.lut_profiles);
+    assert_eq!(exported.as_ref().and_then(|l| l["name"].as_str()), Some("Their Profile"), "{exported:?}");
+    assert!(s.sidecar_packet_of(s.catalog.photo(photo).unwrap()).contains("Their Profile"));
+    // another profile chosen: the reference no longer names the photo's profile
+    s.execute("library.select", &json!({"ids": [photo.0]})).unwrap();
+    s.execute("develop.profile", &json!({"id": "lc.vivid", "amount": 100})).unwrap();
+    assert_eq!(crate::profile_refs::sidecar_look(&s.develop_of(photo).unwrap(), &s.lut_profiles), None);
+    s.save_sidecar(photo).unwrap();
+    assert_eq!(sidecar_look_on_disk(&s, photo), None, "an explicit switch removes it");
+    let _ = std::fs::remove_dir_all(&src);
+    let _ = std::fs::remove_dir_all(&lib);
+}
+
 /// A profile whose file states its vignette style keeps it, the default one too: a look with Highlight Priority
 /// (`PostCropVignetteStyle="1"`) on a photo with Paint Overlay renders its vignette in Highlight Priority.
 #[test]
@@ -3002,7 +3050,7 @@ fn a_photo_without_its_maker_recorded_takes_its_cameras_profile() {
 #[test]
 fn a_local_tone_change_keeps_the_profile_kept() {
     use crate::presets::still_kept;
-    let own = lightcraft_develop::Profile { id: "lc.neutral".into(), amount: 80.0, camera_local_tone: false };
+    let own = lightcraft_develop::Profile { id: "lc.neutral".into(), amount: 80.0, ..Default::default() };
     let tone = lightcraft_develop::Profile { camera_local_tone: true, ..own.clone() };
     assert!(still_kept(true, &own, &tone, false), "a local tone change alone keeps it");
     assert!(!still_kept(true, &own, &lightcraft_develop::Profile { id: "lc.vivid".into(), ..own.clone() }, false));
