@@ -292,6 +292,26 @@ pub struct Interaction {
     pub numbers_wb: bool,
 }
 
+/// The photos that kept their own profile in the running command ([`Session::kept_own_profile`]): every one noted, and
+/// those of them whose edit the catalogue took ([`Session::commit`], a batch only partly taken back included). A command
+/// that fails still changed the photos it committed before failing: those are counted for the command that ran it.
+#[derive(Default, Debug)]
+pub(crate) struct KeptOwnProfile {
+    pub(crate) noted: std::collections::BTreeSet<PhotoId>,
+    pub(crate) committed: std::collections::BTreeSet<PhotoId>,
+}
+
+/// The photos whose develop settings `op` sets, itself or inside a batch, added to `ids`.
+fn develop_targets(op: &Op, ids: &mut std::collections::BTreeSet<PhotoId>) {
+    match op {
+        Op::SetDevelop { id, .. } => {
+            ids.insert(*id);
+        }
+        Op::Batch { ops } => ops.iter().for_each(|op| develop_targets(op, ids)),
+        _ => {}
+    }
+}
+
 /// Whether `op` sets photo `id`'s develop settings, itself or inside a batch.
 fn sets_develop(op: &Op, id: PhotoId) -> bool {
     match op {
@@ -433,7 +453,7 @@ pub struct Session {
     /// mixed-camera selection. [`Session::run_command`] reports how many as the command's `keptOwnProfile`: photos,
     /// not events, so a photo named twice (or reached by two steps of one command) counts once
     /// ([`Session::note_kept_own_profile`]).
-    pub(crate) kept_own_profile: std::sync::Mutex<std::collections::BTreeSet<PhotoId>>,
+    pub(crate) kept_own_profile: std::sync::Mutex<KeptOwnProfile>,
     /// Set by `cmd::develop::edit_naming_wb` and `develop.merge` right before `set_develop`: the edit names its white
     /// balance, so an interaction preview records it as requested even when it equals the one shown.
     names_wb: bool,
@@ -1000,19 +1020,23 @@ impl Session {
         }
         self.depth += 1;
         // (a command run by another counts for both: the outer one's photos are put back after it, with the inner one's
-        // when it succeeded; a command that failed changed none of its photos, so they kept nothing)
-        let outer = self.take_kept_own_profile();
+        // when it succeeded; a command that failed counts only the photos whose edit it committed before failing, as
+        // they did change: a commit that then errors, or a batch only partly taken back)
+        let outer = self.take_kept_own_profile_record();
         // last-resort guard: a panic in a command is that command's error, not a crash
         let mut r = guard::catch(&format!("`{id}`"), || f(self)).unwrap_or_else(|e| Err(EngineError::Other(e)));
-        let inner = self.take_kept_own_profile();
-        let kept = inner.len();
+        let inner = self.take_kept_own_profile_record();
+        let kept = inner.noted.len();
         // (the outermost command's photos are counted and dropped: none are kept past it, so the set never grows over a
         // session, nor holds photo ids of a library closed since)
         if self.depth > 1 {
             let mut held = self.kept_own_profile.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             *held = outer;
+            held.committed.extend(inner.committed.iter().copied());
             if r.is_ok() {
-                held.extend(inner);
+                held.noted.extend(inner.noted);
+            } else {
+                held.noted.extend(inner.committed);
             }
         }
         // photos an edit carried to that kept their own profile (made for another camera than theirs): a partial
@@ -1154,6 +1178,7 @@ impl Session {
             }
             Err(e) => return Err(e),
         };
+        self.note_kept_own_profile_committed(&fwd);
         self.follow_edit_in_interaction(if failure.is_some() { &inv } else { &fwd });
         let album_selection = if failure.is_none() { self.follow_album_change(album_order, None) } else { None };
         self.pending_log.push(fwd);
@@ -2211,12 +2236,30 @@ impl Session {
 
     /// Photo `id` kept its own profile in the running command (see [`Session::kept_own_profile`]).
     pub(crate) fn note_kept_own_profile(&self, id: PhotoId) {
-        self.kept_own_profile.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(id);
+        self.kept_own_profile.lock().unwrap_or_else(std::sync::PoisonError::into_inner).noted.insert(id);
     }
 
     /// The photos that kept their own profile so far in the running command, taken (none are left).
     pub(crate) fn take_kept_own_profile(&self) -> std::collections::BTreeSet<PhotoId> {
+        self.take_kept_own_profile_record().noted
+    }
+
+    /// [`Self::take_kept_own_profile`] with which of them had their edit committed.
+    fn take_kept_own_profile_record(&self) -> KeptOwnProfile {
         std::mem::take(&mut *self.kept_own_profile.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
+    }
+
+    /// The catalogue took `op` (or part of it): the photos noted as keeping their own profile whose settings it sets
+    /// are committed ([`KeptOwnProfile`]), and stay counted if the command fails afterwards.
+    fn note_kept_own_profile_committed(&self, op: &Op) {
+        let mut held = self.kept_own_profile.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if held.noted.is_empty() {
+            return;
+        }
+        let mut set = std::collections::BTreeSet::new();
+        develop_targets(op, &mut set);
+        let held = &mut *held;
+        held.committed.extend(set.intersection(&held.noted).copied());
     }
 
     /// The op that sets a photo's develop settings and appends a History entry (for batches).
@@ -2250,7 +2293,7 @@ impl Session {
 
     /// Whether photo `id` kept its own profile in the running command ([`Self::note_kept_own_profile`]).
     fn kept_own_profile_now(&self, id: PhotoId) -> bool {
-        self.kept_own_profile.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(&id)
+        self.kept_own_profile.lock().unwrap_or_else(std::sync::PoisonError::into_inner).noted.contains(&id)
     }
 
     fn develop_op_with(&self, id: PhotoId, settings: DevelopSettings, label: &str, carried: bool, keep: LensBlurKeep) -> Option<Op> {

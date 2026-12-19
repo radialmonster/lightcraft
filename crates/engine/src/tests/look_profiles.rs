@@ -3042,6 +3042,33 @@ fn kept_profile_photos_are_dropped_after_the_outermost_command() {
     assert!(s.take_kept_own_profile().is_empty());
 }
 
+/// A command run by another that commits an edit of a photo that kept its own profile and then fails still changed
+/// that photo: the outer command counts it (issue #5770). A photo it noted but never committed changed nothing and isn't
+/// counted. Before, a failed inner command's photos were all dropped.
+#[test]
+fn a_failed_inner_command_counts_the_kept_photos_it_committed() {
+    let mut s = Session::with_demo();
+    let ids: Vec<_> = s.catalog.photos().take(2).map(|p| p.id).collect();
+    let (a, b) = (ids[0], ids[1]);
+    let r = s
+        .execute_fn("outer", |s| {
+            let failed = s.execute_fn("inner", |s| {
+                s.note_kept_own_profile(a);
+                s.note_kept_own_profile(b);
+                let mut d = (*s.develop_of(b).unwrap()).clone();
+                d.light.exposure += 0.5;
+                let op = s.develop_op(b, d, "inner").unwrap();
+                s.commit("inner", op)?;
+                Err(crate::EngineError::Other("failed after the commit".into()))
+            });
+            assert!(failed.is_err());
+            Ok(json!({}))
+        })
+        .unwrap();
+    assert_eq!(r["keptOwnProfile"], 1, "only the committed photo counts: {r}");
+    assert!(s.take_kept_own_profile().is_empty());
+}
+
 /// A profile without a UUID, group or cluster at the root of a zip with a generic name (`Film Pack/presets.zip`) goes to
 /// the same group whichever way the zip is found: chosen itself (either import command) or in its folder (Import
 /// Presets). A profile without a UUID is found again by its name and group, so it is one profile, not two. Before, the
