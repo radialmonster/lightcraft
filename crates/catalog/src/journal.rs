@@ -84,6 +84,9 @@
 //! | 25 | film stock, film camera and film lens (#5897) | `Meta.film_stock`, `Meta.film_camera`, `Meta.film_lens` |
 //! | 26 | a sidecar's profile reference that finds no profile in the library is kept with the settings (#5771) | `Profile.reference` (develop settings) |
 //!
+//! A format-25 build drops `Profile.reference` from a library whose upgrade to 26 was deferred: harmless, as the photo
+//! keeps its profile id, and a sidecar that still holds the reference keeps it at a save.
+//!
 //! Rules:
 //! - **Bump [`VERSION`]** (and add a row above) in the change that adds an [`Op`] variant or a
 //!   serialized field to the catalog, a photo, an album, a stack or develop settings that an older

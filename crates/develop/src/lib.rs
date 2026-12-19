@@ -140,7 +140,16 @@ impl DevelopSettings {
         {
             negative.insert("measured".into(), m.clone());
         }
+        // A profile reference names one profile: a partial that carries one replaces the photo's whole (merged key by
+        // key, a group or UUID it leaves out would stay the photo's, naming another profile). One that chooses a
+        // profile without a reference leaves the photo's reference naming no profile, and it is dropped below.
+        if let Some(r) = partial.get("profile").and_then(|p| p.get("reference"))
+            && let Some(profile) = v.get_mut("profile").and_then(Value::as_object_mut)
+        {
+            profile.insert("reference".into(), r.clone());
+        }
         let mut out = DevelopSettings::from_json(&v)?;
+        out.profile.drop_unused_reference();
         if let Some(wb) = partial.get("wb").and_then(Value::as_object)
             && (wb.contains_key("temp") || wb.contains_key("tint"))
             && !wb.contains_key("scale")
@@ -739,5 +748,40 @@ mod tests {
         let next = s.next_mask_id();
         assert!(!s.masks.iter().any(|m| m.id == next), "{next}");
         assert_eq!(next, 2);
+    }
+
+    fn referenced(name: &str, group: Option<&str>, uuid: Option<&str>) -> Profile {
+        let reference = ProfileReference { name: name.into(), group: group.map(Into::into), uuid: uuid.map(Into::into) };
+        Profile { id: reference.unresolved_id(), reference: Some(reference), ..Default::default() }
+    }
+
+    /// A partial that carries a profile reference (copy / paste, sync, a preset) replaces the photo's whole: merged key
+    /// by key, the photo's group stayed beside the carried name, and its UUID beside a carried reference without one,
+    /// which then matched the id no more and was lost.
+    #[test]
+    fn a_carried_profile_reference_replaces_the_photos_whole() {
+        let photo = DevelopSettings { profile: referenced("Profile B", Some("Group B"), Some("bbbb")), ..Default::default() };
+        for carried in [referenced("Profile A", None, Some("aaaa")), referenced("Profile A", None, None)] {
+            let source = DevelopSettings { profile: carried.clone(), ..Default::default() };
+            let patch = extract_groups(&source, &[SettingsGroup::Profile]);
+            assert_eq!(photo.merged(&patch).unwrap().profile, carried, "{patch}");
+            assert_eq!(apply_partial(&photo, &patch, 1.0).profile, carried);
+            // a preset applied in part takes one reference or the other, with its own id, never a mix
+            assert_eq!(apply_partial(&photo, &patch, 0.3).profile.reference, photo.profile.reference);
+            assert_eq!(apply_partial(&photo, &patch, 0.7).profile.reference, carried.reference);
+        }
+    }
+
+    /// A partial that chooses another profile without a reference drops the photo's, which names no profile then; one
+    /// that leaves the profile alone, or changes its Amount only, keeps it.
+    #[test]
+    fn a_profile_chosen_without_a_reference_drops_the_photos() {
+        let photo = DevelopSettings { profile: referenced("Profile B", Some("Group B"), Some("bbbb")), ..Default::default() };
+        let chosen = photo.merged(&serde_json::json!({"profile": {"id": "lc.vivid"}})).unwrap();
+        assert_eq!(chosen.profile, Profile { id: "lc.vivid".into(), ..Default::default() });
+        let amount = photo.merged(&serde_json::json!({"profile": {"amount": 60.0}})).unwrap();
+        assert_eq!(amount.profile.reference, photo.profile.reference);
+        let other = photo.merged(&serde_json::json!({"light": {"exposure": 0.5}})).unwrap();
+        assert_eq!(other.profile, photo.profile);
     }
 }

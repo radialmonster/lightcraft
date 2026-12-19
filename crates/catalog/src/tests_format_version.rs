@@ -1729,3 +1729,37 @@ fn film_search_tokens_wait_for_the_format_22_snapshot() {
         }
     }
 }
+
+/// Format 26 keeps the profile reference a sidecar named a photo's profile by (`Profile.reference`), in the snapshot and
+/// in the log, across a reopen.
+#[test]
+fn format_26_profile_reference_round_trips() {
+    let (mut catalog, _, _) = legacy_parts();
+    let ids: Vec<PhotoId> = catalog.photos().map(|p| p.id).collect();
+    let (in_snapshot, in_log) = (ids[0], ids[1]);
+    let with_reference = |c: &Catalog, id: PhotoId, name: &str| {
+        let mut settings = (*c.photo(id).unwrap().develop).clone();
+        let reference =
+            lightcraft_develop::ProfileReference { name: name.into(), group: Some("Their Pack".into()), uuid: Some(format!("{name}-uuid")) };
+        settings.profile.id = reference.unresolved_id();
+        settings.profile.reference = Some(reference);
+        settings
+    };
+    let snapped = with_reference(&catalog, in_snapshot, "snapshot");
+    catalog.apply(Op::SetDevelop { id: in_snapshot, settings: Arc::new(snapped.clone()), label: "Profile".into(), edited: None }).unwrap();
+    let logged = with_reference(&catalog, in_log, "log");
+    let files = MemStore::new();
+    files.set(SNAPSHOT, snap_at(26, &catalog, ""));
+    let set = Op::SetDevelop { id: in_log, settings: Arc::new(logged.clone()), label: "Profile".into(), edited: None };
+    files.set(LOG, format!("{}\n", encode_record(3, &set)).into_bytes());
+
+    let (journal, reopened, report) = Journal::open(Box::new(files.clone())).unwrap();
+
+    assert_eq!(report.upgraded_from, None);
+    assert_eq!(reopened.photo(in_snapshot).unwrap().develop.profile, snapped.profile);
+    assert_eq!(reopened.photo(in_log).unwrap().develop.profile, logged.profile);
+    drop(journal);
+    let (_, again, _) = Journal::open(Box::new(files)).unwrap();
+    assert_eq!(again.photo(in_snapshot).unwrap().develop.profile.reference, snapped.profile.reference);
+    assert_eq!(again.photo(in_log).unwrap().develop.profile.reference, logged.profile.reference);
+}

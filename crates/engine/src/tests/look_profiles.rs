@@ -3207,3 +3207,77 @@ fn a_paced_folder_read_counts_kept_profiles_when_it_commits() {
     let _ = std::fs::remove_dir_all(&src);
     let _ = std::fs::remove_dir_all(&lib);
 }
+
+/// Settings naming a profile by a sidecar reference that finds no profile here ([`lightcraft_develop::Profile::reference`]).
+fn unresolved(name: &str, group: Option<&str>, uuid: Option<&str>) -> Value {
+    let r = lightcraft_develop::ProfileReference { name: name.into(), group: group.map(Into::into), uuid: uuid.map(Into::into) };
+    json!({"profile": {"id": r.unresolved_id(), "amount": 100, "reference": r}})
+}
+
+/// Paste, Sync and a preset carry a profile reference whole: the photo's own reference never keeps a group or UUID the
+/// carried one leaves out. Before, the reference merged key by key: a carried reference without a group took the
+/// photo's group (a packet then named the carried profile with the other's group), and one without a UUID kept the
+/// photo's UUID, so it no longer matched the id and the profile went unnamed again.
+#[test]
+fn a_carried_profile_reference_replaces_the_photos_whole() {
+    let mut s = Session::with_demo();
+    let ids: Vec<_> = s.catalog.photos().map(|p| p.id).collect();
+    let (a, b) = (ids[0], ids[1]);
+    let theirs = unresolved("Profile B", Some("Group B"), Some("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"));
+    let set = |s: &mut Session, id: lightcraft_catalog::PhotoId, settings: &Value| {
+        s.execute("library.select", &json!({"ids": [id.0]})).unwrap();
+        s.execute("develop.merge", &json!({"settings": settings})).unwrap();
+    };
+    for (n, carried) in
+        [unresolved("Profile A", None, Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")), unresolved("Profile A", None, None)].into_iter().enumerate()
+    {
+        set(&mut s, a, &carried);
+        let want = s.develop_of(a).unwrap().profile.clone();
+        assert!(want.current_reference().is_some(), "{want:?}");
+        s.execute("develop.copy", &json!({"groups": ["profile"]})).unwrap();
+        let preset = add_preset(&mut s, &format!("user.carried-{n}"), carried.clone());
+        for (cmd, p) in [
+            ("develop.paste", json!({"ids": [b.0]})),
+            ("develop.sync", json!({"groups": ["profile"]})),
+            ("preset.apply", json!({"id": preset, "ids": [b.0]})),
+        ] {
+            set(&mut s, b, &theirs);
+            assert_eq!(s.develop_of(b).unwrap().profile.reference.as_ref().and_then(|r| r.group.as_deref()), Some("Group B"));
+            if cmd == "develop.sync" {
+                s.execute("library.select", &json!({"ids": [a.0, b.0], "active": a.0})).unwrap();
+            }
+            s.execute(cmd, &p).unwrap();
+            let got = s.develop_of(b).unwrap();
+            assert_eq!(got.profile, want, "{cmd}: the carried reference, whole");
+            let look = crate::profile_refs::sidecar_look(&got, &s.lut_profiles);
+            assert_eq!(look.as_ref().and_then(|l| l["name"].as_str()), Some("Profile A"), "{cmd}: {look:?}");
+            assert_eq!(look.as_ref().and_then(|l| l.get("group")), None, "{cmd}: never the other profile's group: {look:?}");
+        }
+    }
+}
+
+/// A reference counts only while the photo's profile is the one made from it, so choosing another profile drops it:
+/// it is not saved, synced or written into the settings a sidecar keeps, and settings that differ only by it compare
+/// equal. An edit that leaves the profile alone keeps it. Before, a profile chosen with Profile or carried without a
+/// reference left the old one in the settings.
+#[test]
+fn choosing_another_profile_drops_the_reference() {
+    let mut s = Session::with_demo();
+    let photo = s.catalog.photos().next().unwrap().id;
+    s.execute("library.select", &json!({"ids": [photo.0]})).unwrap();
+    let theirs = unresolved("Their Profile", Some("Their Pack"), Some("cccccccccccccccccccccccccccccccc"));
+    s.execute("develop.merge", &json!({"settings": theirs})).unwrap();
+    s.execute("develop.merge", &json!({"settings": {"light": {"exposure": 0.5}}})).unwrap();
+    assert!(s.develop_of(photo).unwrap().profile.reference.is_some(), "another edit keeps it");
+    s.execute("develop.profile", &json!({"id": "lc.vivid", "amount": 100})).unwrap();
+    let chosen = s.develop_of(photo).unwrap();
+    assert_eq!(chosen.profile.reference, None, "Profile: {:?}", chosen.profile);
+    assert!(!chosen.to_json().to_string().contains("Their Profile"));
+    s.execute("develop.merge", &json!({"settings": theirs})).unwrap();
+    s.execute("develop.merge", &json!({"settings": {"profile": {"id": "lc.color"}}})).unwrap();
+    let merged = s.develop_of(photo).unwrap();
+    assert_eq!(merged.profile.reference, None, "a carried profile without a reference: {:?}", merged.profile);
+    let mut plain = (*merged).clone();
+    plain.profile = lightcraft_develop::Profile { id: "lc.color".into(), ..Default::default() };
+    assert_eq!(merged.profile, plain.profile, "equal to the same settings that never had one");
+}

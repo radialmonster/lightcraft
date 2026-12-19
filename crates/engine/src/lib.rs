@@ -2256,6 +2256,8 @@ impl Session {
     fn develop_op_with(&self, id: PhotoId, settings: DevelopSettings, label: &str, carried: bool, keep: LensBlurKeep) -> Option<Op> {
         let photo = self.catalog.photo(id)?;
         let mut settings = settings;
+        // (a profile reference no edit keeps once another profile is chosen: `Profile::drop_unused_reference`)
+        settings.profile.drop_unused_reference();
         if presets::fit_profile(&self.lut_profiles, presets::photo_camera(&photo.meta), &photo.develop.profile, &mut settings) {
             self.note_kept_own_profile(id);
         }

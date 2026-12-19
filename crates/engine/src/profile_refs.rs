@@ -56,7 +56,7 @@ pub fn sidecar_look(d: &lightcraft_develop::DevelopSettings, luts: &[LutProfile]
 /// or a converted DNG still names the profile. `None` once another profile was chosen (the id is no longer the one made
 /// from the reference) or when there is none.
 fn unresolved_look(profile: &lightcraft_develop::Profile) -> Option<Value> {
-    let r = profile.reference.as_ref().filter(|r| unresolved_id(r) == profile.id)?;
+    let r = profile.current_reference()?;
     let amount = if profile.amount.is_finite() { profile.amount.clamp(0.0, 200.0) } else { 100.0 };
     let mut v = json!({"name": r.name, "amount": amount});
     if let Some(g) = &r.group {
@@ -77,13 +77,6 @@ pub(crate) fn reference_of(look: &Value) -> lightcraft_develop::ProfileReference
         group: text("group"),
         uuid: text("uuid").map(|u| u.to_ascii_lowercase()),
     }
-}
-
-/// The id a photo's settings name a profile by when its sidecar's reference finds no profile in this library: an
-/// imported profile's id that no import ever gives (ids are `lut:` and a slug of letters, digits and dashes), so it is
-/// never a profile of this library, and a save keeps the reference ([`Session::profile_reference_known`]).
-pub(crate) fn unresolved_id(r: &lightcraft_develop::ProfileReference) -> String {
-    format!("lut:~{}", r.uuid.as_deref().map_or_else(|| r.name.to_lowercase(), str::to_ascii_lowercase))
 }
 
 /// What a preset's profile reference resolved to.

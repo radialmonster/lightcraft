@@ -379,8 +379,8 @@ fn interpolate_object(base: Option<&Map<String, Value>>, patch: &Map<String, Val
                 }
             }
             // A model's id, version and digest are one discrete choice, and so is a negative's
-            // measurement (a half-blended one would be a measurement nobody made).
-            Value::Object(_) if k == "denoise_model" || k == "measured" => interpolate_leaf(bv, pv, t),
+            // measurement (a half-blended one would be a measurement nobody made). A profile reference is one profile's name, group and UUID: never a mix of two.
+            Value::Object(_) if k == "denoise_model" || k == "measured" || (path == "profile" && k == "reference") => interpolate_leaf(bv, pv, t),
             Value::Object(p) => {
                 let child = if path.is_empty() { k.clone() } else { format!("{path}.{k}") };
                 Some(Value::Object(interpolate_object(bv.and_then(Value::as_object), p, t, &child)))

@@ -620,6 +620,30 @@ pub struct ProfileReference {
     pub uuid: Option<String>,
 }
 
+impl ProfileReference {
+    /// The id a photo's settings name the profile by while the reference finds no profile in the library: an imported
+    /// profile's id no import ever gives (ids are `lut:` and a slug of letters, digits and dashes), made from the UUID,
+    /// else the name.
+    pub fn unresolved_id(&self) -> String {
+        format!("lut:~{}", self.uuid.as_deref().map_or_else(|| self.name.to_lowercase(), str::to_ascii_lowercase))
+    }
+}
+
+impl Profile {
+    /// The reference, while it names this profile: the id is the one made from it ([`ProfileReference::unresolved_id`]).
+    pub fn current_reference(&self) -> Option<&ProfileReference> {
+        self.reference.as_ref().filter(|r| r.unresolved_id() == self.id)
+    }
+
+    /// Drop a reference that no longer names this profile (another profile was chosen since), so it is neither saved
+    /// nor carried and settings that differ only by it compare equal.
+    pub fn drop_unused_reference(&mut self) {
+        if self.reference.is_some() && self.current_reference().is_none() {
+            self.reference = None;
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum WbMode {

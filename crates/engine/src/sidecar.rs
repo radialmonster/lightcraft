@@ -480,7 +480,7 @@ fn merge_develop(p: &mut Photo, sc: &SidecarData, luts: &[crate::cmd::lut_profil
 /// packet's `crs:Look` (written beside them, [`with_look`]) names the profile by UUID, name and group, and is resolved
 /// like a preset's reference ([`crate::profile_refs::resolve`]); the profile it finds among `luts` replaces the id when
 /// it is another. A reference that finds no imported profile here gives the photo an id no profile has or can be
-/// given ([`crate::profile_refs::unresolved_id`]), never the id as it is: a profile of this library with that id is
+/// given ([`lightcraft_develop::ProfileReference::unresolved_id`]), never the id as it is: a profile of this library with that id is
 /// not the one named (the reference would have found it), and one imported later may be given it (ids are minted from
 /// names here). The reference itself is kept with the settings ([`lightcraft_develop::Profile::reference`]). The photo
 /// renders without a profile until the named one is imported and the sidecar read again, and every packet written for
@@ -505,7 +505,7 @@ fn resolved_develop<'a>(sc: &'a SidecarData, luts: &[crate::cmd::lut_profiles::L
             // (whether or not a profile here has the id now: one imported later could be given it)
             crate::profile_refs::Resolved::NotImported => {
                 let reference = crate::profile_refs::reference_of(look);
-                (crate::profile_refs::unresolved_id(&reference), Some(reference))
+                (reference.unresolved_id(), Some(reference))
             }
         };
         // (a profile without an Amount applies fully, as a preset naming it does, whether or not its id here is the

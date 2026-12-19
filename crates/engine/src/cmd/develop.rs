@@ -1103,6 +1103,8 @@ pub fn specs() -> Vec<CommandSpec> {
                 }
                 edit(s, "develop.profile", "Profile", |d| {
                     d.profile.id = id.clone();
+                    // (the reference a sidecar named the photo's profile by names no profile chosen since)
+                    d.profile.drop_unused_reference();
                     d.profile.amount = f64_or(p, "amount", d.profile.amount).clamp(0.0, 200.0);
                     Ok(())
                 })?;
