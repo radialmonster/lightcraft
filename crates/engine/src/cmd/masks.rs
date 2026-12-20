@@ -142,7 +142,7 @@ fn add_sam_subject(s: &mut Session, kind: &str, p: &Value, into: Option<(u32, Ma
             let mut comp = 0;
             let out = masks_edit(s, c, "Edit Mask", |masks, _| {
                 let i = find(masks, mid, c)?;
-                masks[i].components.push(waiting);
+                masks[i].append_component(waiting);
                 comp = masks[i].components.len() - 1;
                 Ok(())
             })?;

@@ -864,7 +864,7 @@ impl Session {
         if !d.masks[i].components.get(comp).is_some_and(waiting) {
             return;
         }
-        d.masks[i].components.remove(comp);
+        d.masks[i].remove_component(comp);
         let gone = d.masks[i].components.is_empty();
         if gone {
             d.masks.remove(i);
