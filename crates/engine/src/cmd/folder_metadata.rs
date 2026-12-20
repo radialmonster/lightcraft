@@ -205,6 +205,15 @@ impl FolderMetadataJob {
         }
     }
 
+    /// Makes the commit of what the job has read fail: an op on a photo that isn't there goes with the first read.
+    #[cfg(test)]
+    pub(crate) fn spoil_reads(&mut self) {
+        if let Some(r) = self.reads.first_mut() {
+            let op = std::mem::replace(&mut r.op, Op::Batch { ops: Vec::new() });
+            r.op = Op::Batch { ops: vec![op, Op::SetRating { id: PhotoId(u64::MAX), rating: 1 }] };
+        }
+    }
+
     /// The photos the folder held when the job was planned.
     pub fn total(&self) -> usize {
         self.items.len()
@@ -273,14 +282,12 @@ impl FolderMetadataJob {
                     let lookup = lookups.get(self.next).copied().unwrap_or_else(|| s.sidecar_lookup(id));
                     let photo = s.catalog.photo(id).cloned();
                     let read = s.read_sidecar_op_named(id, lookup);
-                    // (the read noted it for the running command; take it back: it counts when the read is committed)
-                    let kept = s.take_kept_own_profile();
-                    for other in kept.iter().filter(|k| **k != id) {
-                        s.note_kept_own_profile(*other);
-                    }
+                    // (the read noted it for the running command; take it back: it counts when the read is committed.
+                    // Only this photo: what the running command noted or committed before stays)
+                    let kept = s.unnote_kept_own_profile(id);
                     match (read, photo) {
                         (Ok(Some((op, from, warnings))), Some(photo)) => {
-                            self.reads.push(Read { id, photo, op, from: from.display().to_string(), warnings, kept_own_profile: kept.contains(&id) });
+                            self.reads.push(Read { id, photo, op, from: from.display().to_string(), warnings, kept_own_profile: kept });
                         }
                         (Ok(_), None) | (Ok(None), _) => self.failed.push(json!({"id": id.0, "error": "no XMP sidecar or embedded XMP"})),
                         (Err(e), _) => self.failed.push(json!({"id": id.0, "error": e.to_string()})),
@@ -318,11 +325,13 @@ impl FolderMetadataJob {
                     }
                 }
                 if !ops.is_empty() {
-                    s.commit_keeping_wb("Read Metadata from Files", Op::Batch { ops })?;
-                    // the photos of this read that kept their own profile are said by the command that commits it
+                    // the photos of this read that kept their own profile are said by the command that commits it. Noted
+                    // before the commit, as every edit's are: the commit records those whose edit the catalogue took, so a
+                    // commit that fails part way still counts them ([`Session::commit`])
                     for id in kept {
                         s.note_kept_own_profile(id);
                     }
+                    s.commit_keeping_wb("Read Metadata from Files", Op::Batch { ops })?;
                     // the sidecars just read are not written back (see the module docs)
                     s.skip_auto_write = true;
                 }
@@ -348,9 +357,10 @@ fn run(s: &mut Session, p: &Value, direction: Direction) -> Result<Value> {
     let background =
         p.get("background").map(|v| v.as_bool().ok_or_else(|| bad(c, "`background` must be true or false"))).transpose()?.unwrap_or(false);
     // a waiting job whose row was stopped, or that nobody has pumped for a while, has nobody left to end it when no
-    // frontend pumps: end it here. Its own failure is its result's loss, not this command's.
+    // frontend pumps: end it here. Its own failure is its result's loss, not this command's: of its kept photos, this
+    // command counts only those whose edit it committed, as for a failed command run by another.
     if let Some(stopped) = s.folder_metadata.take_if(|j| j.task.is_cancelled() || j.last_active.elapsed() >= IDLE_LIMIT)
-        && let Err(e) = stopped.finish(s)
+        && let Err(e) = s.kept_own_profile_part(|s| stopped.finish(s))
     {
         log::warn!("{c}: ending the earlier folder job failed: {e}");
     }

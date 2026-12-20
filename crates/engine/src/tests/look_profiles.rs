@@ -3069,6 +3069,115 @@ fn a_failed_inner_command_counts_the_kept_photos_it_committed() {
     assert!(s.take_kept_own_profile().is_empty());
 }
 
+/// A batch that fails and is only partly taken back counts the kept photos whose edit stayed, not every one it named:
+/// here the rollback takes the kept photo's edit back and stops at the stack, so the photo is as it was and the command
+/// that ran the failed one counts nothing (issue #5770, review). Before, the whole batch was taken as committed.
+#[test]
+fn a_partly_applied_batch_counts_only_the_kept_edits_that_stayed() {
+    use lightcraft_catalog::{CatalogError, Op, PhotoId, Stack};
+
+    let mut s = Session::with_demo();
+    let ids: Vec<_> = s.catalog.photos().take(3).map(|p| p.id).collect();
+    let (a, b, c) = (ids[0], ids[1], ids[2]);
+    let stack = s.catalog.alloc_stack_id();
+    s.commit("Stack", Op::AddStack { stack: Stack { id: stack, photos: vec![a, b], collapsed: false } }).unwrap();
+    let before = s.develop_of(c).unwrap();
+    let r = s
+        .execute_fn("outer", |s| {
+            let failed = s.execute_fn("inner", |s| {
+                s.note_kept_own_profile(c);
+                let mut d = (*s.develop_of(c).unwrap()).clone();
+                d.light.exposure += 0.5;
+                let edit = s.develop_op(c, d, "inner").unwrap();
+                // the photo goes, then its stack, then the edit, then an op fails: the rollback takes the edit back and
+                // cannot put the stack back before its photo
+                let batch = Op::Batch {
+                    ops: vec![Op::RemovePhoto { id: a }, Op::RemoveStack { id: stack }, edit, Op::SetRating { id: PhotoId(9_999), rating: 1 }],
+                };
+                s.commit("inner", batch).map(|()| json!({}))
+            });
+            assert!(matches!(failed, Err(crate::EngineError::Catalog(CatalogError::PartlyApplied { .. }))), "{failed:?}");
+            Ok(json!({}))
+        })
+        .unwrap();
+    assert_eq!(s.develop_of(c).unwrap(), before, "the edit was taken back");
+    assert!(r.get("keptOwnProfile").is_none(), "a photo as it was is not counted: {r}");
+}
+
+/// A folder job that was stopped is ended by the next folder command: its read is committed there. When that command
+/// then fails (run by another), the photos the read committed did keep their own profile, and the command that ran it
+/// counts them (issue #5770). Before, the read noted them only after its commit, so the failure dropped them.
+#[test]
+fn a_stopped_folder_read_ended_by_a_failed_command_counts_its_kept_photos() {
+    let (mut s, id, src, lib) = library_with_s1_profile("stoppedkept");
+    let folder = src.join("trip");
+    let (a, b) = (png_at(&folder.join("a.png")), png_at(&folder.join("b.png")));
+    s.execute("library.import", &json!({"paths": [folder.to_string_lossy()]})).unwrap();
+    for file in [&a, &b] {
+        let photo = s.catalog.photos().find(|p| matches!(&p.source, lightcraft_catalog::Source::File { path } if path == file)).unwrap();
+        let mut saved = (**photo).clone();
+        let mut named = (*saved.develop).clone();
+        named.profile.id = id.clone();
+        saved.develop = std::sync::Arc::new(named);
+        saved.rating = 3;
+        std::fs::write(Path::new(file).with_extension("xmp"), s.sidecar_packet_of(&saved)).unwrap();
+    }
+    let ids: Vec<u64> = s.catalog.photos().map(|p| p.id.0).collect();
+    s.execute("photo.rate", &json!({"ids": ids, "rating": 1})).unwrap();
+    let path = folder.to_string_lossy().into_owned();
+    s.execute("folder.readMetadata", &json!({"path": path, "background": true})).unwrap();
+    // one photo is read, then nobody pumps the job any more
+    let r = s.execute("folder.metadataPump", &json!({"budgetMs": 0})).unwrap();
+    assert_eq!(r["running"], true, "{r}");
+    s.folder_metadata.as_mut().unwrap().pretend_idle();
+    let commits = s.commits();
+    let r = s
+        .execute_fn("outer", |s| {
+            let missing = src.join("nowhere").to_string_lossy().into_owned();
+            let failed = s.execute("folder.readMetadata", &json!({"path": missing}));
+            assert!(failed.is_err(), "{failed:?}");
+            Ok(json!({}))
+        })
+        .unwrap();
+    assert_eq!(s.commits(), commits + 1, "the stopped read was committed");
+    assert_eq!(r["keptOwnProfile"], 1, "the photo it read kept its own profile: {r}");
+    let _ = std::fs::remove_dir_all(&src);
+    let _ = std::fs::remove_dir_all(&lib);
+}
+
+/// A stopped folder read whose commit fails changed no photo: the next folder command, which ends it and goes on, does
+/// not count the photos it read as kept.
+#[test]
+fn a_stopped_folder_read_whose_commit_fails_counts_no_kept_photo() {
+    let (mut s, id, src, lib) = library_with_s1_profile("stoppedfailed");
+    let folder = src.join("trip");
+    let (a, b) = (png_at(&folder.join("a.png")), png_at(&folder.join("b.png")));
+    s.execute("library.import", &json!({"paths": [folder.to_string_lossy()]})).unwrap();
+    for file in [&a, &b] {
+        let photo = s.catalog.photos().find(|p| matches!(&p.source, lightcraft_catalog::Source::File { path } if path == file)).unwrap();
+        let mut saved = (**photo).clone();
+        let mut named = (*saved.develop).clone();
+        named.profile.id = id.clone();
+        saved.develop = std::sync::Arc::new(named);
+        std::fs::write(Path::new(file).with_extension("xmp"), s.sidecar_packet_of(&saved)).unwrap();
+    }
+    let path = folder.to_string_lossy().into_owned();
+    s.execute("folder.readMetadata", &json!({"path": path, "background": true})).unwrap();
+    let r = s.execute("folder.metadataPump", &json!({"budgetMs": 0})).unwrap();
+    assert_eq!(r["running"], true, "{r}");
+    let job = s.folder_metadata.as_mut().unwrap();
+    job.pretend_idle();
+    job.spoil_reads();
+    let commits = s.commits();
+    // the stopped job is ended (its commit fails, which is only logged) and a new one starts
+    let r = s.execute("folder.readMetadata", &json!({"path": path, "background": true})).unwrap();
+    assert_eq!(r["started"], true, "{r}");
+    assert_eq!(s.commits(), commits, "the stopped read's commit failed");
+    assert!(r.get("keptOwnProfile").is_none(), "no photo changed: {r}");
+    let _ = std::fs::remove_dir_all(&src);
+    let _ = std::fs::remove_dir_all(&lib);
+}
+
 /// A profile without a UUID, group or cluster at the root of a zip with a generic name (`Film Pack/presets.zip`) goes to
 /// the same group whichever way the zip is found: chosen itself (either import command) or in its folder (Import
 /// Presets). A profile without a UUID is found again by its name and group, so it is one profile, not two. Before, the

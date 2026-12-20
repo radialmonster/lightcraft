@@ -301,17 +301,6 @@ pub(crate) struct KeptOwnProfile {
     pub(crate) committed: std::collections::BTreeSet<PhotoId>,
 }
 
-/// The photos whose develop settings `op` sets, itself or inside a batch, added to `ids`.
-fn develop_targets(op: &Op, ids: &mut std::collections::BTreeSet<PhotoId>) {
-    match op {
-        Op::SetDevelop { id, .. } => {
-            ids.insert(*id);
-        }
-        Op::Batch { ops } => ops.iter().for_each(|op| develop_targets(op, ids)),
-        _ => {}
-    }
-}
-
 /// Whether `op` sets photo `id`'s develop settings, itself or inside a batch.
 fn sets_develop(op: &Op, id: PhotoId) -> bool {
     match op {
@@ -1030,14 +1019,7 @@ impl Session {
         // (the outermost command's photos are counted and dropped: none are kept past it, so the set never grows over a
         // session, nor holds photo ids of a library closed since)
         if self.depth > 1 {
-            let mut held = self.kept_own_profile.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            *held = outer;
-            held.committed.extend(inner.committed.iter().copied());
-            if r.is_ok() {
-                held.noted.extend(inner.noted);
-            } else {
-                held.noted.extend(inner.committed);
-            }
+            self.put_back_kept_own_profile(outer, inner, r.is_ok());
         }
         // photos an edit carried to that kept their own profile (made for another camera than theirs): a partial
         // result, said so in the result rather than counted as changed like the rest
@@ -1178,7 +1160,8 @@ impl Session {
             }
             Err(e) => return Err(e),
         };
-        self.note_kept_own_profile_committed(&fwd);
+        // (what stayed: the whole op, or of a batch only partly taken back, what its rollback has left to take back)
+        self.note_kept_own_profile_committed(if failure.is_some() { &inv } else { &fwd });
         self.follow_edit_in_interaction(if failure.is_some() { &inv } else { &fwd });
         let album_selection = if failure.is_none() { self.follow_album_change(album_order, None) } else { None };
         self.pending_log.push(fwd);
@@ -2240,6 +2223,7 @@ impl Session {
     }
 
     /// The photos that kept their own profile so far in the running command, taken (none are left).
+    #[cfg(test)]
     pub(crate) fn take_kept_own_profile(&self) -> std::collections::BTreeSet<PhotoId> {
         self.take_kept_own_profile_record().noted
     }
@@ -2249,17 +2233,53 @@ impl Session {
         std::mem::take(&mut *self.kept_own_profile.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
     }
 
-    /// The catalogue took `op` (or part of it): the photos noted as keeping their own profile whose settings it sets
-    /// are committed ([`KeptOwnProfile`]), and stay counted if the command fails afterwards.
+    /// Puts the running command's kept photos back after a part of it that kept its own (`inner`, taken with
+    /// [`Self::take_kept_own_profile_record`] when the part began, `outer` being what was held then): all of the part's
+    /// when it succeeded, only those whose edit the catalogue took when it failed ([`KeptOwnProfile`]).
+    fn put_back_kept_own_profile(&self, outer: KeptOwnProfile, inner: KeptOwnProfile, ok: bool) {
+        let mut held = self.kept_own_profile.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        *held = outer;
+        held.committed.extend(inner.committed.iter().copied());
+        if ok {
+            held.noted.extend(inner.noted);
+        } else {
+            held.noted.extend(inner.committed);
+        }
+    }
+
+    /// Runs `f`, a part of the running command whose failure the command goes past (it is logged, not returned), counting
+    /// its kept photos as those of a command run by another ([`Self::put_back_kept_own_profile`]): when it fails, only
+    /// the photos whose edit it committed stay counted.
+    pub(crate) fn kept_own_profile_part<T>(&mut self, f: impl FnOnce(&mut Session) -> Result<T>) -> Result<T> {
+        let outer = self.take_kept_own_profile_record();
+        let r = f(self);
+        let inner = self.take_kept_own_profile_record();
+        self.put_back_kept_own_profile(outer, inner, r.is_ok());
+        r
+    }
+
+    /// Takes photo `id` back out of those noted as keeping their own profile in the running command, saying whether it
+    /// was noted. What the catalogue already committed stays recorded.
+    pub(crate) fn unnote_kept_own_profile(&self, id: PhotoId) -> bool {
+        self.kept_own_profile.lock().unwrap_or_else(std::sync::PoisonError::into_inner).noted.remove(&id)
+    }
+
+    /// The catalogue took `op`, all of what stays of an edit (or, of a batch only partly taken back, the ops its rollback
+    /// has left to take back, whose photos are still changed): the photos noted as keeping their own profile that it
+    /// edits are committed ([`KeptOwnProfile`]), and stay counted if the command fails afterwards. A photo is
+    /// noted before its edit is committed, so every commit records its own.
     fn note_kept_own_profile_committed(&self, op: &Op) {
         let mut held = self.kept_own_profile.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if held.noted.is_empty() {
             return;
         }
-        let mut set = std::collections::BTreeSet::new();
-        develop_targets(op, &mut set);
+        // (the photos it edits: develop settings, or what a read of a sidecar sets besides them when the photo kept its
+        // own profile and so its settings stayed as they were)
+        let mut edited = Vec::new();
+        sidecar::op_photos(op, &mut edited);
         let held = &mut *held;
-        held.committed.extend(set.intersection(&held.noted).copied());
+        let committed: Vec<PhotoId> = edited.into_iter().filter(|id| held.noted.contains(id)).collect();
+        held.committed.extend(committed);
     }
 
     /// The op that sets a photo's develop settings and appends a History entry (for batches).
