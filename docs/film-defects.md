@@ -80,8 +80,10 @@ frame, needs `pxPerMm` on the command. A scan finer than a pixel at the smallest
 - The findings are taken strongest first, equally strong ones in an order that does not change between runs.
 - A run reads the 4 million strongest ridge pixels. A scan with more (texture or noise all over) gives
   `truncated: true`: weaker marks may be missing, and searching an area reads them.
-- Result: `{spots: [{x, y, size, kind, points?}], added, skipped: {weak, shape, edge, colored, glow,
-  soft, line, parallel, duplicate, noSource}, capped, truncated}`. The counts are of findings (a long scratch is one
+- Result: `{spots: [{x, y, size, kind, points?}], added, overLimit, skipped: {weak, shape, edge, colored, glow,
+  soft, line, parallel, duplicate, noSource}, capped, truncated}`. `added` and `overLimit` count spots: those added,
+  and those not added because the photo's spots would pass the area that renders (64 squares of the long edge in
+  all, each spot counting at least 1/128). The other counts are of findings (a long scratch is one
   finding and several spots): `duplicate` those that existing spots cover, `capped` those the limit left out
   (some of them may have no clear source). The other counts of `skipped` include marks up to 2 mm outside the area, which are
   read to judge the lines that cross it.

@@ -268,6 +268,7 @@ pub struct DevelopSettings {
     pub crop: Crop,
     pub orientation: Orientation,
     pub masks: Vec<Mask>,
+    /// Spot removal; the first [`rendered_spots`] render.
     pub spots: Vec<Spot>,
     /// Red eye corrections; the first [`MAX_RED_EYES`] render.
     pub red_eye: Vec<RedEye>,
@@ -1941,6 +1942,60 @@ impl Default for Spot {
     fn default() -> Self {
         Self { mode: SpotMode::Remove, points: Vec::new(), size: 0.02, feather: 50.0, opacity: 100.0, source_offset: None }
     }
+}
+
+/// Most area a photo's spots render, in squares of the photo's long edge: a spot heals every pixel of its box, so
+/// render cost grows with the boxes' total area, and a sidecar, preset or agent with thousands of large spots could
+/// stall a render for hours (issue #2556). The spots render in order while their [`Spot::area`]s add up to at most
+/// this; see [`rendered_spots`].
+pub const MAX_SPOT_AREA: f64 = 64.0;
+
+/// Least area a spot counts for in [`MAX_SPOT_AREA`]: even a tiny spot lays out, looks for its source and heals, so at
+/// most 8,192 spots render however small they are.
+pub const MIN_SPOT_AREA: f64 = 1.0 / 128.0;
+
+impl Spot {
+    /// The area of the box this spot heals, in squares of the photo's long edge, at least [`MIN_SPOT_AREA`] and at
+    /// most 1. Worked out from the spot alone (points count as if both axes were the long edge, which can only
+    /// overstate the box), so it is the same at every render size and on every renderer.
+    pub fn area(&self) -> f64 {
+        if self.points.is_empty() {
+            return MIN_SPOT_AREA;
+        }
+        let r = if self.size > 0.0 { self.size } else { 0.0 };
+        let span = |of: fn(&Point) -> f64| {
+            let (lo, hi) = self.points.iter().map(of).fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| (lo.min(v), hi.max(v)));
+            let span = hi - lo + 2.0 * r;
+            // (a point that is not a number may lie anywhere)
+            if self.points.iter().map(of).all(f64::is_finite) && span.is_finite() { span.min(1.0) } else { 1.0 }
+        };
+        (span(|p| p.x) * span(|p| p.y)).max(MIN_SPOT_AREA)
+    }
+}
+
+/// How many of `spots`, from the first, render: those whose [`Spot::area`]s add up to at most [`MAX_SPOT_AREA`].
+pub fn rendered_spots(spots: &[Spot]) -> usize {
+    let mut total = 0.0;
+    spots
+        .iter()
+        .take_while(|s| {
+            total += s.area();
+            total <= MAX_SPOT_AREA
+        })
+        .count()
+}
+
+/// Whether `spot`, added after `spots`, renders: they all render and their areas with its add up to at most
+/// [`MAX_SPOT_AREA`] ([`rendered_spots`] of the longer list would be its length).
+pub fn spot_renders_after(spots: &[Spot], spot: &Spot) -> bool {
+    let mut total = 0.0;
+    for s in spots.iter().chain(std::iter::once(spot)) {
+        total += s.area();
+        if total > MAX_SPOT_AREA {
+            return false;
+        }
+    }
+    true
 }
 
 /// Most red eye / pet eye corrections a photo renders. Every output pixel goes through every eye, so render cost is

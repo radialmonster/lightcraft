@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### A limit on the area of a photo's spots
+- Every spot heals each pixel of its box, so a sidecar, preset or agent with thousands of large spots could stall a
+  preview or export for hours. A photo now renders its spots in order until their boxes add up to 64 squares of
+  its long edge, each spot counting at least 1/128 of a square (so at most 8,192 spots), the same in the preview,
+  export and every renderer. Spot removal refuses a spot past it, and Find Dust, Find Blemishes and Find Film
+  Defects add none past it and say how many they left out.
+
 ### Move Files to Trash in the app
 - On macOS and other Unix systems, choose **Photo ▸ Move Files to Trash…** or use a photo's grid menu. The app asks
   first, then moves the files and their unshared XMP sidecars in the background. ✕ on the activity row stops after

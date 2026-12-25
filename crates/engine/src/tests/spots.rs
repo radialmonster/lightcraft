@@ -395,3 +395,32 @@ fn spot_add_thins_a_stroke_to_a_quarter_of_the_size() {
     s.execute("spot.add", &json!({"points": [[0.5, 0.5], [0.5, 0.5], [0.5001, 0.5]], "size": size, "source": [0.1, 0.0]})).unwrap();
     assert_eq!(spots(&s)[2].points.len(), 1, "a jitter below the spacing is the same spot");
 }
+
+/// spot.add refuses a spot that would pass the area a photo's spots render (it would not render), and adds one that
+/// fits (#2556).
+#[test]
+fn spot_add_refuses_a_spot_past_the_area_limit() {
+    let mut s = Session::with_demo();
+    let id = s.active().unwrap();
+    // strokes across the whole photo, each counting a whole square of the long edge
+    let stroke = lightcraft_develop::Spot {
+        points: vec![lightcraft_geom::Point::new(0.0, 0.0), lightcraft_geom::Point::new(1.0, 1.0)],
+        size: 0.01,
+        source_offset: Some(lightcraft_geom::Point::new(0.02, 0.0)),
+        ..Default::default()
+    };
+    let mut d = (*s.develop_of(id).unwrap()).clone();
+    d.spots = vec![stroke.clone(); lightcraft_develop::MAX_SPOT_AREA as usize - 1];
+    s.set_develop(id, d, "spots").unwrap();
+    let small = json!({"points": [[0.4, 0.5]], "size": 0.02, "source": [0.05, 0.0]});
+    s.execute("spot.add", &small).unwrap();
+    let n = spots(&s).len();
+    assert_eq!(lightcraft_develop::rendered_spots(&spots(&s)), n, "the spot that fits renders");
+    let mut d = (*s.develop_of(id).unwrap()).clone();
+    d.spots.push(stroke);
+    s.set_develop(id, d, "spots").unwrap();
+    assert!(lightcraft_develop::rendered_spots(&spots(&s)) < n + 1, "the last stroke passes the limit");
+    let before = spots(&s);
+    assert!(s.execute("spot.add", &small).is_err(), "a spot past the limit is refused");
+    assert_eq!(spots(&s), before);
+}

@@ -183,10 +183,13 @@ pub(super) fn remove_overlay(app: &mut LightcraftApp, ui: &mut egui::Ui, resp: &
         && let Some(mode) = brush
     {
         let pts: Vec<[f64; 2]> = points.iter().map(|q| [q.x, q.y]).collect();
-        let _ = app.run(
+        // (a refusal, such as the photo's spots passing the area that renders, is shown)
+        if let Err(e) = app.run(
             "spot.add",
             json!({"mode": mode, "points": pts, "size": app.ui.remove_size, "feather": app.ui.remove_feather, "opacity": app.ui.remove_opacity}),
-        );
+        ) {
+            app.toast_error_now(e);
+        }
     }
 }
 
@@ -289,10 +292,12 @@ fn spot_keys(app: &mut LightcraftApp, ui: &mut egui::Ui, map: &CanvasMap, d: &De
         ui.painter_at(app.canvas_rect.unwrap_or(map.rect)).circle_stroke(q, r, Stroke::new(1.0, t.photo_mark));
     }
     if keys.activated {
-        let _ = app.run(
+        if let Err(e) = app.run(
             "spot.add",
             json!({"mode": mode, "points": [[place.0, place.1]], "size": app.ui.remove_size, "feather": app.ui.remove_feather, "opacity": app.ui.remove_opacity}),
-        );
+        ) {
+            app.toast_error_now(e);
+        }
         return true;
     }
     false

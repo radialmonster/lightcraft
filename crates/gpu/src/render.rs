@@ -1715,8 +1715,11 @@ fn spots(cx: &mut Cx<'_>, img: Buf, plan: &Plan<'_>, black: Option<f32>) -> Buf 
     let method = spots::HealMethod::of(&plan.settings);
     // (as `lin_cpu`: a plan that keeps signed samples heals them signed)
     let black = black.filter(|_| plan.signed_nr);
-    let layouts: Vec<_> =
-        plan.settings.spots.iter().filter_map(|spot| spots::layout(spot, &plan.frame, w, h, plan.px_per_long)).filter(|l| l.opacity > 0.0).collect();
+    let layouts: Vec<_> = spots::rendered(&plan.settings.spots)
+        .iter()
+        .filter_map(|spot| spots::layout(spot, &plan.frame, w, h, plan.px_per_long))
+        .filter(|l| l.opacity > 0.0)
+        .collect();
     if layouts.is_empty() {
         return img;
     }

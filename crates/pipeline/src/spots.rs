@@ -577,7 +577,7 @@ pub fn window_for_reads_checked(
     ppl: f64,
     win: crate::PixelWindow,
 ) -> Option<crate::PixelWindow> {
-    let spots = &s.spots;
+    let spots = rendered(&s.spots);
     // (with whether its mask's coordinates are on the photo before the warp)
     let autos: Vec<(bool, &lightcraft_develop::BrushStroke)> = s
         .masks
@@ -768,10 +768,15 @@ const AUTO_REACH: f32 = 4.2;
 /// Bytes of a pixel in the copies a spot reads from (RGB f32).
 const PIXEL_BYTES: usize = 12;
 
-/// The layouts of the spots of `spots` that change pixels of a `w × h` output, in order: a spot
+/// The spots of `spots` that render: the first [`lightcraft_develop::rendered_spots`] (#2556).
+pub fn rendered(spots: &[Spot]) -> &[Spot] {
+    spots.get(..lightcraft_develop::rendered_spots(spots)).unwrap_or(spots)
+}
+
+/// The layouts of the rendered spots ([`rendered`]) of `spots` that change pixels of a `w × h` output, in order: a spot
 /// whose box misses the image, or whose opacity is zero, changes none and is left out.
 fn effective(spots: &[Spot], frame: &Frame, w: usize, h: usize, ppl: f64) -> Vec<SpotLayout> {
-    spots.iter().filter_map(|spot| layout(spot, frame, w, h, ppl)).filter(|l| l.opacity > 0.0).collect()
+    rendered(spots).iter().filter_map(|spot| layout(spot, frame, w, h, ppl)).filter(|l| l.opacity > 0.0).collect()
 }
 
 /// A spot's box as `[x0, y0, x1, y1)`: the pixels it writes (and reads as its target).
@@ -2113,5 +2118,45 @@ mod tests {
         apply(&mut second, &[spot2.clone(), spot1.clone()], &frame, ppl, HealMethod::Pinned);
         assert_eq!(first.data, second.data, "overlapping spots with auto source depended on order");
         assert!(first.get(30, 50)[0] > 0.5, "earlier clone correction was lost: {:?}", first.get(30, 50));
+    }
+
+    /// Thousands of spots that each cover the whole photo (from a sidecar, preset or agent): only the first that fit
+    /// the area limit render, the same ones at an export's size, a preview's and in a zoomed window, so the render's
+    /// work is bounded (#2556).
+    #[test]
+    fn hostile_spot_lists_render_only_the_spots_within_the_area_limit() {
+        let hostile: Vec<Spot> = (0..4000)
+            .map(|i| Spot {
+                mode: if i % 2 == 0 { SpotMode::Clone } else { SpotMode::Heal },
+                points: vec![Point::new(0.5, 0.5)],
+                size: 2.0,
+                feather: 50.0,
+                opacity: 50.0,
+                source_offset: Some(Point::new(0.01 * f64::from(i % 7) - 0.03, 0.02 * f64::from(i % 5) - 0.04)),
+            })
+            .collect();
+        let n = lightcraft_develop::rendered_spots(&hostile);
+        assert!(n > 0 && n < hostile.len(), "{n} of {} render", hostile.len());
+        let prefix = &hostile[..n];
+        let src =
+            Rgb32f::from_fn(48, 32, |x, y| [0.2 + (x * 7 % 13) as f32 / 40.0, 0.1 + (y * 5 % 11) as f32 / 30.0, 0.3 + ((x + y) % 5) as f32 / 20.0]);
+        let info = crate::SourceInfo::default();
+        let settings = |spots: &[Spot]| DevelopSettings { spots: spots.to_vec(), ..DevelopSettings::default() };
+        let (all, first) = (settings(&hostile), settings(prefix));
+        let mut window = crate::RenderRequest::fit(48, 32);
+        window.window = Some(crate::PixelWindow { x: 8, y: 4, w: 20, h: 12 });
+        for req in [crate::RenderRequest::fit(48, 32), crate::RenderRequest::fit(24, 16), window] {
+            let (a, b) = (crate::render(&src, &info, &all, &req).image, crate::render(&src, &info, &first, &req).image);
+            assert_eq!(a.data, b.data, "the spots past the limit are left out of a {}x{} render", a.width, a.height);
+        }
+        // the spot stage on its own, with either heal
+        let frame = Frame::new(48, 32, &DevelopSettings::default(), true);
+        for method in BOTH {
+            let (mut a, mut b) = (src.clone(), src.clone());
+            apply(&mut a, &hostile, &frame, frame.px_per_long(48), method);
+            apply(&mut b, prefix, &frame, frame.px_per_long(48), method);
+            assert_eq!(a.data, b.data, "{method:?}");
+            assert_ne!(a.data, src.data, "the spots that fit still render");
+        }
     }
 }

@@ -423,6 +423,39 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    fn dot(x: f64, y: f64, size: f64) -> Spot {
+        Spot { points: vec![lightcraft_geom::Point::new(x, y)], size, ..Spot::default() }
+    }
+
+    /// A large list a person makes renders whole: a few dust-finding runs on a film scan, the biggest spots the
+    /// slider makes and strokes across the whole photo (#2556).
+    #[test]
+    fn an_honest_large_spot_list_renders_whole() {
+        let mut spots: Vec<Spot> = (0..4000).map(|i| dot(f64::from(i % 97) / 97.0, f64::from(i % 89) / 89.0, 0.004)).collect();
+        spots.extend((0..40).map(|i| dot(f64::from(i) / 40.0, 0.5, 0.25)));
+        let stroke = |y: f64| Spot {
+            points: (0..=400).map(|k| lightcraft_geom::Point::new(f64::from(k) / 400.0, y)).collect(),
+            size: 0.01,
+            ..Spot::default()
+        };
+        spots.extend((0..20).map(|i| stroke(f64::from(i) / 20.0)));
+        assert_eq!(rendered_spots(&spots), spots.len());
+        assert!(spot_renders_after(&spots, &dot(0.5, 0.5, 0.02)));
+    }
+
+    /// A hostile list renders only a bounded part: whole-photo spots, many tiny ones, or spots whose points are not
+    /// numbers; and [`spot_renders_after`] agrees with [`rendered_spots`] (#2556).
+    #[test]
+    fn a_hostile_spot_list_renders_a_bounded_part() {
+        for spot in [dot(0.5, 0.5, 2.0), dot(0.5, 0.5, f64::INFINITY), dot(f64::NAN, 0.5, 0.01), dot(0.5, 0.5, 1e-9), dot(0.5, 0.5, -3.0)] {
+            let spots = vec![spot.clone(); 100_000];
+            let n = rendered_spots(&spots);
+            assert!(n > 0 && n < spots.len(), "{spot:?}: {n}");
+            assert!(n as f64 * spot.area() <= MAX_SPOT_AREA && spot.area() >= MIN_SPOT_AREA, "{spot:?}: {n}");
+            assert!(spot_renders_after(&spots[..n - 1], &spot) && !spot_renders_after(&spots[..n], &spot));
+        }
+    }
+
     /// A point curve is the identity as the spline draws it: fewer than two distinct x values (points within 1e-9
     /// merge), or points on the diagonal that reach both corners.
     #[test]
