@@ -76,6 +76,9 @@ pub type WriteGate = Arc<dyn Fn() -> bool + Send + Sync>;
 
 pub struct DiskCache {
     dir: PathBuf,
+    /// Whether a missing `dir` may be made (when its parent is there). Never for a folder the user
+    /// chose: see [`DiskCache::chosen`].
+    make_dir: bool,
     /// Bytes the cache may hold (changed in place by [`DiskCache::set_budget`]).
     budget: AtomicU64,
     /// Bytes on disk (`None` until first scanned).
@@ -129,6 +132,7 @@ impl DiskCache {
     pub fn new(dir: &Path, budget: u64) -> DiskCache {
         DiskCache {
             dir: dir.to_path_buf(),
+            make_dir: true,
             budget: AtomicU64::new(budget),
             total: Mutex::new(None),
             hits: AtomicU64::new(0),
@@ -138,6 +142,13 @@ impl DiskCache {
             read: Mutex::new(Default::default()),
             gate: OnceLock::new(),
         }
+    }
+
+    /// A cache in a folder the user chose (on another drive, perhaps), which is never made: while
+    /// it is missing (its drive unplugged) nothing is written and every read misses, and nothing
+    /// appears at the drive's mount point instead (issue #903).
+    pub fn chosen(dir: &Path, budget: u64) -> DiskCache {
+        DiskCache { make_dir: false, ..DiskCache::new(dir, budget) }
     }
 
     pub fn dir(&self) -> &Path {
@@ -294,14 +305,8 @@ impl DiskCache {
         }
         let p = self.path(key);
         let Some(parent) = p.parent() else { return false };
-        // a folder the cache makes for itself says that it is a cache; one that was there
-        // already may hold somebody's files, and is not declared one
-        let made = !self.dir.exists();
-        if std::fs::create_dir_all(parent).is_err() || !is_real_dir(parent) {
+        if !self.make_shard(parent) {
             return false;
-        }
-        if made {
-            let _ = std::fs::write(self.dir.join(TAG), TAG_TEXT);
         }
         // Serialize the file replacement and its size accounting. A repeated render of
         // the same key replaces its JPEG; it must not count as another cache entry.
@@ -325,6 +330,31 @@ impl DiskCache {
             self.prune();
             // (a picture bigger than the room pruning leaves goes too: it was not kept)
             return p.is_file();
+        }
+        true
+    }
+
+    /// Make the shard folder `shard` for a write: with the cache's folder (and any folder above it)
+    /// when that is missing, unless the cache is [`DiskCache::chosen`]: then only the shard is made,
+    /// in a folder that is there, so a chosen folder on a drive that went away is not made again
+    /// at its mount point on the system drive (the write is skipped). Whether the shard is a real
+    /// folder now.
+    fn make_shard(&self, shard: &Path) -> bool {
+        if !self.make_dir {
+            if !self.dir.is_dir() {
+                return false;
+            }
+            let _ = std::fs::create_dir(shard);
+            return is_real_dir(shard);
+        }
+        // a folder the cache makes for itself says that it is a cache; one that was there
+        // already may hold somebody's files, and is not declared one
+        let made = !self.dir.exists();
+        if std::fs::create_dir_all(shard).is_err() || !is_real_dir(shard) {
+            return false;
+        }
+        if made {
+            let _ = std::fs::write(self.dir.join(TAG), TAG_TEXT);
         }
         true
     }
@@ -533,6 +563,85 @@ impl DiskCache {
 /// Whether `p` is a directory itself, not a symlink or Windows reparse point to one.
 fn is_real_dir(p: &Path) -> bool {
     std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir())
+}
+
+/// The thumbnails cached in `dir` (not the temp files of a write cut short): how many, and their
+/// bytes. Lists the whole folder: not for every frame.
+pub fn stats(dir: &Path) -> (usize, u64) {
+    thumbnails(dir).iter().fold((0usize, 0u64), |(n, bytes), f| (n.saturating_add(1), bytes.saturating_add(f.1)))
+}
+
+/// The thumbnails in `dir`: (path, size). Only the cache's own files ([`is_cache_file`]), not its
+/// temp files, and nothing through a link.
+fn thumbnails(dir: &Path) -> Vec<(PathBuf, u64)> {
+    let listed = DiskCache::new(dir, 0).scan();
+    listed.into_iter().filter(|f| f.0.extension().is_some_and(|e| e == EXT || e == OLD_EXT)).map(|f| (f.0, f.1)).collect()
+}
+
+/// Move the thumbnails cached in `from` to the cache folder `to` (which is there), under the name
+/// they have now ([`EXT`]): renamed on one drive, copied through a temp file and removed across
+/// drives, so the new folder never holds part of one. One already in `to` is the same thumbnail
+/// (they are named after what they show): the old copy is removed. Only shard folders are made in
+/// `to`. → (moved, failures as "path: why").
+pub fn move_all(from: &Path, to: &Path) -> (usize, Vec<String>) {
+    let (mut done, mut failed) = (0usize, Vec::new());
+    for (src, _) in thumbnails(from) {
+        let (Some(shard), Some(stem)) = (src.parent().and_then(Path::file_name), src.file_stem()) else { continue };
+        let dir = to.join(shard);
+        let dst = dir.join(stem).with_extension(EXT);
+        let r = (|| {
+            if !is_real_dir(&dir) {
+                std::fs::create_dir(&dir)?;
+            }
+            if std::fs::symlink_metadata(&dst).is_ok_and(|m| m.is_file()) {
+                return std::fs::remove_file(&src);
+            }
+            if std::fs::rename(&src, &dst).is_ok() {
+                return Ok(());
+            }
+            // across drives (a temp name of the cache's own shape: one left by a crash is the cache's)
+            let tmp = dst.with_extension("tmpmove");
+            let _ = std::fs::remove_file(&tmp);
+            let copied = std::fs::read(&src).and_then(|bytes| {
+                let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+                std::io::Write::write_all(&mut f, &bytes)
+            });
+            match copied.and_then(|()| std::fs::rename(&tmp, &dst)) {
+                Ok(()) => std::fs::remove_file(&src),
+                Err(e) => {
+                    let _ = std::fs::remove_file(&tmp);
+                    Err(e)
+                }
+            }
+        })();
+        match r {
+            Ok(()) => done = done.saturating_add(1),
+            Err(e) => failed.push(format!("{}: {e}", src.display())),
+        }
+    }
+    (done, failed)
+}
+
+/// Delete the thumbnails cached in `from` (and the temp files of writes cut short); nothing else
+/// in the folder is touched. → (deleted, failures as "path: why").
+pub fn remove_all(from: &Path) -> (usize, Vec<String>) {
+    let (mut done, mut failed) = (0usize, Vec::new());
+    for (path, _, _) in DiskCache::new(from, 0).scan() {
+        let thumbnail = path.extension().is_some_and(|e| e == EXT || e == OLD_EXT);
+        match std::fs::remove_file(&path) {
+            Ok(()) if thumbnail => done = done.saturating_add(1),
+            Ok(()) => {}
+            Err(e) if thumbnail => failed.push(format!("{}: {e}", path.display())),
+            Err(_) => {}
+        }
+    }
+    (done, failed)
+}
+
+/// Declare `dir` a cache folder ([`TAG`]), so backup programs leave it out: for a folder made for
+/// the cache, never for one that may hold somebody's files.
+pub fn tag(dir: &Path) {
+    let _ = std::fs::write(dir.join(TAG), TAG_TEXT);
 }
 
 /// The key a cache file is of, by its name.

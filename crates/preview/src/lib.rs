@@ -81,6 +81,11 @@ impl PreviewCache {
         Self::new(mem_bytes, Some(DiskCache::new(dir, disk_bytes)))
     }
 
+    /// Memory LRU + the disk cache `disk` (a [`DiskCache::chosen`] one, say).
+    pub fn with_disk_cache(mem_bytes: usize, disk: DiskCache) -> PreviewCache {
+        Self::new(mem_bytes, Some(disk))
+    }
+
     pub fn disk(&self) -> Option<&DiskCache> {
         self.disk.as_ref()
     }

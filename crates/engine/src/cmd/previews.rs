@@ -1991,6 +1991,119 @@ fn smart_location(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(r)
 }
 
+/// Why the thumbnail cache folder `dir` chosen for a library can't be used now, as the library
+/// warning says it (issue #903); `None` when it can. Thumbnails then stay in memory only: nothing
+/// is written anywhere else.
+pub(crate) fn thumbs_unavailable(dir: &std::path::Path) -> Option<String> {
+    if !dir.is_absolute() {
+        return Some(format!(
+            "The thumbnail cache folder {} in prefs.json is not an absolute path: thumbnails are kept in memory only until you choose a folder in Settings",
+            dir.display()
+        ));
+    }
+    (!dir.is_dir()).then(|| {
+        format!(
+            "The thumbnail cache folder {} is not available (drive disconnected?): thumbnails are kept in memory only until it is back or you choose another folder in Settings",
+            dir.display()
+        )
+    })
+}
+
+/// The thumbnail cache folder: where it is, the library's default, whether it was chosen, whether
+/// it can be used now (a chosen folder on an unplugged drive is `available: false`), and the bytes
+/// the attached cache holds (counted once, then kept up to date by the cache: cheap to ask often).
+#[cfg(not(target_arch = "wasm32"))]
+fn thumbs_location_json(s: &Session) -> Value {
+    let dir = s.thumb_cache_dir();
+    let default = s.library.as_ref().filter(|l| l.on_disk).map(crate::library::Library::thumbs_dir);
+    let available = match (&s.thumbs_dir, &dir) {
+        (Some(chosen), _) => thumbs_unavailable(chosen).is_none(),
+        (None, dir) => dir.is_some(),
+    };
+    let bytes = s.media.rendered.disk().filter(|d| dir.as_deref() == Some(d.dir()) && available).map_or(0, |d| d.size());
+    json!({
+        "path": dir.as_ref().map(|d| d.to_string_lossy()),
+        "default": default.map(|d| d.to_string_lossy().to_string()),
+        "custom": s.thumbs_dir.is_some(),
+        "available": available,
+        "bytes": bytes,
+    })
+}
+
+/// Show or change where the thumbnail cache is kept (per library, issue #903), as
+/// [`smart_location`] does for smart previews: absolute folders only, never a fallback to another
+/// drive, and an explicit choice for the thumbnails already cached.
+#[cfg(not(target_arch = "wasm32"))]
+fn thumbs_location(s: &mut Session, p: &Value) -> Result<Value> {
+    const C: &str = "library.thumbnailCacheLocation";
+    let current = s.thumb_cache_dir().ok_or_else(|| bad(C, "the thumbnail cache folder needs a library on disk"))?;
+    let reset = p.get("reset").and_then(Value::as_bool).unwrap_or(false);
+    let chosen = str_param(p, "path").filter(|x| !x.trim().is_empty());
+    if !reset && chosen.is_none() {
+        return Ok(thumbs_location_json(s));
+    }
+    let lib_dir = s
+        .library
+        .as_ref()
+        .filter(|l| l.on_disk)
+        .map(|l| l.dir.clone())
+        .ok_or_else(|| bad(C, "the thumbnail cache folder needs a library on disk"))?;
+    let default = lib_dir.join("thumbs");
+    let (new_dir, custom) = match chosen {
+        Some(x) if !reset => {
+            let d = PathBuf::from(x.trim());
+            if !d.is_absolute() {
+                return Err(bad(C, "path must be an absolute folder path"));
+            }
+            (d.clone(), (d != default).then_some(d))
+        }
+        _ => (default, None),
+    };
+    if new_dir == current && custom == s.thumbs_dir {
+        return Ok(thumbs_location_json(s));
+    }
+    // a library's own folder (this one's or another's) is not a cache: the cache's folders would
+    // sit among its catalog files, and its Discard would go through them
+    if custom.is_some() && (crate::library::same_dir(&new_dir, &lib_dir) || crate::library::is_library(&new_dir)) {
+        return Err(bad(C, format!("{} is a LightCraft library's folder: choose a folder of its own for the thumbnail cache", new_dir.display())));
+    }
+    // the new place must work before anything changes; there is no fallback to another drive
+    let made = !new_dir.exists();
+    crate::smart::check_writable(&new_dir).map_err(|e| bad(C, e))?;
+    if made {
+        // made for the cache: backup programs may leave it out
+        lightcraft_preview::disk::tag(&new_dir);
+    }
+    let (held, _) = if current.is_dir() { lightcraft_preview::disk::stats(&current) } else { (0, 0) };
+    let existing = match str_param(p, "existing") {
+        Some(x) => Some(crate::smart::Existing::parse(x).ok_or_else(|| bad(C, "existing must be move, leave or discard"))?),
+        None if held == 0 => Some(crate::smart::Existing::Leave),
+        None => None,
+    };
+    let Some(existing) = existing else {
+        return Err(bad(C, format!("{held} cached thumbnail(s) are in {}: pass existing = move, leave or discard", current.display())));
+    };
+    // The cache in use is retired first: that waits for the writes in flight, and refuses every
+    // later one (render jobs and builds holding it), so nothing lands in the old folder after its
+    // thumbnails were moved or deleted. Those renders stay in memory; the grid writes them again.
+    s.thumbs_dir = custom;
+    s.attach_thumb_cache();
+    let (handled, failed) = match existing {
+        crate::smart::Existing::Move => lightcraft_preview::disk::move_all(&current, &new_dir),
+        crate::smart::Existing::Discard => lightcraft_preview::disk::remove_all(&current),
+        crate::smart::Existing::Leave => (0, Vec::new()),
+    };
+    // what the background preparation knows it has prepared is in the old folder, unless all of it moved
+    if existing != crate::smart::Existing::Move || !failed.is_empty() {
+        s.forget_preview_sizes();
+    }
+    s.save_prefs()?;
+    let mut r = thumbs_location_json(s);
+    r["handled"] = json!(handled);
+    r["failed"] = json!(failed);
+    Ok(r)
+}
+
 /// Snapshot a status query without filesystem work. The returned job checks both the original
 /// and proxy on its caller's thread, so desktop control requests can run it on a worker.
 pub fn smart_status_job(s: &Session, p: &Value) -> Result<impl FnOnce() -> Value + Send + 'static> {
@@ -2035,6 +2148,16 @@ pub fn specs() -> Vec<CommandSpec> {
             "{path?: absolute folder, reset?: bool, existing?: move|leave|discard} — without path/reset: where this library keeps its smart previews → {path, default, custom, available, count, bytes}. With path (or reset = back to `Smart Previews` in the library): use that folder instead (must exist or have an existing parent, and accept writes; never falls back to another drive). Smart previews already in the old folder need `existing`: move them, leave them (build again), or discard them → also {handled, failed}",
             always,
             smart_location
+        ),
+        #[cfg(not(target_arch = "wasm32"))]
+        cmd!(
+            "library.thumbnailCacheLocation",
+            "Thumbnail Cache Location",
+            [],
+            None,
+            "{path?: absolute folder, reset?: bool, existing?: move|leave|discard} — without path/reset: where this library keeps its thumbnail cache → {path, default, custom, available, bytes}. With path (or reset = back to `thumbs` in the library): use that folder instead, saved with the library (it must exist or have an existing parent, accept writes, and not be a library's own folder; never falls back to another drive; a chosen folder missing when the library opens is reported, and thumbnails stay in memory until it is back). Thumbnails already in the old folder need `existing` when there are any: move them, leave them (the new folder fills as the grid renders) or discard them → also {handled, failed}",
+            always,
+            thumbs_location
         ),
         cmd!(read "photo.smartPreview", "Smart Preview Status", [], None, "{id?} → {smartPreview: bool, originalOnline: bool}", always, |s, p| {
             Ok(smart_status_job(s, p)?())

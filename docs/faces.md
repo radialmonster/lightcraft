@@ -425,8 +425,8 @@ and 10 % of the frame, 176 and 352 px tiles): an α1 ARW (74 MB, 8640 × 5760 Ad
 read 24.3 MiB in 0.38–0.56 s and reads 1.1 MiB in 0.04–0.09 s. The tiles differ from the develop path's by 2–6 levels
 of 255 on average (the camera's rendering against LightCraft's camera look, which is fitted to it).
 
-Rendered faces are kept like other thumbnails: in memory, and in the library's thumbnail cache on disk (`thumbs/`,
-within the Settings ▸ Performance cache budget, least recently used files go first). The key is the photo's content
+Rendered faces are kept like other thumbnails: in memory, and in the library's thumbnail cache on disk (`thumbs/`, or the folder chosen
+for it in Settings ▸ Performance; within the Settings ▸ Performance cache budget, least recently used files go first). The key is the photo's content
 hash, its develop settings with the face's square as the crop, the tile size, the renderer version and the camera
 profiles, so an edit, another square or a new renderer makes a new picture, and the next launch shows the faces
 without reading the originals. Tile sizes are rounded up to a multiple of 16 px, so moving the thumbnail slider

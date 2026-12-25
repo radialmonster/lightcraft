@@ -137,7 +137,7 @@ impl crate::Session {
         if self.disk_alert.raised || self.disk_alert.probe.is_some() {
             return;
         }
-        let Some(dir) = self.library.as_ref().filter(|l| l.on_disk).map(crate::library::Library::thumbs_dir) else { return };
+        let Some(dir) = self.thumb_cache_dir() else { return };
         let at = web_time::Instant::now();
         if !now && self.disk_alert.checked_at.is_some_and(|t| at.saturating_duration_since(t) < CHECK_EVERY) {
             return;

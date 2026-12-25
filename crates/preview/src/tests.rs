@@ -157,6 +157,57 @@ fn stale_hit_does_not_touch_a_replacement() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A folder the user chose for the cache is never made, nor anything above it (issue #903: an
+/// unplugged drive's folder stays missing, and nothing appears at its mount point); the library's
+/// own folder still is.
+#[test]
+fn disk_cache_makes_its_own_folder_but_never_a_chosen_one() {
+    let root = temp_dir("mkdir");
+    std::fs::create_dir_all(&root).unwrap();
+    let img = gradient(16, 16, 3);
+    let k = hash_bytes(b"mk");
+    let own = root.join("thumbs");
+    assert!(DiskCache::new(&own, 1 << 20).put(k, &img));
+    assert!(DiskCache::new(&own, 1 << 20).get(k).is_some(), "the library's own folder is made");
+    let unplugged = root.join("unplugged").join("thumbs");
+    assert!(!DiskCache::chosen(&unplugged, 1 << 20).put(k, &img));
+    assert!(!root.join("unplugged").exists(), "nothing at the mount point");
+    let chosen = root.join("chosen");
+    let d = DiskCache::chosen(&chosen, 1 << 20);
+    assert!(!d.put(k, &img));
+    assert!(!chosen.exists(), "a chosen folder is not made");
+    assert!(d.get(k).is_none());
+    std::fs::create_dir(&chosen).unwrap();
+    assert!(d.put(k, &img), "written once it is back");
+    assert_eq!(super::disk::stats(&chosen).0, 1);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Moving a cache to another folder takes its thumbnails (under the name they have now) and
+/// nothing else; deleting one removes only its thumbnails.
+#[test]
+fn disk_cache_files_move_and_go_alone() {
+    let root = temp_dir("move");
+    let (from, to) = (root.join("from"), root.join("to"));
+    std::fs::create_dir_all(&to).unwrap();
+    let a = DiskCache::new(&from, 1 << 20);
+    let (ka, kb) = (hash_bytes(b"a"), hash_bytes(b"b"));
+    assert!(a.put(ka, &gradient(8, 8, 1)) && a.put(kb, &gradient(8, 8, 2)));
+    // a thumbnail under the name of before, and somebody's file in the folder
+    let b = from.join(&kb.to_string()[..2]).join(format!("{kb}.lcthumb"));
+    std::fs::rename(&b, b.with_extension("jpg")).unwrap();
+    std::fs::write(from.join("notes.txt"), b"mine").unwrap();
+    let (moved, failed) = super::disk::move_all(&from, &to);
+    assert!(failed.is_empty(), "{failed:?}");
+    assert_eq!((moved, super::disk::stats(&from).0, super::disk::stats(&to).0), (2, 0, 2));
+    let there = DiskCache::new(&to, 1 << 20);
+    assert!(there.get(ka).is_some() && there.get(kb).is_some(), "both are read in the new folder");
+    assert!(from.join("notes.txt").is_file(), "not the cache's");
+    let (removed, failed) = super::disk::remove_all(&to);
+    assert!(failed.is_empty() && removed == 2 && super::disk::stats(&to).0 == 0, "{failed:?}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 #[test]
 fn disk_cache_roundtrip_and_prune() {
     let dir = temp_dir("disk");

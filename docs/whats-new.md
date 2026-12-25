@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### Thumbnail cache folder per library
+- The thumbnail cache can now live outside the library (issue #903): Settings ▸ Performance ▸ Preview cache ▸ Choose
+  Folder…, under the size limit. Use it when the library sits on a network share or a slow disk and the grid waits on
+  it. The choice is saved with the library, as the smart previews folder is.
+- Thumbnails already cached can be moved, left where they are or deleted. Use Library Folder goes back to `thumbs` in
+  the library. A folder LightCraft makes for the cache is marked as a cache, so backup tools can skip it.
+- The folder must be an absolute path on a drive that is there, and not a library's own folder. If it is missing when
+  the library opens, LightCraft says so and keeps thumbnails in memory only; nothing is written to the library's drive
+  instead, and the folder is not made again.
+- Automation and the command line use `library.thumbnailCacheLocation {path?, reset?, existing?: move|leave|discard}`.
+  The web version keeps its thumbnails in the browser and has no such setting.
+
 ### Lightroom catalog crops follow a photo you turned
 - A Lightroom catalog import now turns an edited photo's crop with the Rotate Left or Rotate Right you gave
   the photo in LightCraft, as it already did for its masks and for photos Lightroom marks untouched. This
