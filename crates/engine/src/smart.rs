@@ -807,9 +807,13 @@ impl Existing {
 }
 
 /// Apply `what` to the smart previews in `from` for the new folder `to` → (moved or removed, failed).
+/// When `from` and `to` are one folder by any name (a link, letter case, `..`, a second mount) there
+/// is nothing to do: its previews stay in use (issue #6896). A preview that is its own destination
+/// (a shard of `to` linked to one of `from`) is never removed: with Move it counts as moved, with
+/// Discard it is kept, as it is the new folder's too.
 pub fn migrate(from: &Path, to: &Path, what: Existing) -> (usize, Vec<String>) {
     let (mut done, mut failed) = (0, Vec::new());
-    if what == Existing::Leave {
+    if what == Existing::Leave || lightcraft_preview::folder::same_folder(from, to) {
         return (done, failed);
     }
     for src in files(from) {
@@ -819,6 +823,12 @@ pub fn migrate(from: &Path, to: &Path, what: Existing) -> (usize, Vec<String>) {
             .and_then(|n| n.strip_suffix(".lcsp"))
             .filter(|stem| stem.len() == 32 && stem.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()))
             .map_or_else(|| to.join(name), |stem| to.join(&stem[..2]).join(name));
+        if lightcraft_preview::folder::same_file(&src, &dst) {
+            if what == Existing::Move {
+                done += 1;
+            }
+            continue;
+        }
         let r = match what {
             Existing::Discard => std::fs::remove_file(&src),
             _ => {

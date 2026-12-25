@@ -4,6 +4,7 @@
 //! - [`Lru`]: a cost-bounded memory LRU (decoded sources, rendered thumbnails).
 //! - [`DiskCache`]: rendered thumbnails as JPEG files keyed by `(content hash, settings hash,
 //!   size, renderer version)`, bounded in bytes (least recently used files are pruned).
+//! - [`folder`]: whether two chosen folders are one folder, or one is inside the other, by any name.
 //! - [`PreviewCache`]: memory LRU in front of the disk cache; shared by render workers.
 //! - [`JobPool`]: worker threads with per-slot de-duplication and priorities (visible thumbnails
 //!   before off-screen prefetch); runs jobs inline on wasm.
@@ -13,6 +14,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 pub mod disk;
+pub mod folder;
 pub mod hash;
 pub mod lru;
 pub mod pool;

@@ -1941,6 +1941,7 @@ fn location_json(s: &Session) -> Value {
 /// Show or change where smart previews are kept (per library).
 #[cfg(not(target_arch = "wasm32"))]
 fn smart_location(s: &mut Session, p: &Value) -> Result<Value> {
+    use lightcraft_preview::folder::{same_folder, within};
     const C: &str = "library.smartPreviewsLocation";
     let current = s.media.smart_dir.clone().ok_or_else(|| bad(C, "smart previews need a library on disk"))?;
     let reset = p.get("reset").and_then(Value::as_bool).unwrap_or(false);
@@ -1956,12 +1957,33 @@ fn smart_location(s: &mut Session, p: &Value) -> Result<Value> {
             if !d.is_absolute() {
                 return Err(bad(C, "path must be an absolute folder path"));
             }
-            (d.clone(), (d != default).then_some(d))
+            // the library's own folder by another name (a link to the library, `..`) is the default
+            if same_folder(&d, &default) { (default, None) } else { (d.clone(), Some(d)) }
         }
         _ => (default, None),
     };
-    if new_dir == current {
+    if new_dir == current && s.smart_previews_dir == custom {
         return Ok(location_json(s));
+    }
+    // The folder in use under another name (a link, letter case, junction, second mount): nothing
+    // moves or is removed, only the setting is saved (issue #6896).
+    if same_folder(&new_dir, &current) {
+        s.smart_previews_dir = custom;
+        s.media.smart_dir = Some(new_dir);
+        s.save_prefs()?;
+        let mut r = location_json(s);
+        r["handled"] = json!(0);
+        r["failed"] = json!([]);
+        return Ok(r);
+    }
+    // A folder inside the one in use would be emptied into itself (and its shards read as the old
+    // folder's): refused. The reverse, the folder in use inside the new one, is allowed: previews
+    // moved up land at other paths, and one that is its own destination is never removed (migrate).
+    if within(&new_dir, &current) {
+        return Err(bad(
+            C,
+            format!("{} is inside the smart previews folder in use ({}): choose a folder outside it", new_dir.display(), current.display()),
+        ));
     }
     // the new place must work before anything moves; there is no fallback to another drive
     crate::smart::check_writable(&new_dir).map_err(|e| bad(C, e))?;
@@ -2032,7 +2054,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Smart Previews Location",
             [],
             None,
-            "{path?: absolute folder, reset?: bool, existing?: move|leave|discard} — without path/reset: where this library keeps its smart previews → {path, default, custom, available, count, bytes}. With path (or reset = back to `Smart Previews` in the library): use that folder instead (must exist or have an existing parent, and accept writes; never falls back to another drive). Smart previews already in the old folder need `existing`: move them, leave them (build again), or discard them → also {handled, failed}",
+            "{path?: absolute folder, reset?: bool, existing?: move|leave|discard} — without path/reset: where this library keeps its smart previews → {path, default, custom, available, count, bytes}. With path (or reset = back to `Smart Previews` in the library): use that folder instead (must exist or have an existing parent, and accept writes; never falls back to another drive). Smart previews already in the old folder need `existing`: move them, leave them (build again), or discard them → also {handled, failed}. The folder in use chosen under another name (a link, letter case, `..`, a second mount) keeps its previews whatever `existing` says: only the name is saved (handled 0); a folder inside the one in use is refused",
             always,
             smart_location
         ),

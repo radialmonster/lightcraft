@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Choosing the Smart Previews folder again by another name keeps its previews
+- Settings → Performance → Smart previews: choosing the folder already in use by another name (a link to it or to
+  the library, another letter case, a junction, a second mount) no longer deletes its smart previews with **Move
+  them** or **Delete them**. LightCraft sees that it is the same folder, moves or deletes nothing and only saves the
+  new name (#6896).
+- A folder inside the one in use is refused. Choosing a folder that holds the one in use moves the previews up.
+
 ### Imported virtual copies keep their own keywords and caption
 - File ▸ Import Lightroom Catalog… no longer gives a virtual copy its original's keywords or caption when the copy
   has none of its own in Lightroom. Such a copy showed up under keywords it never had, in filters, smart albums and
