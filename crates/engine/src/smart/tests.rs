@@ -654,3 +654,46 @@ fn a_tail_with_too_many_mattes_is_not_trusted() {
     over.extend_from_slice(&new_tail);
     assert!(decode(&over).unwrap().2.is_none(), "a tail with more than the limit of mattes is not trusted");
 }
+
+/// Review of #1273: recording that a proxy holds this build's raw decode rewrites only its stamp, in place, keeps its
+/// modified time, never lowers a stamp or records past what the original needs, and a later bump records again.
+#[test]
+fn recording_the_source_decode_rewrites_only_the_stamp_and_a_later_bump_checks_again() {
+    let base = temp("record-source");
+    let file = base.join("p.lcsp");
+    let bytes = encode(&Rgb32f::new(16, 8), Some(&SourceInfo::default())).unwrap();
+    // the same proxy as written before the white-balance change (the JPEG is not text: splice the header only)
+    let nl = MAGIC.len() + bytes[MAGIC.len()..].iter().position(|b| *b == b'\n').unwrap();
+    let mut old = bytes[..MAGIC.len()].to_vec();
+    let line = String::from_utf8(bytes[MAGIC.len()..nl].to_vec()).unwrap();
+    old.extend_from_slice(line.replacen(&format!("\"{SOURCE_FIELD}\":{SOURCE_VERSION}"), &format!("\"{SOURCE_FIELD}\":1"), 1).as_bytes());
+    old.extend_from_slice(&bytes[nl..]);
+    std::fs::write(&file, &old).unwrap();
+    assert!(is_valid(&file) && source_stale(&file));
+    let mtime = std::fs::metadata(&file).unwrap().modified().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+
+    assert!(!record_source_current(&file, 2).unwrap(), "a container that needs a newer decode is not recorded");
+    assert!(std::fs::read(&file).unwrap() == old);
+    assert!(record_source_current(&file, 1).unwrap());
+    let now = std::fs::read(&file).unwrap();
+    assert_eq!(now.len(), old.len());
+    assert_eq!(now.iter().zip(&old).filter(|(a, b)| a != b).count(), 1, "one digit changes");
+    assert!(is_valid(&file) && !source_stale(&file));
+    assert_eq!(std::fs::metadata(&file).unwrap().modified().unwrap(), mtime, "the modified time is kept");
+    assert!(!record_source_current(&file, 1).unwrap(), "recorded once");
+    // taken back (a relink to other bytes): checked again, and recorded again
+    assert!(forget_source_record(&file).unwrap());
+    assert!(is_valid(&file) && source_stale(&file));
+    assert!(record_source_current(&file, 1).unwrap());
+
+    // a later bump: the recorded stamp is below it, so the next build checks and records again
+    let later = SOURCE_VERSION + 1;
+    assert!(source_stale_below(&file, later));
+    assert!(record_source_at(&file, 1, later).unwrap());
+    assert!(!source_stale_below(&file, later));
+    // and the stamp of a newer build is never taken back
+    assert!(!record_source_current(&file, 1).unwrap());
+    assert!(from_newer_build(&file));
+    let _ = std::fs::remove_dir_all(&base);
+}

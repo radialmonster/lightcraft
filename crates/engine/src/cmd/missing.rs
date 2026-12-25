@@ -186,6 +186,11 @@ fn relink(s: &mut Session, p: &Value) -> Result<Value> {
     };
     s.commit("Relink Photo", op)?;
     s.media.forget(id);
+    // (as the lens stamps above: what the old file showed of its container says nothing about another file)
+    #[cfg(not(target_arch = "wasm32"))]
+    if !confirmed {
+        crate::cmd::previews::forget_source_record(s, id);
+    }
     Ok(json!({"id": id.0, "path": abs}))
 }
 

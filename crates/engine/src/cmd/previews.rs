@@ -912,7 +912,8 @@ struct Ages {
 /// catalog's camera is only what was recorded at import, so the original's own bytes decide: its first bytes, and
 /// for a TIFF the structure the decoder's dispatch looks at (where it tells an ERF or MEF by its Make). Only proxies
 /// stamped below this build's version are checked, and each original is read at most once a pass: [`Ages::checked`]
-/// keeps what it found as [`Sniff::Read`].
+/// keeps what it found as [`Sniff::Read`]. A proxy the read shows to be current is stamped so ([`Ages::record`]), and
+/// is not read for again until the version is bumped.
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Sniff {
@@ -1022,10 +1023,8 @@ impl Sniff {
                         lightcraft_raw::sparse::HeaderPlan::Ready | lightcraft_raw::sparse::HeaderPlan::Whole(_) => break,
                     }
                 }
-                let format = lightcraft_raw::probe(&buf);
-                drop(buf);
-                crate::memory::release();
-                format
+                // (the buffer's pages go back to the system once a pass: [`release_after_reads`])
+                lightcraft_raw::probe(&buf)
             }
         };
         #[cfg(test)]
@@ -1073,6 +1072,60 @@ impl Ages {
         };
         self.sniff = Sniff::Read(version);
         (version.is_some_and(|v| crate::smart::source_stale_below(path, v)), self)
+    }
+
+    /// The container read [`Ages::checked`] would make, done ahead of it and without [`SMART_WRITE`]: the original is
+    /// not written by any smart-preview writer, and what was read only decides once the lock is held (where the proxy
+    /// is checked again). Only for a complete proxy stamped below this build's decode version.
+    fn read_ahead(self, path: &std::path::Path, original: Option<&crate::media::SourceRef>) -> Ages {
+        match (self.sniff, original) {
+            (Sniff::Container, Some(crate::media::SourceRef::File { path: original, .. })) if crate::smart::source_stale(path) => {
+                Ages { sniff: Sniff::Read(self.sniff.version(original)), ..self }
+            }
+            _ => self,
+        }
+    }
+
+    /// Whether these ages hold a container read made this pass.
+    fn read(&self) -> bool {
+        matches!(self.sniff, Sniff::Read(_))
+    }
+
+    /// Record with the proxy at `path`, which was just found not stale, what its original's bytes showed: that it needs
+    /// no newer decode than the proxy holds ([`crate::smart::record_source_current`]). Nothing when the original was
+    /// not read or could not be told (offline, unreadable, no container this read knows). Under [`SMART_WRITE`].
+    fn record(&self, path: &std::path::Path) {
+        if let Sniff::Read(Some(needed)) = self.sniff
+            && let Err(e) = crate::smart::record_source_current(path, needed)
+        {
+            log::info!("smart preview {}: decode version not recorded: {e}", path.display());
+        }
+    }
+}
+
+/// A photo was relinked to a file not shown to be the same bytes: take back the decode version its proxy recorded
+/// from the old file ([`crate::smart::forget_source_record`]), so the next pass reads the new one. Its proxy keeps
+/// its name when the catalog keeps the old content hash (the new file could not be probed).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn forget_source_record(s: &Session, id: lightcraft_catalog::PhotoId) {
+    let (Some(dir), Some(p)) = (s.media.smart_dir.as_deref(), s.catalog.photo(id)) else { return };
+    if !p.develops_raw() {
+        return;
+    }
+    let path = crate::smart::file_path(dir, p);
+    let _one = SMART_WRITE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if path.is_file()
+        && let Err(e) = crate::smart::forget_source_record(&path)
+    {
+        log::info!("smart preview {}: {e}", path.display());
+    }
+}
+
+/// Give back the pages the container reads of a pass allocated, once for the pass rather than once per file.
+#[cfg(not(target_arch = "wasm32"))]
+fn release_after_reads(read: bool) {
+    if read {
+        crate::memory::release();
     }
 }
 
@@ -1140,10 +1193,20 @@ fn smart_run(
             std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         }
     }
+    let mut read = false;
     for (id, path, source, ages) in jobs {
         if state.is_some_and(|(st, _)| st.cancel.load(Ordering::Relaxed)) {
             break;
         }
+        // the original's container, read before the lock so other writers don't wait on it
+        let ages = if discard {
+            ages
+        } else {
+            let before = ages.read();
+            let ages = ages.read_ahead(&crate::smart::existing_file_path(dir, path.clone()), source.as_ref());
+            read |= !before && ages.read();
+            ages
+        };
         let _one = SMART_WRITE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         // Read either the new shard or a pre-upgrade flat file, without making new work
         // depend on having the original online.
@@ -1160,11 +1223,13 @@ fn smart_run(
             let damaged = path.exists();
             let valid = damaged && crate::smart::is_valid(&path);
             let newer = valid && crate::smart::from_newer_build(&path);
-            let stale = valid && !newer && ages.checked(&path, source.as_ref()).0;
+            let (stale, ages) = if valid && !newer { ages.checked(&path, source.as_ref()) } else { (false, ages) };
             if valid && !stale {
                 n.built += 1;
                 if newer {
                     n.newer_kept += 1;
+                } else {
+                    ages.record(&path);
                 }
             } else {
                 // Capture provenance before decoding. A reload during that decode makes its
@@ -1230,6 +1295,7 @@ fn smart_run(
             task.progress(done as u64, st.total as u64);
         }
     }
+    release_after_reads(read);
     Ok(n)
 }
 
@@ -1346,15 +1412,27 @@ fn refresh_stale(dir: &std::path::Path, jobs: Vec<SmartJob>) {
         let _one = SMART_WRITE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         (crate::lens_profiles::generation(), crate::lens_profiles::cache_key())
     };
+    // Read without the lock (the opening goes on, and other writers don't wait on these reads); what a read found
+    // goes to `smart_run` with the ages, which checks again under the lock, or is recorded with a proxy it keeps.
+    let mut read = false;
     let stale: Vec<SmartJob> = jobs
         .into_iter()
         .map(|(id, path, source, ages)| (id, crate::smart::existing_file_path(dir, path), source, ages))
         .filter_map(|(id, path, source, ages)| {
-            // (the ages carry what the container read found into `smart_run`, which checks again)
             let (stale, ages) = ages.checked(&path, source.as_ref());
+            read |= ages.read();
+            if !stale && matches!(ages.sniff, Sniff::Read(Some(_))) {
+                let _one = SMART_WRITE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                // (checked again: a writer may have replaced the proxy since)
+                let (stale, ages) = ages.checked(&path, source.as_ref());
+                if !stale {
+                    ages.record(&path);
+                }
+            }
             stale.then_some((id, path, source, ages))
         })
         .collect();
+    release_after_reads(read);
     if !stale.is_empty() {
         // `custom`: the folder is there already, and must not be recreated if it went away since
         match smart_run(dir, true, false, stale, None) {

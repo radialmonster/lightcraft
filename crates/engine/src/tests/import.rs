@@ -4104,6 +4104,14 @@ fn edit_smart_header(file: &Path, edit: impl FnOnce(&mut Value)) {
     std::fs::write(file, out).unwrap();
 }
 
+/// A smart preview's bytes after its header line: its pixels and stored facts.
+fn smart_body(file: &Path) -> Vec<u8> {
+    let bytes = std::fs::read(file).unwrap();
+    let start = b"LCSP1\n".len();
+    let nl = start + bytes[start..].iter().position(|b| *b == b'\n').unwrap();
+    bytes[nl..].to_vec()
+}
+
 fn smart_header(file: &Path) -> Value {
     let bytes = std::fs::read(file).unwrap();
     let start = b"LCSP1\n".len();
@@ -6837,18 +6845,18 @@ fn an_erf_or_mef_under_another_raw_extension_has_its_smart_preview_rebuilt_from_
 }
 
 /// Review of #1273: a raw from an Epson camera that is no ERF (here a DNG, its samples a 3.2 MB hole) keeps its
-/// version-1 smart preview, which is current for it, and telling so reads only its structure, on every Build Smart
-/// Previews and every opening scan, not the whole original.
+/// version-1 smart preview's pixels, which are current for it; telling so reads only its structure, not the whole
+/// original, and once told it is recorded, so the opening scan does not read it again.
 #[test]
 fn an_epson_raw_of_another_container_keeps_its_smart_preview_after_a_bounded_read() {
     use std::sync::atomic::Ordering;
     let (mut s, src, lib, photos, calls) = smart_container_library("smartsource-epson-dng", &[("d.raw", synthetic_epson_dng(), "SEIKO EPSON CORP.")]);
     let (id, file, path) = &photos[0];
-    let before = std::fs::read(file).unwrap();
+    let before = smart_body(file);
     let r = s.execute("library.smartPreviews", &json!({})).unwrap();
     assert_eq!((r["built"].as_u64(), r["refreshed"].as_u64()), (Some(1), Some(0)), "{r}");
     assert_eq!(calls.load(Ordering::SeqCst), 0, "not decoded");
-    assert!(std::fs::read(file).unwrap() == before, "its proxy is kept");
+    assert!(smart_body(file) == before, "its proxy's pixels are kept");
     let (reads, bytes) = crate::cmd::previews::take_sniff_reads(path);
     assert_eq!(reads, 1);
     assert!(bytes < 1 << 20, "{bytes} bytes of {} read", std::fs::metadata(path).unwrap().len());
@@ -6856,7 +6864,14 @@ fn an_epson_raw_of_another_container_keeps_its_smart_preview_after_a_bounded_rea
     rearm_opening_scan(&mut s, &[], &[*id]);
     crate::cmd::previews::refresh_stale_smart_previews(&mut s).unwrap().join().unwrap();
     assert_eq!(calls.load(Ordering::SeqCst), 0);
-    assert!(std::fs::read(file).unwrap() == before);
+    assert!(smart_body(file) == before);
+    assert_eq!(crate::cmd::previews::take_sniff_reads(path).0, 0, "recorded: not read again");
+
+    // stamped below again (as by an older build's rewrite): the opening scan tells it again, from its structure
+    rearm_opening_scan(&mut s, &[file], &[*id]);
+    crate::cmd::previews::refresh_stale_smart_previews(&mut s).unwrap().join().unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert!(smart_body(file) == before);
     let (reads, bytes) = crate::cmd::previews::take_sniff_reads(path);
     assert_eq!(reads, 1);
     assert!(bytes < 1 << 20, "{bytes} bytes read by the opening scan");
@@ -6879,14 +6894,14 @@ fn an_erf_or_mef_is_told_by_its_bytes_whatever_maker_the_catalog_recorded() {
             ("n.raw", synthetic_tiff_raw("NIKON CORPORATION", 32803, 1, (1000, 2000), 3_000_000, false), "NIKON CORPORATION"),
         ],
     );
-    let before = std::fs::read(&photos[2].1).unwrap();
+    let before = smart_body(&photos[2].1);
     let r = s.execute("library.smartPreviews", &json!({})).unwrap();
     assert_eq!(r["refreshed"].as_u64(), Some(2), "{r}");
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2, "the ERF and the MEF are decoded");
     for (_, file, _) in &photos[..2] {
         assert_eq!(smart_header(file)["source_version"], json!(crate::smart::SOURCE_VERSION));
     }
-    assert!(std::fs::read(&photos[2].1).unwrap() == before, "the DNG's proxy is kept");
+    assert!(smart_body(&photos[2].1) == before, "the DNG's proxy keeps its pixels");
     for (_, _, path) in &photos {
         let (reads, bytes) = crate::cmd::previews::take_sniff_reads(path);
         assert_eq!(reads, 1, "{path}");
@@ -6941,6 +6956,59 @@ fn the_opening_scan_reads_each_originals_container_once() {
     for (_, _, path) in &photos {
         assert_eq!(crate::cmd::previews::take_sniff_reads(path).0, 1, "{path}");
     }
+    let _ = std::fs::remove_dir_all(&src);
+    let _ = std::fs::remove_dir_all(&lib);
+}
+
+/// Review of #1273: once an ordinary raw's own bytes have shown that its proxy holds this build's decode, that is
+/// recorded with the proxy, so later builds and openings (here after a look or lens-database change rearms the scan)
+/// never read the original again for it, and its pixels are not rewritten. A CRW, ERF or MEF under another extension
+/// is still rebuilt, and a photo relinked to another file is decoded from that file.
+#[test]
+fn an_ordinary_raws_original_is_read_at_most_once_over_builds_and_openings() {
+    use std::sync::atomic::Ordering;
+    let crw = ([b"II\x1a\0\0\0HEAPCCDR".as_slice(), &[0; 32]].concat(), 46);
+    let (mut s, src, lib, photos, calls) = smart_container_library(
+        "smartsource-record",
+        &[
+            ("n.raw", synthetic_tiff_raw("NIKON CORPORATION", 32803, 1, (1000, 2000), 3_000_000, false), "NIKON CORPORATION"),
+            ("d.raw", synthetic_epson_dng(), ""),
+            ("e.raw", synthetic_erf(), ""),
+            ("m.raw", synthetic_mef(), "NIKON CORPORATION"),
+            ("c.raw", crw, ""),
+        ],
+    );
+    let ids: Vec<PhotoId> = photos.iter().map(|p| p.0).collect();
+    let ordinary = &photos[..2];
+    let bodies: Vec<Vec<u8>> = ordinary.iter().map(|(_, file, _)| smart_body(file)).collect();
+    let mut reads = vec![0; photos.len()];
+    for pass in 0..3 {
+        let r = s.execute("library.smartPreviews", &json!({})).unwrap();
+        assert_eq!(r["refreshed"].as_u64(), Some(if pass == 0 { 3 } else { 0 }), "pass {pass}: {r}");
+        rearm_opening_scan(&mut s, &[], &ids);
+        crate::cmd::previews::refresh_stale_smart_previews(&mut s).unwrap().join().unwrap();
+        for (n, (_, _, path)) in reads.iter_mut().zip(&photos) {
+            *n += crate::cmd::previews::take_sniff_reads(path).0;
+        }
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 3, "only the CRW, ERF and MEF are decoded");
+    for ((n, (_, file, path)), body) in reads.iter().zip(ordinary).zip(&bodies) {
+        assert!(*n <= 1, "{path} read {n} times");
+        assert_eq!(smart_header(file)["source_version"], json!(crate::smart::SOURCE_VERSION), "{path}: recorded");
+        assert!(smart_body(file) == *body, "{path}: the pixels are not rewritten");
+    }
+    for (_, file, path) in &photos[2..] {
+        assert_eq!(smart_header(file)["source_version"], json!(crate::smart::SOURCE_VERSION), "{path}: rebuilt");
+    }
+    // relinked to another file (an ERF under another extension): decoded from that file, not kept for the old one
+    let other = src.join("other.raw");
+    write_synthetic_raw(&other, &synthetic_erf());
+    // (the probe can't read it, so the catalog keeps the old content hash, and the photo the old proxy)
+    s.execute("photo.relink", &json!({"id": ordinary[0].0.0, "path": other.to_string_lossy()})).unwrap();
+    let before = calls.load(Ordering::SeqCst);
+    s.execute("library.smartPreviews", &json!({"ids": [ordinary[0].0.0]})).unwrap();
+    assert_eq!(crate::cmd::previews::take_sniff_reads(&other.to_string_lossy()).0, 1, "the new file is checked");
+    assert!(calls.load(Ordering::SeqCst) > before, "and, an ERF, decoded");
     let _ = std::fs::remove_dir_all(&src);
     let _ = std::fs::remove_dir_all(&lib);
 }

@@ -618,6 +618,95 @@ pub fn source_stale_below(path: &Path, needed: u32) -> bool {
     complete_header(path).is_some_and(|h| header_version(&h, SOURCE_FIELD) < u64::from(needed))
 }
 
+/// Record in the complete proxy at `path` that its source is what this build's raw decode would give: its original's
+/// own bytes showed that it needs decode version `needed` ([`source_version_for`] of the container it really is), which
+/// is no newer than the one stamped. The stamp is raised to [`SOURCE_VERSION`], so no later pass reads the original
+/// again for it; a later bump is above it and checks again. Returns whether the proxy was changed.
+///
+/// A proxy is named by its original's content ([`file_name`]), so what is recorded is about that content and holds for
+/// every library sharing the folder; another file has another proxy, or, when a relink could not show its bytes are
+/// the same and the photo keeps its old name, has the record taken back ([`forget_source_record`]). Only the digits of the
+/// stamp are rewritten, in place and through the one handle the header was checked on: the pixels and tail are not
+/// read, decoded or moved, a crash leaves the old digit or the new one (both a valid header), and a proxy another
+/// process replaced meanwhile is left alone (the write lands in the file it unlinked). Nothing is written when the new
+/// stamp has more digits than the old or the proxy is from a newer build; a file or volume that can't be written (read
+/// only, or a full copy-on-write volume) gives an error and keeps its old stamp. The file's
+/// modified time is kept: the picture did not change, and a backup that keeps the old stamp only costs one more check.
+/// Call under the preview writer's lock.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn record_source_current(path: &Path, needed: u32) -> Result<bool, String> {
+    record_source_at(path, needed, SOURCE_VERSION)
+}
+
+/// [`record_source_current`] with the build's version given, so tests can stand for a later bump.
+#[cfg(not(target_arch = "wasm32"))]
+fn record_source_at(path: &Path, needed: u32, current: u32) -> Result<bool, String> {
+    restamp_source(path, current, current, |stamped| stamped < u64::from(current) && u64::from(needed) <= stamped)
+}
+
+/// Take back what [`record_source_current`] recorded in the proxy at `path`: its photo was relinked to a file that was
+/// not shown to be the same bytes, so what the old file showed says nothing about the new one. A stamp at this build's
+/// version goes one below it, so the next pass reads the new original once (and records again, or rebuilds the proxy
+/// when its container needs it). Written as [`record_source_current`] writes; under the preview writer's lock.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn forget_source_record(path: &Path) -> Result<bool, String> {
+    let Some(below) = SOURCE_VERSION.checked_sub(1) else { return Ok(false) };
+    restamp_source(path, below, SOURCE_VERSION, |stamped| stamped == u64::from(SOURCE_VERSION))
+}
+
+/// Rewrite the source stamp of the complete proxy at `path` to `to`, in place, when `accept` takes the stamp it has
+/// and no version in it is above `current` (a newer build's proxy is left alone). See [`record_source_current`].
+#[cfg(not(target_arch = "wasm32"))]
+fn restamp_source(path: &Path, to: u32, current: u32, accept: impl Fn(u64) -> bool) -> Result<bool, String> {
+    use std::io::{Read, Seek, SeekFrom, Write};
+    let err = |e: std::io::Error| format!("{}: {e}", path.display());
+    // (a proxy that is not a regular file is no proxy: never wait on one)
+    if !std::fs::metadata(path).map_err(err)?.is_file() {
+        return Ok(false);
+    }
+    let mut f = std::fs::OpenOptions::new().read(true).write(true).open(path).map_err(err)?;
+    let meta = f.metadata().map_err(err)?;
+    if !meta.is_file() {
+        return Ok(false);
+    }
+    let mut head = Vec::with_capacity(1024);
+    (&mut f).take(HEADER_MAX).read_to_end(&mut head).map_err(err)?;
+    let Some(rest) = head.strip_prefix(MAGIC) else { return Ok(false) };
+    let Some(line) = rest.iter().position(|b| *b == b'\n').and_then(|nl| rest.get(..nl)) else { return Ok(false) };
+    let Ok(json) = serde_json::from_slice::<serde_json::Value>(line) else { return Ok(false) };
+    let stamped = header_version(&json, SOURCE_FIELD);
+    let newer = header_version(&json, LOOK_FIELD) > u64::from(crate::camera_preview::LOOK_VERSION)
+        || header_version(&json, ENC_FIELD) > ENCODE_VERSION
+        || stamped > u64::from(current);
+    if newer || !accept(stamped) {
+        return Ok(false);
+    }
+    let key = format!("\"{SOURCE_FIELD}\":{stamped}");
+    let mut found = line.windows(key.len()).enumerate().filter(|(_, w)| *w == key.as_bytes()).map(|(i, _)| i);
+    let (Some(at), None) = (found.next(), found.next()) else { return Ok(false) };
+    let (old, new) = (stamped.to_string(), to.to_string());
+    let Some(digits) = at.checked_add(key.len()).and_then(|end| end.checked_sub(old.len())) else { return Ok(false) };
+    if old.len() != new.len() {
+        return Ok(false);
+    }
+    // the changed line must read back as the same header with only the stamp changed
+    let mut changed = line.to_vec();
+    let Some(span) = changed.get_mut(digits..digits + new.len()) else { return Ok(false) };
+    span.copy_from_slice(new.as_bytes());
+    let mut expect = json;
+    expect[SOURCE_FIELD] = serde_json::json!(to);
+    if serde_json::from_slice::<serde_json::Value>(&changed).ok() != Some(expect) {
+        return Ok(false);
+    }
+    let modified = meta.modified().ok();
+    f.seek(SeekFrom::Start((MAGIC.len() + digits) as u64)).map_err(err)?;
+    f.write_all(new.as_bytes()).map_err(err)?;
+    if let Some(t) = modified {
+        let _ = f.set_modified(t);
+    }
+    Ok(true)
+}
+
 /// The marker file in a smart previews folder: the camera-look fit version and encode version its
 /// proxies were last checked at, plus the loaded lens database identity ([`look_checked`]).
 const LOOK_MARKER: &str = "look-version";
