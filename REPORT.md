@@ -37,7 +37,8 @@ Hygiene: no CRLF, no scratch files, and no new vendor names (the doc line only r
 The commit message matches the diff. Neither test races at RUST_TEST_THREADS=2: they use their own temp dirs,
 and the SNIFF_READS registry is keyed by unique paths.
 
-Checks run (worktree of 6ea1d0d72, RUST_TEST_THREADS=2)
+Checks run (worktree of 6ea1d0d72, RUST_TEST_THREADS=2; repeated after forcing a rebuild of every workspace crate from
+this tree, since the first run shared a build folder with another worktree: same results)
 - cargo fmt --all --check: ok.
 - cargo clippy -p lightcraft-engine --all-targets -D warnings: ok.
 - cargo test -p lightcraft-engine --lib -- smart: 68 passed. A second filter (container erf mef epson
