@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+### Thumbnail cache folder per library
+- The thumbnail cache can now live outside the library (issue #903): Settings ▸ Performance ▸ Preview cache ▸ Choose
+  Folder…, under the size limit. Use it when the library sits on a network share or a slow disk and the grid waits on
+  it. The choice is saved with the library, as the smart previews folder is.
+- The new folder is used at once. Thumbnails already cached can be left where they are, or moved or deleted in the
+  background, with a row in the activity stack that can stop it; opening another library stops it too, and Quit asks
+  first. What is not handled stays in the old folder. Use
+  Library Folder goes back to `thumbs` in the library. A folder LightCraft makes for the cache is marked as a cache, so
+  backup tools can skip it.
+- The folder must be an absolute path on a drive that is there, and not inside a library's folder or inside the folder
+  in use. The folder in use chosen again under another name (a link, other letter case) changes nothing on disk. If the
+  folder is missing when the library opens, LightCraft says so and keeps thumbnails in memory only; nothing is written
+  to the library's drive instead, and the folder is not made again. A mount point left behind by an unmounted drive
+  looks like an ordinary empty folder, and is used as one.
+- Libraries may share a folder. Each keeps it within its own size limit, and moving, deleting or discarding thumbnails
+  there (Discard Preview Cache included) affects all of them; thumbnails are made again when needed.
+- Automation and the command line use `library.thumbnailCacheLocation {path?, reset?, existing?: move|leave|discard,
+  wait?}` (`wait` runs the move or delete before it answers). The web version keeps its thumbnails in the browser and
+  has no such setting.
+
 ### Imported virtual copies keep their own keywords and caption
 - File ▸ Import Lightroom Catalog… no longer gives a virtual copy its original's keywords or caption when the copy
   has none of its own in Lightroom. Such a copy showed up under keywords it never had, in filters, smart albums and
