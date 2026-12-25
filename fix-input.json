@@ -1,0 +1,219 @@
+{
+ "260": {
+  "body": "## Summary\n\nWhen the desktop app fails during startup, it usually leaves the user nothing to report. A Windows user reported a loading cursor when clicking to open, and then no LightCraft process in Task Manager. The process starts and exits within a second or two. Today neither the user nor a maintainer can find out why without running it from a terminal.\n\nThis is about diagnostics, not one particular crash. #250 (macOS 12, Intel Iris Pro: the icon appears, then goes away) looks like the same kind of report. There, a macOS crash report happened to identify the cause.\n\n## What exists today (from reading `main` at 629e393)\n\n| Mechanism | Where | Covers a failed launch? |\n| --- | --- | --- |\n| Panic log `%TEMP%\\lightcraft-panics.log` (temp dir on every OS) | `apps/lightcraft/src/main.rs:443`, `crates/engine/src/guard.rs` | Only Rust panics. It is in the temp folder, which users don't look in and which gets cleaned. |\n| `log` records via `StderrLog`, `LIGHTCRAFT_LOG=info\\|debug` | `main.rs:414-440` | No. They go to stderr only, and the Windows release build uses `windows_subsystem = \"windows\"` (`main.rs:21`), so stderr goes nowhere when the app is started normally. |\n| `eframe::run_native` returning `Err` (e.g. the window's GPU device can't be created) | `main()` returns `eframe::Result` | Rust prints `Error: …` to stderr and exits with code 1. That is invisible on Windows and in a macOS app started from Finder. |\n| GPU crash marker `<config>/gpu-init.marker` (#136) | `crates/gpu/src/backend.rs:129-160`, `main.rs:86-108` | Only the **compute** device. The window renderer (egui-wgpu, `window_wgpu_options`, `main.rs:77`) is created without it. If the driver crashes there, every launch fails the same way and GPU rendering is never switched off. `LIGHTCRAFT_GPU_BACKEND=off` also keeps the platform default for the window (`window_backends`, `backend.rs:115`). |\n| Native crashes (access violation in a driver DLL) | — | Not a panic, so nothing from LightCraft. On Windows, only the Event Viewer \"Application Error\" entry is left. |\n\nA separate detail: #168 reports that native builds install no `log` backend. The desktop app on `main` now has `StderrLog`, but the problem above remains while that output only goes to stderr.\n\n## What a user can do today (Windows)\n\n1. Look for `%TEMP%\\lightcraft-panics.log`.\n2. Event Viewer ▸ Windows Logs ▸ Application ▸ \"Application Error\" for `lightcraft.exe` (faulting module).\n3. Run it from PowerShell so the error output is captured:\n   `$env:LIGHTCRAFT_LOG=\"debug\"; & \"C:\\Program Files\\LightCraft\\lightcraft.exe\" 2> \"$env:TEMP\\lightcraft-stderr.txt\"`\n4. Try another window backend: `$env:LIGHTCRAFT_GPU_BACKEND=\"vulkan\"`.\n\nThat is a lot to ask from someone whose app \"just doesn't open\".\n\n## Status on main (38f8d250)\n\n- **Startup log on disk:** done by #286 (`apps/lightcraft/src/logging.rs`). `<settings folder>/logs/lightcraft.log` is written, the two previous runs are kept as `.1` and `.2`, and panics are recorded.\n- **Failed `run_native` reported:** done by #370. A native message box shows the error and names the log.\n- **Window renderer crash marker:** done. `apps/lightcraft/src/window_gpu.rs` probes DX12, Vulkan, GL and glow, keeps a `window-init.marker` while the renderer starts, relaunches with the next one, and remembers the one that worked.\n- **Help ▸ Open Log Folder:** done (`app.openLogFolder`, `crates/ui-egui/src/menus.rs:2383`).\n\nWhat's still missing: a launch that dies or hangs after the window's renderer is up (opening the library, the first frame, reopening the last view) leaves no record of how far it got, and the next launch starts the same way again.\n\n## Proposal: a startup journal with an automatic safe start\n\nOne mechanism covers what is left. It turns any start that didn't reach a working window into a notice and a safe next start.\n\n1. **Startup stages in the log and in one marker.** Startup writes each stage it reaches to the log and to `<settings folder>/startup.marker`, with the time since launch:\n   - settings read\n   - GPU compute device (`gpu-init.marker`)\n   - window renderer (`window-init.marker`)\n   - library opened\n   - first frame drawn\n   - last view restored (the photo or folder that was open)\n\n   The marker is removed when the first frame has been drawn *and* the last view has been restored. The existing GPU and window markers stay as they are, and the journal names them as stages, so there is one place to read how far a start got. Writes stay best effort and never stop the app from starting. `--memory` and `LIGHTCRAFT_NO_PREFS` sessions write no marker, as with the GPU marker today.\n2. **A hang watchdog.** A thread started with the journal logs \"startup still at stage X after N s\" at 10 s and 30 s if the first frame hasn't been drawn. A start that hangs with no window then shows its stage in the log, even if the user ends it from Task Manager.\n3. **Safe start on the next launch.** If `startup.marker` is left behind, the next launch starts in safe mode for that one launch and says why: \"LightCraft didn't finish starting last time (stopped at: library opened). It started in safe mode. Restart Normally / Open Log Folder\". Safe mode:\n   - GPU rendering off for this launch (CPU rendering),\n   - the window renderer chain as `window_gpu` already chooses it,\n   - no library opened automatically. The launch list of recent libraries opens instead, as if Alt/Option were held (`library_problem::launch_plan`),\n   - no last photo or folder restored, and no background jobs resumed (imports, previews, face scans).\n\n   Safe mode changes nothing in the saved settings. \"Restart Normally\" relaunches with the user's settings. If the marker is left again by a safe start, the notice also points to Report a Bug (#1015) with that run's log.\n4. **Starting in safe mode on purpose.** `lightcraft --safe` does the same as point 3. The installers add a \"LightCraft (safe mode)\" shortcut (Windows Start menu, Linux `.desktop` action). On macOS, holding Shift while the app opens does the same, because Finder launches can't take arguments.\n\nEdge cases:\n- A crash after the first frame (while restoring the last view, or in a background job) is caught by the \"last view restored\" stage. A crash later during normal work is not a startup failure and doesn't trigger safe mode.\n- Two instances at once: each run has its own marker entry (process id), so a second window doesn't look like a crash of the first.\n- Read-only or full settings folder: no marker can be written, so no safe start follows. The log says so on stderr, and the app starts normally.\n- Native crashes inside a driver still can't be caught, but the journal shows the stage they happened in, and the next launch avoids that stage's default path.\n\nHow to test:\n- Tests with an injected failure at each stage (a panic, `process::abort`, and a sleep longer than the watchdog). The next launch must find the marker, name the stage, start in safe mode and remove the marker once it gets through.\n- `--safe`: GPU off, no library opened, no last view, settings file unchanged byte for byte.\n- A normal start leaves no marker. Two quick starts in a row don't trigger safe mode.\n- Windows, macOS (Finder launch and Shift) and Linux (X11 and Wayland). The Flatpak build writes the marker in its own settings folder.\n\nWhy not the alternatives: logging progress lines alone tells a maintainer where a start stopped, but the user still can't get back in. A safe start that the user has to choose from a shortcut or a flag is not found by someone whose app \"just doesn't open\". A first-frame watchdog without the stage journal knows that a start failed but not where, so it can't say which path to avoid. Putting all three into one marker and one safe mode gives the user a way back in automatically, and the log a reason, without a separate mechanism for each stage.\n",
+  "comments": [
+   {
+    "by": "bflatastic",
+    "at": "2026-10-08T19:43:15Z",
+    "body": "Progress on `main`, @radialmonster:\n- **Idea 1, a startup log on disk:** done by #286. `logs/lightcraft.log` in the settings folder, the two previous runs kept beside it, and panics recorded too.\n- **Idea 2:** done by #370. If eframe can't open the window, the error is logged and shown in a native message box, in the user's language, that names the log file. Before, the app just vanished.\n\nStill open: the window-renderer crash marker (3), Help ▸ Open Log Folder (4), startup progress lines (5), a safe start (6) and a first-frame watchdog (7). I'll keep this issue open for those.\n\n---\n_Generated by [Claude Code](https://claude.ai/code)_"
+   },
+   {
+    "by": "radialmonster",
+    "at": "2026-12-25T06:59:31Z",
+    "body": "Working on this: the startup stage record and the hang watchdog (the first two parts of what's left). The one-launch safe start isn't part of it.\n"
+   }
+  ],
+  "number": 260,
+  "title": "Desktop app: when startup fails, nothing is written to disk and nothing tells the user why"
+ },
+ "650": {
+  "body": "Many existing issues indicate a need for new camera support, typically resolved by users uploading samples to https://raw.pixls.us/. It may be a significant quality-of-life improvement if Lightcraft could auto-detect when a camera or raw format is unsupported and proactively inform the user. \n\nThis notification should provide clear instructions and a direct link to https://raw.pixls.us/ so users can easily contribute the necessary samples to resolve their issue.\n\nThis could be then linked to the https://github.com/storytold/lightcraft/issues/648",
+  "comments": [
+   {
+    "by": "radialmonster",
+    "at": "2026-10-10T04:09:01Z",
+    "body": "Most of the detection already exists. When LightCraft can't decode a raw, it imports it as **preview only**, with the decoder's reason (\"Olympus compressed ORF\", \"Sony SR2 …\"). A grid badge and notices in the loupe, Edit panel and Info panel show it, and `previewOnly` is reported in `catalog.query`. Reload clears it once a later version decodes the file. So this would mostly mean adding guidance and a link to that existing notice.\n\nSome thoughts on what the notice could say, from collecting samples for these issues:\n- **Ask for uploads even when a model already has samples.** One file per model only goes so far. Camera colour profiles, lens corrections and regression checks all need several shots per model: different light (daylight, shade, indoor, high ISO), different lenses, and each raw mode the camera offers (compressed or lossless, crop modes, C-RAW, and so on). So the notice could link the camera's raw.pixls.us page, if one exists, together with the upload page, and ask for a few more varied files rather than just one.\n- **Mention the review queue.** raw.pixls.us uploads wait in a queue before they appear. Someone who wants a specific file looked at sooner can also open a GitHub issue and share it there, for example through a Google Drive link.\n- **Wrong colour isn't detected.** Only decode failures are detected; files that decode but look wrong, such as off colours or a wrong crop, can't be flagged automatically. A general \"help improve support for your camera\" link to raw.pixls.us, in Help or in the Info panel, would catch those too.\n\nIf the maintainers want this, it's a small change to the preview-only notice, and I'm happy to send a PR.\n"
+   },
+   {
+    "by": "Maijin",
+    "at": "2026-10-10T04:11:44Z",
+    "body": "Actually the raw.pixls.us was one idea - I would probably also link it with the other suggestion here https://github.com/storytold/lightcraft/issues/648 :)"
+   },
+   {
+    "by": "notdezzi",
+    "at": "2026-10-13T12:57:01Z",
+    "body": "Working on this — PR to follow."
+   },
+   {
+    "by": "radialmonster",
+    "at": "2026-12-25T06:59:33Z",
+    "body": "Taking this over, since the claim from October has no PR yet: guidance and a link for submitting a sample, shown with the existing \"preview only\" notice.\n"
+   }
+  ],
+  "number": 650,
+  "title": "Implement auto-detection for missing camera support (RAW, NEF etc.) and suggest contributing to Raw Pixls"
+ },
+ "903": {
+  "body": "The thumbnail cache always goes in `<library folder>/thumbs` (`crates/engine/src/library.rs:390`). Settings ▸ Thumbnail cache only sets its size (512 MB-8 GB).\n\nSmart previews already have their own folder setting, per library (Settings ▸ Smart previews ▸ Choose Folder…). That one refuses relative paths and reports a missing drive instead of silently using another folder.\n\n**Why it matters:** if the library itself has to live on a network drive or a small or slow disk, the thumbnails go there too. Grid scrolling then waits on the network, and the cache eats space on the share.\n\n**Suggestion:** give the thumbnail cache the same per-library folder choice as smart previews, with the same safety rules (absolute path, no silent fallback). Keep the current location as the default.\n\nFound by reading the code on current main. I haven't built a fix.\n\nRelated: #294, #880.\n",
+  "comments": [
+   {
+    "by": "itrycodinganditsbad",
+    "at": "2026-10-11T14:16:13Z",
+    "body": "I'll take this one."
+   },
+   {
+    "by": "radialmonster",
+    "at": "2026-12-25T06:59:35Z",
+    "body": "Taking this over: a fresh change on current main, building on #1002 by @itrycodinganditsbad, with credit.\n"
+   }
+  ],
+  "number": 903,
+  "title": "Choose the thumbnail cache folder per library, like smart previews"
+ },
+ "craft-libs-8223-yeled": "Tested this branch on real files from two backs that aren't in the CC0 set, one file each. I applied the IIQ changes on top of the craft-raw version LightCraft currently pins (`b2d2a1e9`), merging the `preview.rs` hunk by hand, and rendered with `lightcraft-cli render` (0.23.0) at default settings.\n\n**P21+** (IIQ L, ISO 200, daylight, manual WB)\n- Decodes at 4984×3728, active area 4922×3698.\n- Colour and tone are close to the embedded preview, slightly darker.\n- No visible step at the readout boundary: the largest column-to-column mean difference was about 1 of 255.\n\n**IQ250** (IIQ L, ISO 400, 1/4 s, indoor tungsten, auto WB)\n- Decodes at 8372×6316, active area 8280×6208, with full detail.\n- Colour is far off. The as-shot white balance comes out at **5211 K, tint +279**, outside LightCraft's ±150 tint range, and the render has a strong violet cast.\n- The sliders can't correct it. 3200 K with tint +10 renders strongly green, and 3600 K with tint +150 is still cyan.\n\nColour tags from both files (read with exiftool):\n\n| Tag | IQ250 | P21+ |\n|---|---|---|\n| `0x0107` WB levels | 1.8205 1 2.5653 | 2.48 1 1.31 |\n| `0x0106` | 1.280 -0.280 0.000 / -0.050 1.180 -0.130 / 0.000 -0.250 1.250 | identity |\n| `0x0226` | 1.950 -0.950 0.000 / -0.250 1.750 -0.500 / 0.000 -0.950 1.950 | 1.416 -0.269 -0.147 / -0.178 1.510 -0.332 / -0.064 -0.564 1.629 |\n| `0x021d` black | 1024 | 1024 |\n| `0x0222` split column | 4234 | 2502 |\n\nOn the IQ250 neither matrix has any red–blue cross terms, and the `0x0226` rows each sum to exactly 1, so it may not be a usable camera matrix for this back. The P21+, where `0x0226` looks like a real fitted matrix, renders correctly. The IQ150 in your set may be worth comparing.\n\nI can't share these frames because they're personal photos.\n",
+ "pr1002": {
+  "author": {
+   "id": "U_kgDOC9E3cw",
+   "is_bot": false,
+   "login": "itrycodinganditsbad",
+   "name": "Fabio Lussi"
+  },
+  "body": "Fixes #903\n\nThe thumbnail cache always went to `<library>/thumbs`. If the library sits on a network share or a slow disk, the grid waits on that drive and the cache uses space there. Smart previews already have their own folder setting per library. The thumbnail cache now gets the same one.\n\nSettings > Performance > Thumbnail cache now has a Folder row and Choose Folder... / Use Library Folder buttons, right under the size limit and the In use row. They call a new command, `library.thumbnailCacheLocation {path?, reset?, existing?: move|leave|discard}`. With no arguments it returns `{path, default, custom, available, count, bytes}`. It follows the rules `library.smartPreviewsLocation` already has:\n\n- The setting is stored in the library's prefs.json (`thumbsDir`). Leaving it out means `<library>/thumbs`, as before.\n- The path has to be absolute. The folder has to exist, or its parent has to exist, and it has to accept a test write before anything changes (the same `check_writable` smart previews use).\n- If thumbnails are already cached in the old folder, the command wants a choice: move them, leave them or delete them. The UI shows the same Move / Leave / Delete choice as smart previews. Nothing is deleted unless you pick Delete, and the new folder fills up as the grid renders.\n- If the chosen folder is missing when the library opens, you get a library warning and Settings shows the path in red. Thumbnails then stay in memory only, and the folder is never created again.\n\nThat last point needed a change in `lightcraft-preview`. `DiskCache::put` used `create_dir_all`, so a cache folder on an unplugged drive would have been recreated on the system drive. Now it only creates the shard folder, plus the cache folder itself when its parent exists. A cache built with `DiskCache::chosen` never creates its folder. The default `<library>/thumbs` still gets created on first write, as before.\n\nThe smart previews hint used to say \"The thumbnail cache stays in the library.\" I removed that sentence from the source and from the nine catalogs. The new UI strings (\"Existing thumbnails\", the unavailable-folder hint and the drive tip) aren't translated yet, so they show in English for now. The catalog test only reports gaps like that, it doesn't fail on them.\n\nUnrelated: rustc/clippy 1.99 flags `chunks_exact(3)` in `crates/pipeline/src/spots.rs` on main, so `cargo xtask ci` failed before this change too. I switched it to `as_chunks::<3>()`. The behaviour is the same.\n\nTesting: `thumbnail_cache_folder_is_chosen_per_library` (engine) covers the default path, refusing a relative path, refusing a folder on a missing drive (nothing gets created), the required `existing` choice, move and leave, the setting and the attached cache surviving a reopen, a chosen folder that is gone at open (warning, `available: false`, and a write doesn't recreate it), and reset. Before the command existed, the test didn't compile. After I added the command it still failed on the \"not recreated\" check until `DiskCache::chosen` went in. `disk_cache_creates_only_its_own_missing_folder` (preview) covers the folder-creation rules. `cargo xtask ci` passes all 8 steps. Two headless UI tests (`settings_dialog_by_keyboard_and_clicks` and the contact sheet export) failed once each under heavy machine load. They passed when I reran them and in the final CI run.\n\nNot verified: I didn't open the Settings dialog in the running app to look at the new rows or try Choose Folder... with a real folder picker. I also didn't try a real network share or unplug a real drive. The tests use temp folders to stand in for those.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)",
+  "comments": [
+   {
+    "id": "IC_kwDOU1ac_M8AAAABt0NSvQ",
+    "author": {
+     "login": "wanikhawar"
+    },
+    "authorAssociation": "CONTRIBUTOR",
+    "body": "This conflicts with `main`. Please rebase and re-run CI. The logic looks sound.",
+    "createdAt": "2026-12-03T06:14:13Z",
+    "includesCreatedEdit": false,
+    "isMinimized": false,
+    "minimizedReason": "",
+    "reactionGroups": [],
+    "url": "https://github.com/storytold/lightcraft/pull/1002#issuecomment-7369609917",
+    "viewerDidAuthor": false
+   },
+   {
+    "id": "IC_kwDOU1ac_M8AAAABzJdQXQ",
+    "author": {
+     "login": "wanikhawar"
+    },
+    "authorAssociation": "CONTRIBUTOR",
+    "body": "Closing: this has conflicted with main and had no activity or reply to review since Dec 3. Feel free to reopen or send a fresh PR rebased on current main.",
+    "createdAt": "2026-12-15T07:38:30Z",
+    "includesCreatedEdit": false,
+    "isMinimized": false,
+    "minimizedReason": "",
+    "reactionGroups": [],
+    "url": "https://github.com/storytold/lightcraft/pull/1002#issuecomment-7727435869",
+    "viewerDidAuthor": false
+   }
+  ],
+  "headRefOid": "5d2e67542f2280251b72eda8ee6bbb0f969eac4d",
+  "reviews": [
+   {
+    "id": "PRR_kwDOU1ac_M8AAAABb1JMFA",
+    "author": {
+     "login": "wanikhawar"
+    },
+    "authorAssociation": "CONTRIBUTOR",
+    "body": "This edits translation files in crates/ui-egui/locales. Translations go to storytold/craft-i18n, and feature PRs add English only (rule 16). Please move the locale edits there and keep English only here. It also conflicts with main and has no CI results, so please rebase.",
+    "submittedAt": "2026-12-03T02:24:29Z",
+    "includesCreatedEdit": false,
+    "reactionGroups": [],
+    "state": "CHANGES_REQUESTED",
+    "commit": {
+     "oid": "5d2e67542f2280251b72eda8ee6bbb0f969eac4d"
+    }
+   }
+  ],
+  "title": "Choose the thumbnail cache folder per library, like smart previews (#903)"
+ },
+ "3434": {
+  "title": "Lightroom import keeps the develop settings saved in a raw's XMP over the catalog's own",
+  "body": "Importing a Lightroom Classic catalog into a new, empty library can give a raw photo the develop settings saved in\nits file's XMP (embedded in a DNG, or in a `.xmp` sidecar) instead of the catalog's. The import report counts these\nphotos as `preservedExistingEdits`, though the library held nothing before the import.\n\nTo reproduce: in Lightroom Classic, edit a few raws (DNGs, and a raw with a `.xmp` sidecar), save metadata to the\nfiles (Metadata ▸ Save Metadata to File), then make one more edit without saving it (Dehaze −50 here). Import the\ncatalog with `library.importLightroom` into a new, empty library. Every raw gets the settings saved in its file:\nDehaze is 0. With `updateExisting: true`, every photo gets the catalog's settings (Dehaze −50). So any edit made in\nLightroom since the file's XMP was last written is lost, and a photo whose XMP is old loses everything after it.\n\nOn a test catalog of 6 photos (4 DNGs, a CR3 with a sidecar, a JPEG): `preservedExistingEdits` is 5, and the 5 raws\nlose the unsaved edit. The JPEG holds the same embedded settings but gets the catalog's. Metadata (title, location)\nis the same either way.\n\n**Cause.** The import first adds the originals to the library, and adding a raw merges the develop settings from its\nXMP (`sidecar::merge_into`, called from `import/commit.rs`), which sets the new photo's `edited` time to the\nimport's. `apply_prepared` (`crates/engine/src/lightroom_catalog.rs`) then finds that photo by path and sets\n`keep_develop` because it already has edits, so the catalog's settings aren't applied. Settings the same import just\nread from the file are taken for edits the user made in the library before.\n\n### Acceptance criteria\n\n- [ ] AC-1: Importing a catalog into an empty library gives every photo the catalog's develop settings, whatever\n      XMP its file embeds or its sidecar holds; the report's `preservedExistingEdits` is 0.\n- [ ] AC-2: A photo that was in the library and edited there before the import still keeps its edits unless\n      `updateExisting` is true (today's rule for real existing edits).\n- [ ] AC-3: A photo the library already had, unedited, takes the catalog's settings, as today.\n- [ ] AC-4: A photo that was only browsed (Local) and not changed since takes the catalog's develop settings too,\n      though browsing read settings from its file's XMP; one changed after browsing keeps its edits, as in AC-2.\n",
+  "comments": [
+   {
+    "by": "ticket-craft",
+    "at": "2026-10-31T03:57:31Z",
+    "body": "Possibly related: #3349 and #2993."
+   },
+   {
+    "by": "vvzvlad",
+    "at": "2026-11-16T18:08:48Z",
+    "body": "Same on 0.21.1 with a real Lightroom Classic 13 catalog: 11,260 photos imported into a new empty library, and the report says `preservedExistingEdits: 45`.\n\nThese were the HDR merges Lightroom's Photo Merge wrote (`*-HDR.dng`). Their embedded XMP still holds the settings from the moment of the merge. They came in with that state instead of the catalog's: in 43 of the 46 DNGs the basic tone sliders differ from the catalog. For example, one got Exposure 0 and a near-full-frame crop (0.005…0.9985). The catalog has Exposure +1.10, Highlights −90, Shadows +77 and a 0.147…0.846 × 0.127…0.876 crop.\n\nThe JPEGs (8,600) were fine. Running the import again with `updateExisting: true` brought all the DNGs to the catalog's settings, and afterwards Exposure, Contrast, Highlights, Shadows, Whites and Blacks match the catalog for every one of the 8,690 photos whose originals are present.\n"
+   },
+   {
+    "by": "radialmonster",
+    "at": "2026-12-25T08:07:38Z",
+    "body": "Working on this: a photo the import has just added should take the catalogue's settings over the ones in its own file. #3751 covered the cases it lists; I am checking what is left on current main, including the part of #3736 with the same cause."
+   }
+  ]
+ },
+ "3736": {
+  "title": "A Lightroom import job doesn't know where each of its records came from",
+  "body": "## Problem\n\nThis was first found and reported in #3434 by another contributor, whose PR #3435 traced the cause and fixes it; this\nissue is the same bug seen from the job's side, with the routes found since (#3707, a duplicate of #3434). The two\nrules a fix needs beyond \"a record the job made has no edits to keep\" are #3435's.\n\nA Lightroom catalog import runs a file import first (for the originals on disk), then applies the catalog\n(`lightroom_catalog::apply_prepared`). Each library record a catalog photo lands on came from one of three places:\n\n- **made by this job**: by the file import from the file and its XMP sidecar, or by the catalog step itself (a virtual\n  copy, a content duplicate, an offline original);\n- **promoted**: a photo browsed in Local that the job brings into the library;\n- **already in the library**, possibly with the user's own edits.\n\nNothing in the job records which. Several decisions depend on it: whether a record's develop settings are an edit to\nkeep (`keep_develop`, and the `preservedExistingEdits` count), where the report's breakdown puts the photo (`added`\nor `alreadyInLibrary`), and what the file import reads of a file (a content duplicate becomes a record of its own\nonly in the Lightroom import). Each decision works out \"this job's records\" its own way, from whatever was nearby:\n\n- `keep_develop = existing_id.is_some() && p.edited.is_some() && !update_existing`: any record the catalog step finds\n  in the library counts as \"there before\", including the one the file import created a moment earlier. Its XMP\n  sidecar set `edited`, so the sidecar's settings were kept over the catalog's and counted as a preserved edit\n  (#3707, and #3434 for the same thing with a raw's embedded XMP).\n- the report's breakdown (#2589) treats `files.imported` as \"added\", which includes promoted Local photos;\n- the #3707 fix (#3711) adds `ImportReport::promoted` and computes `made = imported − promoted`, a different set\n  from the breakdown's on purpose;\n- #3435 (for #3434) adds `ImportReport::promoted_changed` plus an `untouched_local()` check at apply time;\n- `ImportOptions::read_duplicates` (#3141) is a job-wide switch for the file import to read a content duplicate's\n  sidecar, because only the Lightroom import makes a record of one.\n\nThe gaps between these signals are bugs. Each fix closes one route and leaves the next.\n\n## Evidence\n\nOn #3711's code (`made = imported − promoted`, on top of #3142), with two catalog photos at the same path whose file\nhas the same bytes as another library photo and an XMP sidecar with `Exposure2012 +2` (catalog settings\n`Exposure2012 -1`): the first catalog photo gets a new record, which is staged but not committed yet. The second\nfinds that path in `by_path`, so `existing_id` is set, but there is no record in the library under that id, so it\nbuilds another new record from the file. It isn't in `made`, so `keep_develop` is true. That record keeps the\nsidecar's +2, and the report counts it as a preserved existing edit. Test:\n`lightroom_job::tests::a_second_catalog_photo_at_a_path_the_job_is_adding_takes_the_catalog_develop` fails there.\n\nThe original #3707 case (one catalog photo, its file added by the job's file import with a develop sidecar) is the\nsame gap, reached a different way: `existing_id.is_some()` reads \"the job found it\" as \"it was there before\".\n\n## How the earlier issues and PRs relate\n\n- #3434 (first, with #3435's analysis) and #3707 (a duplicate of it, through an XMP sidecar): symptoms (a record the\n  job made treated as an existing edit). #3711 and #3435 each patch it with their own set of ids. #3435 also found\n  the two rules below that the other patches lack.\n- #2589 / #3142: the report's breakdown needed \"which records did this job add\", and derived its own `fresh` set.\n- #2589 / #3141: `read_duplicates` is the same question asked earlier (will this job make a record of this\n  file?), answered by a flag.\n\n## What a fix needs\n\n- One origin per record for the whole job (created, promoted, existing), recorded where the record is made or first\n  matched. The file import records the records it makes and promotes, and the catalog step continues the same\n  record. A record the job made stays \"made\" when a later step finds it.\n- The develop decision, the preserved count and the report's breakdown all come from that origin, not from\n  `existing_id`, `fresh`, `made` or `promoted`.\n- #3435's two rules, as rules on that origin: a record the job made starts the catalog's develop settings from the\n  camera's defaults, because Lightroom leaves zero-valued settings (`Clarity2012`, `Texture`, `LuminanceSmoothing`)\n  out of its develop text, so a value only the file's XMP or a default import preset holds would otherwise survive\n  under the catalog's settings; and a photo browsed in Local and not changed since (`untouched_local()`) holds only\n  what browsing read from its file, so it counts as made by the job (the catalog's settings, not a preserved edit),\n  including when its original is offline and the file import never sees it. One changed after browsing, a rating\n  or keyword included, keeps its edit.\n- The file import's sidecar read for a content duplicate follows from what the job makes of it (a record of its\n  own or a skipped duplicate), not from a separate \"read more\" flag.\n- Tests through the job's real route (`ImportJob::prepare_files` + `lightroom_job::commit_prepared`) for each origin,\n  including the routes that don't go through the file import (an offline original's Local or library record) and two\n  catalog photos landing on one record, and for the same-path case above.\n",
+  "comments": [
+   {
+    "by": "ticket-craft",
+    "at": "2026-11-04T11:07:38Z",
+    "body": "Possible duplicate of #3434.\n\nThis is being worked on in #3435.\n\nThanks! This ticket describes several separate problems:\n\n- Develop settings of a record the job made are treated as a preserved existing edit\n- Report breakdown counts promoted Local photos as added\n- Content duplicate sidecar read depends on a separate job-wide flag\n- Offline original and untouched Local photos not treated as made by the job\n\nIt helps a lot if each one has its own ticket, so they can be tracked and fixed separately.\n\nPossibly related: #3707 and #2589."
+   },
+   {
+    "by": "FredApps",
+    "at": "2026-11-09T13:10:48Z",
+    "body": "#3434 reports the original catalog-versus-XMP settings problem. This issue tracks the broader import-job origin and reporting cases, and #3737 explicitly addresses both. I removed the duplicate label so the additional cases remain visible."
+   },
+   {
+    "by": "THEtheChad",
+    "at": "2026-11-13T03:57:38Z",
+    "body": "Agreed, thanks. #3434 is the original report and #3435 the first to trace the cause; #3737 (draft, stacked on #3142 and #3141) addresses #3736, #3434 and #3707 together and carries #3435's two rules and tests with its author credited."
+   }
+  ]
+ },
+ "4182": {
+  "title": "\"Reload from disk\" doesn't update the lens name (column/filter) when the file's lens EXIF changed, although the lens profile does use the new name",
+  "body": "Hi, and thanks for LightCraft.\n\n**Context**\nLightCraft version: 0.21.1 , Windows 11.\nLibrary imported from a Lightroom Classic catalog\n\nPart of my library is made of K-5 DNG files whose EXIF lens name was wrong or missing (generic names from an old conversion, or no name at all). I corrected the lens name in the files with ExifTool, then ran \"Reload from disk\" (photo.reload) on them.\n\n**What I observe**\n1. If the lens field was empty in the catalog, the reload fills it from the file. \n2. If the catalog already had a (wrong) lens name, the reload does NOT update it. Example: the catalog says \"smc PENTAX-F 35-105mm F4-5.6\"; the file now says \"Tokina AF 80-200mm f/2.8 AT-X 828 Pro\". After reload, the catalog (photo.inspect → meta.lens), the \"Lens\" column and the Lens filter still show \"35-105\".\n3. However, the lens-correction profile lookup DOES use the new name from the file: photo.inspect shows embedded_lens with source \"database\" for the Tokina. So the profile in use and the lens name shown in the UI disagree.\n\n**Why it matters**\n- Filtering/sorting by lens gives wrong groups.\n- It is impossible to tell from the UI which lens profile is really applied.\n- There is no way (UI or command) to fix the lens name in the catalog: photo.setMeta has no lens field. The only workaround I can think of is removing and re-importing the photos, which would lose edits, keywords and faces.\n\n**Suggested fixes (any of these would do)**\n- On \"Reload from disk\", update meta.lens when the file's lens differs from the catalog value (at least when the user hasn't edited it in LightCraft), or offer an \"Overwrite catalog metadata from file\" option for the reload.\n- Or make the lens name editable in the metadata panel and in photo.setMeta (a \"lens\" field).\n- Optionally, show in the UI which lens profile is currently applied.\n\nHappy to provide a test case. ",
+  "comments": [
+   {
+    "by": "ticket-craft",
+    "at": "2026-11-12T18:11:02Z",
+    "body": "Thanks! This ticket describes several separate problems:\n\n- Reload from Disk keeps a stale lens name in the catalog when the file's lens EXIF changes\n- No way to set the lens name in the catalog photo.setMeta has no lens field\n\nIt helps a lot if each one has its own ticket, so they can be tracked and fixed separately.\n\nPossibly related: #3764, #3795 and #3802."
+   },
+   {
+    "by": "dabofr",
+    "at": "2026-11-12T20:02:20Z",
+    "body": "Same behaviour for the camera name: after fixing EXIF Make from “OLYMPUS” to “OLYMPUS IMAGING CORP.” in the files and running “Reload from disk”, the catalog keeps the old camera name, so the Camera filter shows the same body twice."
+   },
+   {
+    "by": "FredApps",
+    "at": "2026-11-13T02:00:17Z",
+    "body": "The missing editable lens field is presented as one possible remedy for stale metadata, rather than a separate report to split. Keeping the reload behavior, including the follow-up camera-name example, together here."
+   }
+  ]
+ },
+ "2556": {
+  "title": "Develop settings: no caps on masks, strokes, brush size, spots, colour-range samples or red-eye entries (full-resolution plane per mask)",
+  "body": "**Severity:** High · **Confidence:** Confirmed (measured) · **Found at:** `31ee2643` · Audit ID LC-06\r\n\r\n## Problem\r\n- `masks`, `spots` and `red_eye` are plain `Vec`s with no cap on load ([`crates/develop/src/settings.rs#L135-L137`](https://github.com/storytold/lightcraft/blob/31ee2643cf208a18cf780b8a63c677e87ab256f7/crates/develop/src/settings.rs#L135-L137)); only `detail` is capped. `crs_masks` turns every `crs:` correction into a mask without a limit.\r\n- `pipeline::masks::evaluate` keeps one full w×h plane per visible mask, all at once ([`crates/pipeline/src/masks.rs#L143-L149`](https://github.com/storytold/lightcraft/blob/31ee2643cf208a18cf780b8a63c677e87ab256f7/crates/pipeline/src/masks.rs#L143-L149)); `StageCache` doubles that. `render_weight` ignores masks.\r\n- Brush size is uncapped (`masks.rs#L529`, `cmd/masks.rs#L319`); each dab scans (2r)² and strokes per mask are uncapped.\r\n- Colour-range samples are unbounded on CPU (`masks.rs#L252-L258`) and GPU (`gpu/src/render.rs#L1008-L1012`); red-eye (`redeye.rs#L159-L186`) and spot paths (`spots.rs#L317-L325`) loop over every item per pixel.\r\n\r\nMeasured at 1 MP (release): 10 masks 42 MiB, 100 → 385 MiB, 300 → 1,148 MiB; one whole-frame brush with 200 points 6.7 s.\r\n\r\n## Impact\r\nA sidecar with thousands of small masks, or an agent calling `mask.add` in a loop, makes previews need tens of GB (abort) on every view; huge sample counts can exceed the GPU watchdog, lose the device and disable the GPU for the session. The CPU pipeline has no cancel flag.\r\n\r\n## Suggested fix\r\n- Capped deserializers (like `de_detail`) for `masks`, `Mask::components`, `Brush::strokes`, `BrushStroke::points`/`pressure`, `ColorRange::samples`, `red_eye`, `spots`, `Spot::points`, curve points; the same caps in `crs_masks`, `Preset::apply`, `mask.add`.\r\n- Clamp brush size and budget total dab area; skip pixels outside each spot/eye bounding box; count masks in `render_weight`.\r\n- Longer term: fold masks one at a time; a cancel flag for `pipeline::render`.\r\n\r\n## Regression test\r\nDeserialize 100,000 linear masks → `masks.len() <= MAX_MASKS`; a 256² render with 100k large dabs finishes within 2 s.\r\n\r\n## Related\r\nPreviously reported in #2121 (closed without a fix). See also #1520 (aggregate dab vector).\r\n",
+  "comments": [
+   {
+    "by": "ticket-craft",
+    "at": "2026-10-22T11:42:14Z",
+    "body": "Possibly related: #1520, #2555 and #1519."
+   }
+  ]
+ },
+ "2472": {
+  "title": "First launch: the main window opens larger than a 1366×768 screen",
+  "body": "From #1263 (Ticket Relay): on a 1366×768 screen the main window extends past the bottom edge. On first launch it opens at 1600×1000 and nothing fits it to the screen, so a dialog fitted to the window can still put its Cancel/OK row off-screen. #1839 (window size not remembered on Windows) would make every launch use that size.",
+  "comments": [
+   {
+    "by": "ticket-craft",
+    "at": "2026-10-21T16:14:48Z",
+    "body": "Possible duplicate of #1263.\n\nThanks! This ticket describes several separate problems:\n\n- Window opens larger than a 1366×768 screen on first launch\n- Dialog Cancel/OK row can be pushed off-screen\n\nIt helps a lot if each one has its own ticket, so they can be tracked and fixed separately.\n\nPossibly related: #1839 and #781."
+   },
+   {
+    "by": "mdlmarkham",
+    "at": "2026-10-21T21:11:14Z",
+    "body": "Fixed in b42c3921 (PR #2174, section 10).\r\n\r\n**Root cause.** eframe's `clamp_size_to_monitor_size` (on by default) clamps the opening size to the largest monitor's *full* size — not the work area — so on a 1366×768 screen the window opens exactly screen-size, with its bottom behind the taskbar, on every launch. The window watch then refuses to remember any size for a window that covers its screen (it reads it as \"full screen, though nothing says so\"), so the too-big window recurs every time. winit has no work-area API, so the app cannot compute the taskbar height itself.\r\n\r\n**Fix.** A plain window (not zoomed, full-screen or minimized) at least as large as its screen is zoomed / maximized once at startup, within the first two seconds — the window system fits a maximized window to the work area, taskbar included. A window spanning only the screen's width (snapped) is left alone, and after the start a screen-sized window is treated as the user's own doing. Once maximized, the state is remembered, so the next launch opens maximized directly.\r\n\r\nVerified by unit tests on the decision helper (`Seen::too_large_for_screen`) and a regression test that drives `PrefsWriter::tick` at 1366×768 and asserts the single `Maximized(true)` command; not yet verified on a real 1366×768 display.\r\n\r\nCo-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>\r\n"
+   },
+   {
+    "by": "FredApps",
+    "at": "2026-11-09T14:13:14Z",
+    "body": "Keeping this open: the proposed fix in #2174 is still open, so the comment describing a branch commit does not establish that it has landed on main."
+   }
+  ]
+ }
+}
