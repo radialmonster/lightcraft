@@ -639,7 +639,13 @@ impl crate::Session {
             p.embedded_lens.as_deref(),
         );
         let ppl = frame.px_per_long(full_w);
-        lightcraft_pipeline::spots::window_for_reads_checked(&job.settings, &frame, full_w, full_h, ppl, window.clamped(full_w, full_h))?;
+        // (as the render's plan: only the spots within the area limit render)
+        let rendered = lightcraft_pipeline::spots::rendered(&job.settings, &crate::photo_spot_view(p, &job.settings)).len();
+        let mut reads = std::borrow::Cow::Borrowed(&*job.settings);
+        if rendered < reads.spots.len() {
+            reads.to_mut().spots.truncate(rendered);
+        }
+        lightcraft_pipeline::spots::window_for_reads_checked(&reads, &frame, full_w, full_h, ppl, window.clamped(full_w, full_h))?;
         job.request.window = Some(window);
         job.key = Hasher128::new()
             .u64(job.key)
