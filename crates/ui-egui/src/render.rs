@@ -2050,6 +2050,36 @@ impl Renderer {
         self.pending.keys().filter(|slot| !matches!(slot, Slot::Prefetch(_))).count()
     }
 
+    /// Renders the view on screen still waits for before it shows its first pictures: the loupe's,
+    /// a compare pane's or the second window's frame, or a thumbnail asked for by a cell on screen
+    /// (at [`crate::panels::grid::ON_SCREEN_THUMB_PRIORITY`] or above) that has no picture yet.
+    /// Background work is left out: neighbours' prefetch and look-ahead, a rendered thumbnail
+    /// replacing one already shown (such as a camera preview), cells near the view but off it, the
+    /// filmstrip, variant browsers, scopes and histograms. Startup has restored the last view when
+    /// this reaches 0 (issue #260).
+    pub fn first_view_waiting(&self) -> usize {
+        let has_picture = |id: PhotoId| [Slot::Thumb(id), Slot::ThumbQuick(id)].iter().any(|s| self.textures.contains_key(s));
+        let ahead = |slot: &Slot| self.requests.get(slot).is_some_and(|r| self.ahead_thumbnails.get(slot) == Some(&r.id));
+        self.pending
+            .iter()
+            .filter(|(slot, (_, priority))| match slot {
+                Slot::Main
+                | Slot::Preview
+                | Slot::Region
+                | Slot::RegionBefore
+                | Slot::Before
+                | Slot::Compare(_)
+                | Slot::CompareRegion(_)
+                | Slot::Second
+                | Slot::SecondTile(_) => true,
+                Slot::Thumb(id) | Slot::ThumbQuick(id) => {
+                    *priority >= crate::panels::grid::ON_SCREEN_THUMB_PRIORITY && !ahead(slot) && !has_picture(*id)
+                }
+                _ => false,
+            })
+            .count()
+    }
+
     /// Yield to native render workers until a result is ready or the timeout expires.
     /// The result remains queued for the next poll. Browser and offloaded renderers do not wait.
     /// Any native pending job, including prefetch, can satisfy the wait. A zero-worker test pool

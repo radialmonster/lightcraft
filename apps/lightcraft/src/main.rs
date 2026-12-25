@@ -351,8 +351,10 @@ impl eframe::App for App {
 }
 
 /// After a frame was drawn: the first one starts restoring the last view; startup has finished
-/// once the view's renders are in (nothing but neighbours' prefetch in flight) or the user has
-/// started working (a press: whatever happens after that is not startup).
+/// once the view's own pictures are in (background work such as thumbnails replacing camera
+/// previews or neighbours' prefetch doesn't count: see `Renderer::first_view_waiting`) or the
+/// user has started working (any input, scrolling included: whatever happens after that is not
+/// startup).
 fn note_startup_frame(startup: &startup_stages::Journal, app: &LightcraftApp, ctx: &egui::Context) {
     use startup_stages::Stage;
     if startup.finished() {
@@ -362,11 +364,44 @@ fn note_startup_frame(startup: &startup_stages::Journal, app: &LightcraftApp, ct
         // the renders this frame asked for are not in yet
         return startup.reach(Stage::RestoringView);
     }
-    let pressed = ctx.input(|i| i.pointer.any_pressed() || i.events.iter().any(|e| matches!(e, egui::Event::Key { pressed: true, .. })));
-    if app.renderer.in_flight_without_prefetch() == 0 {
-        startup.finish("finished");
-    } else if pressed {
-        startup.finish("finished (the user started working while the view was still loading)");
+    let worked = ctx.input(|i| i.events.iter().any(is_user_input));
+    if let Some(how) = startup_end(app.renderer.first_view_waiting(), worked) {
+        startup.finish(how);
+    }
+}
+
+/// How startup ended, given how many of the view's own renders are still to come and whether the
+/// user did something this frame; `None`: still restoring the view.
+fn startup_end(view_waiting: usize, worked: bool) -> Option<&'static str> {
+    if view_waiting == 0 {
+        Some("finished")
+    } else if worked {
+        Some("finished (the user started working while the view was still loading)")
+    } else {
+        None
+    }
+}
+
+/// Input from the user: a key, text, a click or touch, scrolling or zooming, the clipboard, a
+/// screen reader's action. The pointer only moving over the window, focus and theme changes and
+/// the window's own events are not.
+fn is_user_input(event: &egui::Event) -> bool {
+    use egui::Event as E;
+    match event {
+        E::Key { pressed, .. } | E::PointerButton { pressed, .. } => *pressed,
+        E::Text(_)
+        | E::Copy
+        | E::Cut
+        | E::Paste(_)
+        | E::PasteImage(_)
+        | E::MiddleClickPaste { .. }
+        | E::MouseWheel { .. }
+        | E::Zoom(_)
+        | E::Rotate(_)
+        | E::Touch { .. }
+        | E::Ime(egui::ImeEvent::Commit(_))
+        | E::AccessKitActionRequest(_) => true,
+        _ => false,
     }
 }
 
@@ -973,7 +1008,11 @@ fn main() -> eframe::Result {
     }));
     // The window is gone. Every way on from here (an error box, a restart, the next renderer, a
     // quit) is reported by LightCraft itself; the marker is for a start that died or hung.
-    startup.finish("the window closed before startup finished");
+    startup.finish(match &started {
+        Ok(Ok(())) => "startup ended: the window closed before startup finished",
+        Ok(Err(_)) => "startup ended: the window could not start (the error is reported below)",
+        Err(_) => "startup ended: the window stopped with an error (the panic above has the cause)",
+    });
     if came_up.load(std::sync::atomic::Ordering::Relaxed) {
         // the window was up: a panic that escaped it now is LightCraft stopping, typically the
         // window's renderer after the graphics driver reset the GPU (issue #1337: egui-wgpu panics
@@ -1145,5 +1184,32 @@ mod refusal_dialog_tests {
         assert!(!refusal_dialog(BuildFlavor::NightlyV1, true, true), "macOS has no run loop yet: the modal would hang");
         assert!(!refusal_dialog(BuildFlavor::NightlyV1, false, false), "a headless session has no box");
         assert!(!refusal_dialog(BuildFlavor::Stable, true, false), "only a nightly refusal explains itself in a box");
+    }
+}
+
+#[cfg(test)]
+mod startup_end_tests {
+    use super::{is_user_input, startup_end};
+
+    /// Issue #260: background work pending (`first_view_waiting` leaves it out) never keeps a
+    /// healthy start open; the view still waiting does, until the user does anything, a scroll
+    /// included.
+    #[test]
+    fn startup_ends_with_the_view_or_any_input() {
+        assert!(startup_end(0, false).is_some(), "the view's pictures are in");
+        assert!(startup_end(3, false).is_none(), "the view is still loading");
+        assert!(startup_end(3, true).is_some_and(|how| how.contains("user")), "the user started working");
+        let wheel = egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: egui::vec2(0.0, -1.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+            modifiers: egui::Modifiers::NONE,
+        };
+        assert!(is_user_input(&wheel), "scrolling is working");
+        let key = |pressed| egui::Event::Key { key: egui::Key::A, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
+        assert!(is_user_input(&key(true)) && !is_user_input(&key(false)));
+        assert!(!is_user_input(&egui::Event::PointerMoved(egui::pos2(1.0, 1.0))), "a pointer passing over the window is not");
+        assert!(!is_user_input(&egui::Event::WindowFocused(true)));
     }
 }
