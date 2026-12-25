@@ -48,6 +48,33 @@ pub fn par_join<A: Send, B: Send>(a: impl FnOnce() -> A + Send, b: impl FnOnce()
     }
 }
 
+/// An image buffer that can't be had: its size overflows (`usize` on a 32-bit or wasm target
+/// included) or the allocator refused it. Returned by [`Image::check_alloc`] instead of the
+/// process aborting on an allocation failure.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AllocError {
+    pub width: usize,
+    pub height: usize,
+}
+
+impl std::fmt::Display for AllocError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "not enough memory for a {} × {} image", self.width, self.height)
+    }
+}
+
+impl std::error::Error for AllocError {}
+
+/// Row `y` of a `width`-wide, `height`-tall buffer: shorter (or empty) where the buffer runs out.
+fn row_of<T>(data: &[T], width: usize, y: usize, height: usize) -> &[T] {
+    if y >= height {
+        return &[];
+    }
+    let Some(start) = y.checked_mul(width) else { return &[] };
+    let rest = data.get(start..).unwrap_or(&[]);
+    rest.get(..width).unwrap_or(rest)
+}
+
 /// Interleaved row-major image.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Image<T> {
@@ -63,6 +90,17 @@ pub type Plane = Image<f32>;
 impl<T: Copy + Default> Image<T> {
     pub fn new(width: usize, height: usize) -> Self {
         Self { width, height, data: vec![T::default(); width * height] }
+    }
+    /// Whether a `width × height` buffer of `T` can be allocated now, checked before a size read
+    /// from a file decides one: an infallible allocation that fails ends the process (an abort,
+    /// not a panic), and on a 32-bit target `width * height * size_of::<T>()` can overflow. The
+    /// memory is reserved and released at once (never written), so the check costs no pass over
+    /// the pixels. On a system that overcommits memory it can pass and the pages still run out
+    /// later; it catches what the allocator refuses up front.
+    pub fn check_alloc(width: usize, height: usize) -> Result<(), AllocError> {
+        let err = AllocError { width, height };
+        let n = width.checked_mul(height).ok_or(err)?;
+        Vec::<T>::new().try_reserve_exact(n).map_err(|_| err)
     }
     pub fn filled(width: usize, height: usize, v: T) -> Self {
         Self { width, height, data: vec![v; width * height] }
@@ -80,12 +118,13 @@ impl<T: Copy + Default> Image<T> {
     pub fn get(&self, x: usize, y: usize) -> T {
         self.data[y * self.width + x]
     }
-    /// Clamped access (edge extension).
+    /// Clamped access (edge extension). An image with no pixels, or a buffer shorter than its
+    /// size, reads as `T::default()` there.
     #[inline]
     pub fn get_clamped(&self, x: isize, y: isize) -> T {
-        let x = x.clamp(0, self.width as isize - 1) as usize;
-        let y = y.clamp(0, self.height as isize - 1) as usize;
-        self.data[y * self.width + x]
+        let x = x.max(0).unsigned_abs().min(self.width.saturating_sub(1));
+        let y = y.max(0).unsigned_abs().min(self.height.saturating_sub(1));
+        self.data.get(y.wrapping_mul(self.width).wrapping_add(x)).copied().unwrap_or_default()
     }
     #[inline]
     pub fn set(&mut self, x: usize, y: usize, v: T) {
@@ -145,18 +184,27 @@ impl<T: Copy + Default> Image<T> {
         });
         out
     }
-    /// Per-pixel combination of two images of the same size (row-parallel).
+    /// Per-pixel combination of two images of the same size (row-parallel). The result has
+    /// `self`'s size; where `other` (or either buffer) has no pixel, `T::default()` /
+    /// `U::default()` stands in instead of a panic.
     pub fn zip_map<U: Copy + Default + Sync, V: Copy + Default + Send>(&self, other: &Image<U>, f: impl Fn(T, U) -> V + Sync + Send) -> Image<V>
     where
         T: Sync,
     {
-        assert_eq!((self.width, self.height), (other.width, other.height), "zip_map: size mismatch");
         let mut out = Image::<V>::new(self.width, self.height);
         let w = self.width;
+        let ow = other.width;
         par_rows(&mut out.data, w, |y, row| {
-            let (a, b) = (&self.data[y * w..(y + 1) * w], &other.data[y * w..(y + 1) * w]);
-            for ((o, s), t) in row.iter_mut().zip(a).zip(b) {
-                *o = f(*s, *t);
+            let a = row_of(&self.data, w, y, self.height);
+            let b = row_of(&other.data, ow, y, other.height);
+            if a.len() == row.len() && b.len() == row.len() {
+                for ((o, s), t) in row.iter_mut().zip(a).zip(b) {
+                    *o = f(*s, *t);
+                }
+            } else {
+                for (x, o) in row.iter_mut().enumerate() {
+                    *o = f(a.get(x).copied().unwrap_or_default(), b.get(x).copied().unwrap_or_default());
+                }
             }
         });
         out
@@ -337,6 +385,52 @@ impl Rgba8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Issue #4790: clamping into an image with no pixels asked `clamp(0, -1)` (a panic), and a
+    /// buffer shorter than its size indexed past its end.
+    #[test]
+    fn get_clamped_reads_a_default_from_an_image_with_no_pixels() {
+        for (w, h) in [(0, 0), (0, 5), (5, 0)] {
+            let img = Plane::filled(w, h, 1.0);
+            for (x, y) in [(0, 0), (-3, 2), (7, -1), (isize::MIN, isize::MAX)] {
+                assert_eq!(img.get_clamped(x, y), 0.0);
+            }
+            assert_eq!(Rgb32f::new(w, h).sample_bilinear(1.5, 0.5), [0.0; 3]);
+        }
+        let short = Plane { width: 4, height: 4, data: vec![1.0; 3] };
+        assert_eq!(short.get_clamped(1, 0), 1.0);
+        assert_eq!(short.get_clamped(3, 3), 0.0);
+        let img = Plane::from_fn(3, 2, |x, y| (x + 10 * y) as f32);
+        assert_eq!(img.get_clamped(-5, -5), img.get(0, 0), "edges still extend");
+        assert_eq!(img.get_clamped(9, 9), img.get(2, 1));
+        assert_eq!(img.get_clamped(isize::MAX, isize::MIN), img.get(2, 0));
+    }
+
+    /// Issue #4790: `zip_map` asserted equal sizes (a panic on a mismatch).
+    #[test]
+    fn zip_map_of_images_of_different_sizes_keeps_its_own_size() {
+        let a = Plane::filled(4, 3, 1.0);
+        for b in [Plane::filled(2, 2, 2.0), Plane::filled(6, 5, 2.0), Plane { width: usize::MAX, height: 3, data: vec![2.0; 2] }] {
+            let c = a.zip_map(&b, |x, y| x + y);
+            assert_eq!((c.width, c.height), (a.width, a.height));
+            for y in 0..a.height {
+                for x in 0..a.width {
+                    let have = x < b.width && y < b.height && y.checked_mul(b.width).and_then(|i| i.checked_add(x)).is_some_and(|i| i < b.data.len());
+                    assert_eq!(c.get(x, y), if have { 3.0 } else { 1.0 }, "({x}, {y}) of a {}×{} other", b.width, b.height);
+                }
+            }
+        }
+        assert!(a.zip_map(&a, |x, y| x + y).data.iter().all(|&v| v == 2.0));
+    }
+
+    /// Issue #4790: a size whose buffer can't exist is an error, not an overflow or an abort.
+    #[test]
+    fn check_alloc_refuses_a_size_that_overflows() {
+        assert!(Rgb32f::check_alloc(usize::MAX / 2, 4).is_err());
+        assert!(Rgb32f::check_alloc(1 << 31, 1 << 31).is_err(), "bytes overflow although pixels do not");
+        assert!(Plane::check_alloc(64, 48).is_ok());
+        assert!(Plane::check_alloc(0, 7).is_ok());
+    }
     use lightcraft_geom::Orientation;
 
     /// A sample at an infinite coordinate (the inverse mapping of a crop of no size) cast to

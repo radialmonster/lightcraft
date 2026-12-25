@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### A photo too large for this computer's memory is an error, not a crash
+- A raw or image whose size needs more memory than LightCraft can get for its working copy is refused with an
+  "image too large" or "not enough memory to develop this raw" error, instead of closing the app and losing
+  unsaved work. On the web, sizes past the browser's address space are refused the same way (#4790).
+
 ### Blacks moves raw shadows in even steps (process 31)
 - Global Blacks darkens or lifts the shadows of a raw photo in more even steps, with or without a camera look or an
   imported camera profile, and the black point moves from the first small step (#1371). ProRAW photos keep their own

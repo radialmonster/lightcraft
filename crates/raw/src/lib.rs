@@ -362,6 +362,7 @@ impl RawImage {
     /// `OpcodeList2` (on normalised values) after. 1.0 = white level.
     pub fn normalized(&self) -> Result<Normalized> {
         self.validate()?;
+        self.check_develop_memory()?;
         let (w, cpp) = (self.width, self.cpp);
         let a = self.active_area;
         // stage 1 (full image) opcodes need a mutable float copy only when present
@@ -415,6 +416,7 @@ impl RawImage {
     /// [`Self::develop`] with white balance `wb` applied to the mosaic before directional demosaicing,
     /// then divided back to camera RGB.
     pub fn develop_balanced(&self, method: Method, wb: [f32; 3]) -> Result<Rgb32f> {
+        self.check_develop_memory()?;
         let mut craft = bridge::to_craft_raw_header(self);
         craft.data = self.data.clone();
         craft_develop::sensor::RawDevelopExt::develop_balanced(&craft, method, wb).map(bridge::from_craft_rgb32f)
@@ -422,6 +424,7 @@ impl RawImage {
 
     /// [`Self::develop_balanced`] with a per-pixel sensor clip mask for [`highlight::reconstruct_masked`].
     pub fn develop_balanced_masked(&self, method: Method, wb: [f32; 3], clip: f32) -> Result<(Rgb32f, Option<Vec<u8>>)> {
+        self.check_develop_memory()?;
         let mut craft = bridge::to_craft_raw_header(self);
         craft.data = self.data.clone();
         let (rgb, mask) = craft_develop::sensor::RawDevelopExt::develop_balanced_masked(&craft, method, wb, clip)?;
@@ -430,12 +433,20 @@ impl RawImage {
 
     /// Like [`Self::develop_balanced_masked`], moving `self.data` temporarily to avoid cloning raw samples.
     pub fn take_develop_balanced_masked(&mut self, method: Method, wb: [f32; 3], clip: f32) -> Result<(Rgb32f, Option<Vec<u8>>)> {
+        self.check_develop_memory()?;
         let mut craft = bridge::to_craft_raw_header(self);
         craft.data = std::mem::replace(&mut self.data, RawData::U16(Vec::new()));
         let res = craft_develop::sensor::RawDevelopExt::develop_balanced_masked(&craft, method, wb, clip);
         self.data = craft.data;
         let (rgb, mask) = res?;
         Ok((bridge::from_craft_rgb32f(rgb), mask))
+    }
+
+    /// Refuses a raw whose demosaiced picture (12 bytes a pixel, up to [`MAX_SAMPLES`] pixels) can't
+    /// be allocated: the header's size fits the sample limit, but an allocation that fails ends the
+    /// process, and on a 32-bit target the byte count overflows.
+    fn check_develop_memory(&self) -> Result<()> {
+        Rgb32f::check_alloc(self.width, self.height).map_err(|_| RawError::Limit("not enough memory to develop this raw"))
     }
 
     /// The last steps of [`Self::develop`] for camera RGB made some other way (a denoiser that demosaics too) from

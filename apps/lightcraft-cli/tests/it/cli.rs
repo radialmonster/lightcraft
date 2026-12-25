@@ -1489,3 +1489,82 @@ fn denoise_serve_runs_tiles_for_another_computer() {
     let _ = child.wait();
     let _ = std::fs::remove_dir_all(&models);
 }
+
+/// Issue #4790 (hostile-input sweep): files whose headers claim a picture too large to hold, a
+/// little past the decoders' pixel limit and far past it, with almost no data behind them. Each is
+/// refused with an error naming the file's problem; none panics or ends the process with a signal
+/// (an allocation failure aborts), and nothing is written.
+#[test]
+fn render_refuses_files_whose_header_claims_a_huge_picture() {
+    fn crc32(bytes: &[u8]) -> u32 {
+        let mut c = !0u32;
+        for &b in bytes {
+            c ^= u32::from(b);
+            for _ in 0..8 {
+                c = if c & 1 == 1 { (c >> 1) ^ 0xEDB8_8320 } else { c >> 1 };
+            }
+        }
+        !c
+    }
+    fn png(w: u32, h: u32) -> Vec<u8> {
+        let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+        let mut chunk = |kind: &[u8], data: &[u8]| {
+            out.extend((data.len() as u32).to_be_bytes());
+            let body = [kind, data].concat();
+            out.extend(&body);
+            out.extend(crc32(&body).to_be_bytes());
+        };
+        chunk(b"IHDR", &[&w.to_be_bytes()[..], &h.to_be_bytes(), &[8, 2, 0, 0, 0]].concat());
+        chunk(b"IDAT", &[0x78, 0x9c, 0x03, 0x00, 0x00, 0x00, 0x00, 0x01]);
+        chunk(b"IEND", &[]);
+        out
+    }
+    /// A little-endian TIFF (a DNG when `dng`) of one 16-bit strip that ends right after the header.
+    fn tiff(w: u32, h: u32, dng: bool) -> Vec<u8> {
+        let mut tags: Vec<(u16, u16, u32, u32)> = vec![
+            (256, 4, 1, w),
+            (257, 4, 1, h),
+            (258, 3, 1, 16),
+            (259, 3, 1, 1),
+            (262, 3, 1, if dng { 32803 } else { 1 }),
+            (273, 4, 1, 8),
+            (277, 3, 1, 1),
+            (278, 4, 1, h),
+            (279, 4, 1, 8),
+        ];
+        if dng {
+            tags.extend([(33421, 3, 2, 2 | (2 << 16)), (33422, 1, 4, 0x0201_0100), (50706, 1, 4, 0x0000_0401)]);
+        }
+        let mut out = b"II*\0".to_vec();
+        out.extend(16u32.to_le_bytes());
+        out.extend([0u8; 8]);
+        out.extend((tags.len() as u16).to_le_bytes());
+        for (tag, kind, count, value) in tags {
+            out.extend(tag.to_le_bytes());
+            out.extend(kind.to_le_bytes());
+            out.extend(count.to_le_bytes());
+            out.extend(value.to_le_bytes());
+        }
+        out.extend(0u32.to_le_bytes());
+        out
+    }
+    let cases = [
+        ("huge-just-past.png", png(65_535, 16_385)),
+        ("huge-far-past.png", png(u32::MAX >> 1, u32::MAX >> 1)),
+        ("huge-just-past.tif", tiff(65_535, 16_385, false)),
+        ("huge-far-past.tif", tiff(u32::MAX, u32::MAX, false)),
+        ("huge-just-past.dng", tiff(65_535, 16_385, true)),
+        ("huge-far-past.dng", tiff(u32::MAX, u32::MAX, true)),
+    ];
+    for (name, bytes) in cases {
+        let input = tmp(name);
+        std::fs::write(&input, bytes).unwrap();
+        let out = tmp(&format!("{name}.jpg"));
+        let _ = std::fs::remove_file(&out);
+        let o = Command::new(binary()).args(["render", input.to_str().unwrap(), "-o", out.to_str().unwrap()]).output().unwrap();
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert!(o.status.code().is_some_and(|c| c != 0), "{name}: {:?} {err}", o.status);
+        assert!(!err.contains("panicked") && !err.trim().is_empty(), "{name}: {err}");
+        assert!(!out.exists(), "{name}: nothing is written");
+    }
+}

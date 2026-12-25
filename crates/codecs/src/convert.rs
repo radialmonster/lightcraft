@@ -109,15 +109,6 @@ pub(crate) fn finish(format: Format, raw: Raw, meta: Meta, source_dims: (u32, u3
     }
     let float = matches!(raw.buf, Buf::F32(_));
 
-    // Alpha plane (straight).
-    let alpha = raw.alpha.then(|| {
-        let mut a = Plane::new(raw.width, raw.height);
-        for (i, o) in a.data.iter_mut().enumerate() {
-            *o = raw.buf.norm(i * ch + ch - 1).clamp(0.0, 1.0);
-        }
-        a
-    });
-
     let target = opts.max_size.and_then(|(mw, mh)| {
         if mw == 0 || mh == 0 || (raw.width <= mw as usize && raw.height <= mh as usize) {
             return None;
@@ -131,13 +122,38 @@ pub(crate) fn finish(format: Format, raw: Raw, meta: Meta, source_dims: (u32, u3
         let (tw, th) = fit_size(w, h, mw as usize, mh as usize);
         Some((tw.min(raw.width), th.min(raw.height), filter))
     });
+    let preview = target.filter(|&(tw, _, _)| format == Format::Jpeg && !raw.alpha && tw <= raw.width / 2);
     let parsed_icc = meta.icc.as_deref().and_then(icc::parse);
+    // Only an 8-bit JPEG preview reduced while its rows are read ([`linearize`]) never holds the
+    // full-size float picture.
+    let needs_cms = parsed_icc.as_ref().is_some_and(|i| matches!(i.kind, IccKind::NeedsCms));
+    let reduced = preview.is_some() && matches!(raw.buf, Buf::U8(_)) && !needs_cms && meta.already_linear.is_none() && raw.model != Model::Cmyk;
+    let full_size = !reduced;
+    // The float picture takes 12 bytes a pixel (16 with alpha): a header's size the samples fit in
+    // can still be one this computer (or a 32-bit target's address space) can't hold, and an
+    // allocation that fails ends the process. Refuse it here, while that is an error.
+    let too_large = |_| Error::TooLarge(raw.width as u64, raw.height as u64);
+    if full_size {
+        Rgb32f::check_alloc(raw.width, raw.height).map_err(too_large)?;
+    }
+    if raw.alpha {
+        Plane::check_alloc(raw.width, raw.height).map_err(too_large)?;
+    }
+
+    // Alpha plane (straight).
+    let alpha = raw.alpha.then(|| {
+        let mut a = Plane::new(raw.width, raw.height);
+        for (i, o) in a.data.iter_mut().enumerate() {
+            *o = raw.buf.norm(i * ch + ch - 1).clamp(0.0, 1.0);
+        }
+        a
+    });
+
     let (image, space) = if let Some(space) = meta.already_linear.clone() {
         (to_rgb_passthrough(&raw, ch), space)
     } else if raw.model == Model::Cmyk {
         cmyk(&raw, ch, meta.icc.as_deref(), parsed_icc.as_ref(), meta.icc_invalid)
     } else {
-        let preview = target.filter(|&(tw, _, _)| format == Format::Jpeg && !raw.alpha && tw <= raw.width / 2);
         rgb_or_gray(&raw, ch, &meta, parsed_icc.as_ref(), float, preview)
     };
 
