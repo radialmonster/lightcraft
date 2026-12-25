@@ -676,6 +676,12 @@ fn plan_with<'a>(src: &Rgb32f, info: &SourceInfo, s: &'a DevelopSettings, req: &
         Cow::Owned(o) => Cow::Owned(upright::resolve(src, info, &o).into_owned()),
     };
     visualize::adjust_settings(req.overlay, &mut settings);
+    // (spots past the area limit don't render, so no renderer lays them out or picks their sources)
+    let spot_view = spots::view(&settings, src.width, src.height, info.lens.as_ref());
+    let rendered_spots = spots::rendered(&settings, &spot_view).len();
+    if rendered_spots < settings.spots.len() {
+        settings.to_mut().spots.truncate(rendered_spots);
+    }
     // a window must not choose a spot's source from the pixels it happens to hold: fix them
     // from a fixed-size render of the whole frame first
     if req.window.is_some() && settings.spots.iter().any(|sp| sp.source_offset.is_none()) {

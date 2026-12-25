@@ -2566,6 +2566,22 @@ impl Session {
         lightcraft_pipeline::masks::past_limit(&p.develop.masks, max).map(|m| m.id).collect()
     }
 
+    /// What photo `id`'s spots, under settings `d`, are measured against for the spot area limit
+    /// ([`lightcraft_develop::MAX_SPOT_AREA`]), as its renders measure them ([`lightcraft_pipeline::spots::view`]).
+    pub fn spot_view(&self, id: PhotoId, d: &DevelopSettings) -> lightcraft_develop::SpotView {
+        match self.catalog.photo(id).filter(|p| p.width > 0 && p.height > 0) {
+            Some(p) => lightcraft_pipeline::spots::view(d, p.width as usize, p.height as usize, p.embedded_lens.as_deref()),
+            None => lightcraft_develop::SpotView::of(d),
+        }
+    }
+
+    /// How many of photo `id`'s spots, under settings `d`, its renders apply (the first ones, within the spot area
+    /// limit), and how many they leave out.
+    pub fn spots_rendered(&self, id: PhotoId, d: &DevelopSettings) -> (usize, usize) {
+        let n = lightcraft_develop::rendered_spots(&d.spots, &self.spot_view(id, d));
+        (n, d.spots.len().saturating_sub(n))
+    }
+
     /// Change a photo's develop settings. During an interaction the change is previewed without an
     /// undo step; otherwise it is committed with a history entry.
     pub fn set_develop(&mut self, id: PhotoId, settings: DevelopSettings, label: &str) -> Result<()> {

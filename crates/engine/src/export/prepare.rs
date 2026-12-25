@@ -510,7 +510,10 @@ fn spot_snapshot_bytes(p: &lightcraft_catalog::Photo, s: &lightcraft_develop::De
     }
     let frame =
         lightcraft_pipeline::geometry::Frame::with_lens(p.width.max(1) as usize, p.height.max(1) as usize, s, apply_crop, p.embedded_lens.as_deref());
-    lightcraft_pipeline::spots::snapshot_bytes(&s.spots, &frame, out.0, out.1, frame.px_per_long(out.0))
+    // (only the spots within the area limit render)
+    let view = lightcraft_pipeline::spots::view(s, p.width.max(1) as usize, p.height.max(1) as usize, p.embedded_lens.as_deref());
+    let spots = lightcraft_pipeline::spots::rendered(s, &view);
+    lightcraft_pipeline::spots::snapshot_bytes(spots, &frame, out.0, out.1, frame.px_per_long(out.0))
 }
 
 impl PreparedExport {

@@ -1039,6 +1039,11 @@ pub(super) fn remove(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
             }
             ui.add_space(gap.item);
             ui.label(crate::i18n::tr_format!("{} spot(s) on this photo", d.spots.len()));
+            // (spots from a sidecar, paste, sync, preset or a crop change can pass the area that renders)
+            let left_out = app.session.spots_rendered(id, &d).1;
+            if left_out > 0 {
+                ui.label(crate::i18n::tr_format!("{} past the spot area limit don't render", left_out));
+            }
             ui.add_space(gap.row);
             if text_button(ui, "findDust", crate::i18n::tr("Find Dust Spots"), false)
                 .on_hover_text(crate::i18n::tr("Heal the small, soft dark spots sensor dust leaves on smooth areas"))

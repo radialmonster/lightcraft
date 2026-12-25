@@ -594,7 +594,17 @@ impl crate::Session {
             p.embedded_lens.as_deref(),
         );
         let ppl = frame.px_per_long(full_w);
-        lightcraft_pipeline::spots::window_for_reads_checked(&job.settings, &frame, full_w, full_h, ppl, window.clamped(full_w, full_h))?;
+        // (as the render's plan: only the spots within the area limit render)
+        let view = lightcraft_pipeline::spots::view(&job.settings, p.width.max(1) as usize, p.height.max(1) as usize, p.embedded_lens.as_deref());
+        let rendered = lightcraft_pipeline::spots::rendered(&job.settings, &view).len();
+        let reads: std::borrow::Cow<'_, lightcraft_develop::DevelopSettings> = if rendered < job.settings.spots.len() {
+            let mut s = (*job.settings).clone();
+            s.spots.truncate(rendered);
+            std::borrow::Cow::Owned(s)
+        } else {
+            std::borrow::Cow::Borrowed(&job.settings)
+        };
+        lightcraft_pipeline::spots::window_for_reads_checked(&reads, &frame, full_w, full_h, ppl, window.clamped(full_w, full_h))?;
         job.request.window = Some(window);
         job.key = Hasher128::new()
             .u64(job.key)

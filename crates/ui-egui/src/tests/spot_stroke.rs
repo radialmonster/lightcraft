@@ -265,3 +265,28 @@ fn a_spot_the_wheel_has_grown_is_grabbed_out_to_its_new_edge() {
     assert!((spots(&h)[0].size / grown - 1.1).abs() < 0.01, "the grown spot is still under the pointer: {}", spots(&h)[0].size);
     assert_eq!(h.app.session.active_spot, Some(0), "and stays selected (the brush isn't resized instead)");
 }
+
+/// Spots past the area that renders (here from settings set without a command, as a sidecar, paste, sync or preset
+/// brings them) are counted in one line of the Remove panel (#2556).
+#[test]
+fn the_remove_panel_counts_spots_past_the_area_limit() {
+    let mut h = remove_tool();
+    let id = h.app.session.active().expect("active photo");
+    let stroke = lightcraft_develop::Spot {
+        points: vec![lightcraft_geom::Point::new(0.0, 0.0), lightcraft_geom::Point::new(1.0, 1.0)],
+        size: 0.01,
+        source_offset: Some(lightcraft_geom::Point::new(0.02, 0.0)),
+        ..Default::default()
+    };
+    let shown = |h: &mut Headless| {
+        h.step();
+        h.step();
+        h.painted_text().iter().any(|t| t.contains("past the spot area limit"))
+    };
+    for (count, left_out) in [(3, false), (1000, true)] {
+        let mut d = (*h.app.session.develop_of(id).expect("settings")).clone();
+        d.spots = vec![stroke.clone(); count];
+        h.app.session.set_develop(id, d, "spots").expect("set");
+        assert_eq!(shown(&mut h), left_out, "{count} spots");
+    }
+}
