@@ -110,13 +110,16 @@ pub(crate) fn finish(format: Format, raw: Raw, meta: Meta, source_dims: (u32, u3
     let float = matches!(raw.buf, Buf::F32(_));
 
     // Alpha plane (straight).
-    let alpha = raw.alpha.then(|| {
-        let mut a = Plane::new(raw.width, raw.height);
-        for (i, o) in a.data.iter_mut().enumerate() {
-            *o = raw.buf.norm(i * ch + ch - 1).clamp(0.0, 1.0);
+    let alpha = match raw.alpha {
+        true => {
+            let mut a = Plane::try_new(raw.width, raw.height)?;
+            for (i, o) in a.data.iter_mut().enumerate() {
+                *o = raw.buf.norm(i * ch + ch - 1).clamp(0.0, 1.0);
+            }
+            Some(a)
         }
-        a
-    });
+        false => None,
+    };
 
     let target = opts.max_size.and_then(|(mw, mh)| {
         if mw == 0 || mh == 0 || (raw.width <= mw as usize && raw.height <= mh as usize) {
@@ -133,12 +136,12 @@ pub(crate) fn finish(format: Format, raw: Raw, meta: Meta, source_dims: (u32, u3
     });
     let parsed_icc = meta.icc.as_deref().and_then(icc::parse);
     let (image, space) = if let Some(space) = meta.already_linear.clone() {
-        (to_rgb_passthrough(&raw, ch), space)
+        (to_rgb_passthrough(&raw, ch)?, space)
     } else if raw.model == Model::Cmyk {
         cmyk(&raw, ch, meta.icc.as_deref(), parsed_icc.as_ref(), meta.icc_invalid)
     } else {
         let preview = target.filter(|&(tw, _, _)| format == Format::Jpeg && !raw.alpha && tw <= raw.width / 2);
-        rgb_or_gray(&raw, ch, &meta, parsed_icc.as_ref(), float, preview)
+        rgb_or_gray(&raw, ch, &meta, parsed_icc.as_ref(), float, preview)?
     };
 
     let mut image = image;
@@ -183,9 +186,9 @@ pub(crate) fn finish(format: Format, raw: Raw, meta: Meta, source_dims: (u32, u3
     })
 }
 
-fn to_rgb_passthrough(raw: &Raw, ch: usize) -> Rgb32f {
+fn to_rgb_passthrough(raw: &Raw, ch: usize) -> Result<Rgb32f> {
     let gray = raw.model == Model::Gray;
-    let mut img = Rgb32f::new(raw.width, raw.height);
+    let mut img = Rgb32f::try_new(raw.width, raw.height)?;
     par_rows(&mut img.data, raw.width, |y, row| {
         for (x, o) in row.iter_mut().enumerate() {
             let i = (y * raw.width + x) * ch;
@@ -197,11 +200,13 @@ fn to_rgb_passthrough(raw: &Raw, ch: usize) -> Rgb32f {
             };
         }
     });
-    img
+    Ok(img)
 }
 
-/// Per-channel linearization via LUTs (8/16-bit) or direct evaluation (float).
-fn linearize(raw: &Raw, ch: usize, trc: &[Trc; 3], preview: Option<(usize, usize, Filter)>) -> Rgb32f {
+/// Per-channel linearization via LUTs (8/16-bit) or direct evaluation (float). The full-size
+/// picture is the decode's largest buffer, sized by the file's header: one that can't be had is an
+/// error.
+fn linearize(raw: &Raw, ch: usize, trc: &[Trc; 3], preview: Option<(usize, usize, Filter)>) -> Result<Rgb32f> {
     let gray = raw.model == Model::Gray;
     let w = raw.width;
     match &raw.buf {
@@ -219,14 +224,14 @@ fn linearize(raw: &Raw, ch: usize, trc: &[Trc; 3], preview: Option<(usize, usize
                 }
             };
             if let Some((tw, th, filter)) = preview {
-                return lightcraft_raster::resample::downsample_rows((w, raw.height), (tw, th), filter, fill);
+                return Ok(lightcraft_raster::resample::downsample_rows((w, raw.height), (tw, th), filter, fill));
             }
-            let mut img = Rgb32f::new(w, raw.height);
+            let mut img = Rgb32f::try_new(w, raw.height)?;
             par_rows(&mut img.data, w, fill);
-            img
+            Ok(img)
         }
         Buf::U16(v) => {
-            let mut img = Rgb32f::new(w, raw.height);
+            let mut img = Rgb32f::try_new(w, raw.height)?;
             let same = trc[0] == trc[1] && trc[1] == trc[2];
             let l0 = trc[1].lut16();
             let (l1, l2) = if same || gray { (None, None) } else { (Some(trc[0].lut16()), Some(trc[2].lut16())) };
@@ -243,10 +248,10 @@ fn linearize(raw: &Raw, ch: usize, trc: &[Trc; 3], preview: Option<(usize, usize
                     };
                 }
             });
-            img
+            Ok(img)
         }
         Buf::F32(v) => {
-            let mut img = Rgb32f::new(w, raw.height);
+            let mut img = Rgb32f::try_new(w, raw.height)?;
             let lin = trc.iter().all(|t| t.is_linear());
             par_rows(&mut img.data, w, |y, row| {
                 for (x, o) in row.iter_mut().enumerate() {
@@ -262,7 +267,7 @@ fn linearize(raw: &Raw, ch: usize, trc: &[Trc; 3], preview: Option<(usize, usize
                     };
                 }
             });
-            img
+            Ok(img)
         }
     }
 }
@@ -289,26 +294,26 @@ fn rgb_or_gray(
     info: Option<&icc::IccInfo>,
     float: bool,
     preview: Option<(usize, usize, Filter)>,
-) -> (Rgb32f, SourceSpace) {
+) -> Result<(Rgb32f, SourceSpace)> {
     let gray = raw.model == Model::Gray;
     let convert = |trc: &[Trc; 3]| linearize(raw, ch, trc, preview);
     if let (Some(bytes), Some(info)) = (meta.icc.as_deref(), info) {
         match (&info.kind, gray) {
             (IccKind::MatrixTrc { to_xyz_d50, trc }, false) => {
                 let space = SourceSpace { named: info.named, to_xyz_d50: *to_xyz_d50, trc: Some(trc.clone()), origin: SpaceOrigin::IccMatrixTrc };
-                return (convert(trc), space);
+                return Ok((convert(trc)?, space));
             }
             (IccKind::MatrixTrc { to_xyz_d50, trc }, true) => {
                 // Gray data with an RGB profile: neutral axis only needs the green curve.
                 let t = [trc[1].clone(), trc[1].clone(), trc[1].clone()];
                 let space = SourceSpace { named: info.named, to_xyz_d50: *to_xyz_d50, trc: Some(t.clone()), origin: SpaceOrigin::IccMatrixTrc };
-                return (convert(&t), space);
+                return Ok((convert(&t)?, space));
             }
             (IccKind::Gray { trc }, true) => {
                 let t = [trc.clone(), trc.clone(), trc.clone()];
                 let mut space = SourceSpace::named(NamedSpace::Srgb, SpaceOrigin::IccMatrixTrc);
                 space.trc = Some(t.clone());
-                return (convert(&t), space);
+                return Ok((convert(&t)?, space));
             }
             (IccKind::NeedsCms, _) => {
                 let wanted = if gray { IccColorModel::Gray } else { IccColorModel::Rgb };
@@ -318,7 +323,7 @@ fn rgb_or_gray(
                     if let Some(px) = icc::cms_to_linear_rec2020(bytes, &samples, nc) {
                         let mut s = SourceSpace::named(NamedSpace::Rec2020, SpaceOrigin::IccCms);
                         s.trc = None;
-                        return (from_vec(raw.width, raw.height, px), s);
+                        return Ok((from_vec(raw.width, raw.height, px), s));
                     }
                 }
             }
@@ -329,11 +334,11 @@ fn rgb_or_gray(
         // Present but unusable (malformed, mismatched model, CMS failure): assume sRGB.
         let s = SourceSpace::named(NamedSpace::Srgb, SpaceOrigin::IccUnsupported);
         let t = NamedSpace::Srgb.trc();
-        return (convert(&[t.clone(), t.clone(), t]), s);
+        return Ok((convert(&[t.clone(), t.clone(), t])?, s));
     }
     if let Some(h) = &meta.hint {
         let t = h.trc.clone().unwrap_or([Trc::Srgb, Trc::Srgb, Trc::Srgb]);
-        return (convert(&t), h.clone());
+        return Ok((convert(&t)?, h.clone()));
     }
     let adobe = meta.exif.as_deref().map(exif::summarize).is_some_and(|s| s.adobe_rgb_hint);
     let mut s = if adobe {
@@ -346,7 +351,7 @@ fn rgb_or_gray(
         s.trc = Some([Trc::Linear, Trc::Linear, Trc::Linear]);
     }
     let t = s.trc.clone().unwrap_or([Trc::Srgb, Trc::Srgb, Trc::Srgb]);
-    (convert(&t), s)
+    Ok((convert(&t)?, s))
 }
 
 fn cmyk(raw: &Raw, ch: usize, icc_bytes: Option<&[u8]>, info: Option<&icc::IccInfo>, icc_invalid: bool) -> (Rgb32f, SourceSpace) {

@@ -988,7 +988,7 @@ fn local_auto_mask_keeps_the_full_frame_filter_fringe_when_painting_and_erasing(
             })
         });
         let (sigma, eps) = auto_refine(bd.r);
-        let refined = guided_cross(&guide, &raw, sigma, eps);
+        let refined = guided_cross(&guide, &raw, sigma, eps).unwrap();
         let mut actual = Plane::filled(w, h, if erase { 1.0 } else { 0.0 });
         assert!(rasterize_brush(&[stroke], &f, Some((&img, &guide)), &mut actual).is_some());
         for ((&paint, q), a) in raw.data.iter().zip(refined.data).zip(actual.data) {

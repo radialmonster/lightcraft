@@ -1489,3 +1489,159 @@ fn denoise_serve_runs_tiles_for_another_computer() {
     let _ = child.wait();
     let _ = std::fs::remove_dir_all(&models);
 }
+
+fn crc32(bytes: &[u8]) -> u32 {
+    let mut c = !0u32;
+    for &b in bytes {
+        c ^= u32::from(b);
+        for _ in 0..8 {
+            c = if c & 1 == 1 { (c >> 1) ^ 0xEDB8_8320 } else { c >> 1 };
+        }
+    }
+    !c
+}
+
+/// A PNG of `w` × `h` (`color`: 0 gray, 2 RGB; 8 bits) whose image data is `idat`.
+fn png_with(w: u32, h: u32, color: u8, idat: &[u8]) -> Vec<u8> {
+    let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+    let mut chunk = |kind: &[u8], data: &[u8]| {
+        out.extend((data.len() as u32).to_be_bytes());
+        let body = [kind, data].concat();
+        out.extend(&body);
+        out.extend(crc32(&body).to_be_bytes());
+    };
+    chunk(b"IHDR", &[&w.to_be_bytes()[..], &h.to_be_bytes(), &[8, color, 0, 0, 0]].concat());
+    chunk(b"IDAT", idat);
+    chunk(b"IEND", &[]);
+    out
+}
+
+/// A complete zlib stream of `n` zero bytes, small: one fixed-Huffman block of a literal 0 and
+/// back-references of 258 bytes at distance 1 (13 bits each).
+fn zlib_zeros(n: u64) -> Vec<u8> {
+    struct Bits {
+        out: Vec<u8>,
+        acc: u64,
+        len: u32,
+    }
+    impl Bits {
+        fn put(&mut self, value: u64, n: u32) {
+            self.acc |= value << self.len;
+            self.len += n;
+            while self.len >= 8 {
+                self.out.push(self.acc as u8);
+                self.acc >>= 8;
+                self.len -= 8;
+            }
+        }
+        /// A Huffman code, most significant bit first.
+        fn code(&mut self, code: u64, n: u32) {
+            self.put(code.reverse_bits() >> (64 - n), n);
+        }
+    }
+    let mut b = Bits { out: vec![0x78, 0x01], acc: 0, len: 0 };
+    b.put(1, 1); // the last block
+    b.put(1, 2); // fixed Huffman codes
+    let literal_zero = |b: &mut Bits| b.code(0x30, 8);
+    literal_zero(&mut b);
+    let rest = n.saturating_sub(1);
+    for _ in 0..rest / 258 {
+        b.code(0xC5, 8); // length 258 (symbol 285)
+        b.code(0, 5); // distance 1
+    }
+    for _ in 0..rest % 258 {
+        literal_zero(&mut b);
+    }
+    b.code(0, 7); // end of block
+    if b.len > 0 {
+        b.put(0, 8 - b.len);
+    }
+    // Adler-32 of zeros: a stays 1, b adds it once a byte
+    let adler = ((n % 65_521) << 16) | 1;
+    b.out.extend((adler as u32).to_be_bytes());
+    b.out
+}
+
+/// Issue #4790 (hostile-input sweep): files whose headers claim a picture too large to hold, a
+/// little past the decoders' pixel limit and far past it, with almost no data behind them. Each is
+/// refused with an error; none panics or ends the process with a signal (an allocation failure
+/// aborts), and nothing is written.
+#[test]
+fn render_refuses_files_whose_header_claims_a_huge_picture() {
+    let png = |w: u32, h: u32| png_with(w, h, 2, &[0x78, 0x9c, 0x03, 0x00, 0x00, 0x00, 0x00, 0x01]);
+    /// A little-endian TIFF (a DNG when `dng`) of one 16-bit strip that ends right after the header.
+    fn tiff(w: u32, h: u32, dng: bool) -> Vec<u8> {
+        let mut tags: Vec<(u16, u16, u32, u32)> = vec![
+            (256, 4, 1, w),
+            (257, 4, 1, h),
+            (258, 3, 1, 16),
+            (259, 3, 1, 1),
+            (262, 3, 1, if dng { 32803 } else { 1 }),
+            (273, 4, 1, 8),
+            (277, 3, 1, 1),
+            (278, 4, 1, h),
+            (279, 4, 1, 8),
+        ];
+        if dng {
+            tags.extend([(33421, 3, 2, 2 | (2 << 16)), (33422, 1, 4, 0x0201_0100), (50706, 1, 4, 0x0000_0401)]);
+        }
+        let mut out = b"II*\0".to_vec();
+        out.extend(16u32.to_le_bytes());
+        out.extend([0u8; 8]);
+        out.extend((tags.len() as u16).to_le_bytes());
+        for (tag, kind, count, value) in tags {
+            out.extend(tag.to_le_bytes());
+            out.extend(kind.to_le_bytes());
+            out.extend(count.to_le_bytes());
+            out.extend(value.to_le_bytes());
+        }
+        out.extend(0u32.to_le_bytes());
+        out
+    }
+    let cases = [
+        ("huge-just-past.png", png(65_535, 16_385)),
+        ("huge-far-past.png", png(u32::MAX >> 1, u32::MAX >> 1)),
+        ("huge-just-past.tif", tiff(65_535, 16_385, false)),
+        ("huge-far-past.tif", tiff(u32::MAX, u32::MAX, false)),
+        ("huge-just-past.dng", tiff(65_535, 16_385, true)),
+        ("huge-far-past.dng", tiff(u32::MAX, u32::MAX, true)),
+    ];
+    for (name, bytes) in cases {
+        let input = tmp(name);
+        std::fs::write(&input, bytes).unwrap();
+        let out = tmp(&format!("{name}.jpg"));
+        let _ = std::fs::remove_file(&out);
+        let o = Command::new(binary()).args(["render", input.to_str().unwrap(), "-o", out.to_str().unwrap()]).output().unwrap();
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert!(o.status.code().is_some_and(|c| c != 0), "{name}: {:?} {err}", o.status);
+        assert!(!err.contains("panicked") && !err.trim().is_empty(), "{name}: {err}");
+        assert!(!out.exists(), "{name}: nothing is written");
+    }
+}
+
+/// Issue #4790: a valid 2.5 MB PNG whose 20000 × 20000 picture (a 4.8 GB float copy) can't fit
+/// in the 4 GB of address space the process is given (`ulimit -v`) is refused before it is
+/// decoded, with an error that names memory. Before, its decode passed every pixel limit and the
+/// allocation that failed aborted the process.
+#[cfg(target_os = "linux")]
+#[test]
+fn render_refuses_a_picture_past_the_address_space_limit() {
+    let (w, h) = (20_000u32, 20_000u32);
+    let input = tmp("past-address-space.png");
+    std::fs::write(&input, png_with(w, h, 0, &zlib_zeros(u64::from(w + 1) * u64::from(h)))).unwrap();
+    let out = tmp("past-address-space.jpg");
+    let _ = std::fs::remove_file(&out);
+    let o = Command::new("sh")
+        .arg("-c")
+        .arg("ulimit -v 4000000 && exec \"$0\" render \"$1\" -o \"$2\"")
+        .arg(binary())
+        .arg(&input)
+        .arg(&out)
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(o.status.code().is_some_and(|c| c != 0), "an error, not a signal: {:?} {err}", o.status);
+    assert!(err.contains("memory") && !err.contains("panicked"), "{err}");
+    assert!(!out.exists(), "nothing is written");
+    let _ = std::fs::remove_file(&input);
+}

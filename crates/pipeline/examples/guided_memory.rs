@@ -8,7 +8,7 @@
 use lightcraft_pipeline::local::{BASE_EPS, guided, guided_fast, guided_fast_step};
 use lightcraft_raster::blur::gaussian;
 use lightcraft_raster::resample::{Filter, resize};
-use lightcraft_raster::{Plane, par_join, par_rows};
+use lightcraft_raster::{Plane, SizeMismatch, par_join, par_rows};
 use std::hint::black_box;
 use std::time::Instant;
 
@@ -16,13 +16,13 @@ use std::time::Instant;
 static ALLOC: dhat::Alloc = dhat::Alloc;
 
 /// Previous algorithm; kept here only to make before/after measurements reproducible.
-fn materialized(p: &Plane, sigma: f32) -> Plane {
+fn materialized(p: &Plane, sigma: f32) -> Result<Plane, SizeMismatch> {
     let s = guided_fast_step(sigma);
     if s <= 1 {
-        return guided(p, sigma, BASE_EPS);
+        return Ok(guided(p, sigma, BASE_EPS));
     }
     let lo = resize(p, p.width.div_ceil(s).max(1), p.height.div_ceil(s).max(1), Filter::Box);
-    let (a, b) = coefficients(&lo, sigma / s as f32);
+    let (a, b) = coefficients(&lo, sigma / s as f32)?;
     let (a, b) = (resize(&a, p.width, p.height, Filter::Bilinear), resize(&b, p.width, p.height, Filter::Bilinear));
     let mut q = Plane::new(p.width, p.height);
     par_rows(&mut q.data, p.width, |y, row| {
@@ -30,17 +30,17 @@ fn materialized(p: &Plane, sigma: f32) -> Plane {
             *v = av * pv + bv;
         }
     });
-    q
+    Ok(q)
 }
 
-fn coefficients(lo: &Plane, sg: f32) -> (Plane, Plane) {
+fn coefficients(lo: &Plane, sg: f32) -> Result<(Plane, Plane), SizeMismatch> {
     let (mean, corr) = par_join(|| gaussian(lo, sg), || gaussian(&lo.map(|v| v * v), sg));
     let a = corr.zip_map(&mean, |c, m| {
         let v = (c - m * m).max(0.0);
         v / (v + BASE_EPS)
-    });
-    let b = mean.zip_map(&a, |m, a| m - a * m);
-    par_join(|| gaussian(&a, sg), || gaussian(&b, sg))
+    })?;
+    let b = mean.zip_map(&a, |m, a| m - a * m)?;
+    Ok(par_join(|| gaussian(&a, sg), || gaussian(&b, sg)))
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -58,14 +58,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let heap = args.iter().any(|a| a == "--heap");
     let p = Plane::from_fn(w, h, |x, y| ((x * 7919 + y * 104729) % 97) as f32 / 97.0 - 4.0 + if x > w / 2 { 2.0 } else { 0.0 });
-    let filter = || if mode == "old" { materialized(&p, sigma) } else { guided_fast(&p, sigma, BASE_EPS) };
+    let filter = || if mode == "old" { materialized(&p, sigma) } else { Ok(guided_fast(&p, sigma, BASE_EPS)) };
     // Initialize Rayon and warm code paths before counting. The source is excluded from heap stats.
-    black_box(filter());
+    black_box(filter()?);
     let profiler = heap.then(|| dhat::Profiler::builder().testing().build());
     let mut best = f64::MAX;
     for _ in 0..if heap { 1 } else { n } {
         let t = Instant::now();
-        let q = black_box(filter());
+        let q = black_box(filter()?);
         best = best.min(t.elapsed().as_secs_f64() * 1000.0);
         if heap {
             let stats = dhat::HeapStats::get();

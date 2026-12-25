@@ -64,6 +64,9 @@ pub enum Error {
     Malformed(Format, String),
     #[error("image too large: {0}×{1}")]
     TooLarge(u64, u64),
+    /// A buffer sized by the file's header that this computer can't give.
+    #[error("{0}")]
+    OutOfMemory(#[from] lightcraft_raster::AllocError),
     #[error("encode error: {0}")]
     Encode(String),
 }

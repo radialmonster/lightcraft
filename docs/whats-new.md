@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### A photo too large for this computer's memory is an error, not a crash
+- A photo whose size, as its file states it, needs more memory than this computer could ever give LightCraft is
+  refused before it is decoded, with a message that says how much memory it needs, instead of closing the app and
+  losing unsaved work. The same holds in the command line, automation and on the web. Large raws, panoramas and
+  scans that open today still open, and so do previews of files that can be read at a smaller size (#4790).
+
 ### Imported virtual copies keep their own keywords and caption
 - File ▸ Import Lightroom Catalog… no longer gives a virtual copy its original's keywords or caption when the copy
   has none of its own in Lightroom. Such a copy showed up under keywords it never had, in filters, smart albums and

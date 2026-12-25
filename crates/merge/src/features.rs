@@ -121,9 +121,11 @@ fn harris(lvl: &Plane) -> Vec<(f32, f32, f32)> {
     }
     let s = gaussian(lvl, 1.0);
     let (gx, gy) = gradients(&s);
-    let xx = gaussian(&gx.zip_map(&gx, |a, b| a * b), 1.5);
-    let yy = gaussian(&gy.zip_map(&gy, |a, b| a * b), 1.5);
-    let xy = gaussian(&gx.zip_map(&gy, |a, b| a * b), 1.5);
+    // (both gradients are the level's size)
+    let (Ok(xx), Ok(yy), Ok(xy)) = (gx.zip_map(&gx, |a, b| a * b), gy.zip_map(&gy, |a, b| a * b), gx.zip_map(&gy, |a, b| a * b)) else {
+        return vec![];
+    };
+    let (xx, yy, xy) = (gaussian(&xx, 1.5), gaussian(&yy, 1.5), gaussian(&xy, 1.5));
     let mut r = Plane::new(w, h);
     for i in 0..r.data.len() {
         let (a, b, c) = (xx.data[i], yy.data[i], xy.data[i]);

@@ -8,7 +8,7 @@
 
 use lightcraft_develop::{BrushStroke, LocalAdjustments, Mask, MaskComponent, MaskOp, MaskShape, SegMask};
 use lightcraft_geom::{Orientation, Point};
-use lightcraft_raster::{Image, Plane, Rgb32f};
+use lightcraft_raster::{Image, Plane, Rgb32f, SizeMismatch};
 use std::sync::{Arc, Weak};
 
 use crate::for_rows;
@@ -526,9 +526,12 @@ pub(crate) fn evaluate_one_with(
         // the width of a soft brush edge or gradient)
         let k = (m.refine / 100.0).clamp(0.0, 1.0) as f32;
         let sigma = (0.04 * frame.output_long(w, h) as f32 * k).max(1.0);
-        let refined = guided_cross(log_l, &alpha, sigma, 0.02);
-        let t = k.sqrt();
-        zip_rows(&mut alpha, &refined, |a, r| *a += (r - *a) * t);
+        // (the guide is the frame's, the size of the mask; the renderer has no error channel to
+        // pass a mismatch on to, so the mask would stay as drawn)
+        if let Ok(refined) = guided_cross(log_l, &alpha, sigma, 0.02) {
+            let t = k.sqrt();
+            zip_rows(&mut alpha, &refined, |a, r| *a += (r - *a) * t);
+        }
     }
     if m.invert {
         map_rows(&mut alpha, |v| *v = 1.0 - *v);
@@ -1238,13 +1241,14 @@ struct Guided {
     edge: Option<Plane>,
 }
 
-/// The guided filter (He, Sun and Tang) of `p` steered by `guide`, both the same size: Gaussian
-/// windows of `sigma` px, `eps` the regularization (in guide units squared).
-fn guided_coeffs(guide: &Plane, p: &Plane, sigma: f32, eps: f32, with_edge: bool) -> Guided {
+/// The guided filter (He, Sun and Tang) of `p` steered by `guide`, both the same size (an error
+/// when they aren't): Gaussian windows of `sigma` px, `eps` the regularization (in guide units
+/// squared).
+fn guided_coeffs(guide: &Plane, p: &Plane, sigma: f32, eps: f32, with_edge: bool) -> Result<Guided, SizeMismatch> {
     use lightcraft_raster::blur::gaussian;
+    let cip = gaussian(&guide.zip_map(p, |a, b| a * b)?, sigma);
     let mi = gaussian(guide, sigma);
     let mp = gaussian(p, sigma);
-    let cip = gaussian(&guide.zip_map(p, |a, b| a * b), sigma);
     let cii = gaussian(&guide.map(|a| a * a), sigma);
     let mut a = Plane::new(p.width, p.height);
     let mut b = Plane::new(p.width, p.height);
@@ -1283,13 +1287,13 @@ fn guided_coeffs(guide: &Plane, p: &Plane, sigma: f32, eps: f32, with_edge: bool
             }
         });
     }
-    Guided { a: gaussian(&a, sigma), b: gaussian(&b, sigma), mean: mp, edge: with_edge.then(|| gaussian(&edge, sigma)) }
+    Ok(Guided { a: gaussian(&a, sigma), b: gaussian(&b, sigma), mean: mp, edge: with_edge.then(|| gaussian(&edge, sigma)) })
 }
 
 /// Guided filter of `p` steered by `guide` (He et al.), clamped to 0..1: `p`'s edges snap to the
-/// guide's.
-pub fn guided_cross(guide: &Plane, p: &Plane, sigma: f32, eps: f32) -> Plane {
-    let g = guided_coeffs(guide, p, sigma, eps, false);
+/// guide's. The two must be the same size.
+pub fn guided_cross(guide: &Plane, p: &Plane, sigma: f32, eps: f32) -> Result<Plane, SizeMismatch> {
+    let g = guided_coeffs(guide, p, sigma, eps, false)?;
     let mut q = Plane::new(p.width, p.height);
     let w = q.width;
     for_rows(&mut q.data, w, |y, row| {
@@ -1301,13 +1305,13 @@ pub fn guided_cross(guide: &Plane, p: &Plane, sigma: f32, eps: f32) -> Plane {
             *v = (a * gd + b).clamp(0.0, 1.0);
         }
     });
-    q
+    Ok(q)
 }
 
 /// The guided filter's linear coefficients, for evaluating the fit on a guide at another resolution.
-pub(crate) fn guided_cross_coeffs(guide: &Plane, p: &Plane, sigma: f32, eps: f32) -> (Plane, Plane) {
-    let g = guided_coeffs(guide, p, sigma, eps, false);
-    (g.a, g.b)
+pub(crate) fn guided_cross_coeffs(guide: &Plane, p: &Plane, sigma: f32, eps: f32) -> Result<(Plane, Plane), SizeMismatch> {
+    let g = guided_coeffs(guide, p, sigma, eps, false)?;
+    Ok((g.a, g.b))
 }
 
 /// [`guided_cross`] in its subsampled form (He and Sun, "Fast Guided Filter", 2015, as
@@ -1329,7 +1333,10 @@ fn guided_cross_fast(guide: &Plane, p: &mut Plane, sigma: f32, eps: f32, weight:
     let sigma = sigma.clamp(0.5, w.max(h) as f32);
     let s = crate::local::guided_fast_step(sigma);
     let (lw, lh) = (w.div_ceil(s).max(1), h.div_ceil(s).max(1));
-    let g = guided_coeffs(&resize(guide, lw, lh, Filter::Box), &resize(p, lw, lh, Filter::Box), sigma / s as f32, eps, true);
+    // (both reduced to one size: they can't differ)
+    let Ok(g) = guided_coeffs(&resize(guide, lw, lh, Filter::Box), &resize(p, lw, lh, Filter::Box), sigma / s as f32, eps, true) else {
+        return;
+    };
     let Some(edge) = &g.edge else {
         return;
     };
@@ -1475,9 +1482,11 @@ pub(crate) fn rasterize_brush(strokes: &[BrushStroke], frame: &Frame, guide: Opt
         stamp_stroke(&bd, bounds, (left, top), guide, &mut alpha);
         if let Some((log_l, (sigma, eps))) = refine {
             let crop = (alpha.width != w || alpha.height != h).then(|| log_l.crop(left, top, alpha.width, alpha.height));
-            let q = guided_cross(crop.as_ref().unwrap_or(log_l), &alpha, sigma, eps);
-            for (v, refined) in alpha.data.iter_mut().zip(q.data) {
-                *v = v.max(refined);
+            // (cut to the stroke's size; with no renderer error channel a mismatch keeps the stroke as stamped)
+            if let Ok(q) = guided_cross(crop.as_ref().unwrap_or(log_l), &alpha, sigma, eps) {
+                for (v, refined) in alpha.data.iter_mut().zip(q.data) {
+                    *v = v.max(refined);
+                }
             }
         }
         for (y, row) in alpha.data.chunks_exact(alpha.width).enumerate() {

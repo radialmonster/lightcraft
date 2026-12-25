@@ -18,7 +18,7 @@
 
 pub mod limits;
 
-pub use limits::{available, effective_total};
+pub use limits::{address_space_limit, available, effective_total};
 
 /// Return free allocator pages to the system. Returns the number of bytes released (always 0 on
 /// platforms where freed large blocks are already unmapped). Safe to call at any time, from any

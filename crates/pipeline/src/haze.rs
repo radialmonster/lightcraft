@@ -81,7 +81,11 @@ impl HazeMap {
         let guide = encoded.map(|p| normalised_dark(p, air));
         let patch = morph::min_filter(&guide, radius);
         let sigma = (GUIDE_RADIUS * long / 3f32.sqrt()).max(1.0);
-        let (a, b) = crate::masks::guided_cross_coeffs(&guide, &patch, sigma, GUIDE_EPS);
+        // (the patch minimum keeps the guide's size; without an error channel here a mismatch would
+        // leave the photo without haze removal, as one of no size is)
+        let Ok((a, b)) = crate::masks::guided_cross_coeffs(&guide, &patch, sigma, GUIDE_EPS) else {
+            return Self { a: Plane::new(1, 1), b: Plane::new(1, 1), air: [1.0; 3], comp: [1.0; COMP_N] };
+        };
         let mut map = Self { a, b, air, comp: [1.0; COMP_N] };
         map.comp = map.measure_comp(img, &encoded, &guide);
         map
