@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Reload from Disk picks up a corrected camera or lens name
+- Reload from Disk (`photo.reload`) now takes the camera, make, lens and lens make names the file states, for the
+  photo's virtual copies too. It used to keep a name the catalog already had, so a lens name or Make fixed with an
+  EXIF tool stayed wrong in the Lens and Camera columns and filters (the Camera filter could list one body twice),
+  while the lens profile was already looked up by the new name (issue #4182). A file that states no name keeps the
+  catalog's, and a lens name that a lens profile you chose by hand gave the photo stays. Photos imported from another
+  catalog take the file's wording when you reload them.
+
 ### Blacks moves raw shadows in even steps (process 31)
 - Global Blacks darkens or lifts the shadows of a raw photo in more even steps, with or without a camera look or an
   imported camera profile, and the black point moves from the first small step (#1371). ProRAW photos keep their own
