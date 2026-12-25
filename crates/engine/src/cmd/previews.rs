@@ -1938,6 +1938,38 @@ fn location_json(s: &Session) -> Value {
     })
 }
 
+/// Whether folders `a` and `b` are one folder, however each is named: the same file by
+/// [`lightcraft_catalog::safe_file::same_file`], or, for a second mount of the same share (which has
+/// its own device number), a probe file made in `a` and seen in `b`. The probe is made only when both
+/// folders exist on different devices.
+#[cfg(not(target_arch = "wasm32"))]
+fn same_folder(a: &std::path::Path, b: &std::path::Path) -> bool {
+    if lightcraft_catalog::safe_file::same_file(a, b) {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let (Ok(x), Ok(y)) = (std::fs::metadata(a), std::fs::metadata(b)) else { return false };
+        if !x.is_dir() || !y.is_dir() || x.dev() == y.dev() {
+            return false;
+        }
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+        let name = format!(".lightcraft-same-folder-{}-{nanos}", std::process::id());
+        let probe = a.join(&name);
+        if std::fs::OpenOptions::new().write(true).create_new(true).open(&probe).is_err() {
+            return false;
+        }
+        let seen = std::fs::symlink_metadata(b.join(&name)).is_ok();
+        let _ = std::fs::remove_file(&probe);
+        seen
+    }
+    #[cfg(not(unix))]
+    {
+        false
+    }
+}
+
 /// Show or change where smart previews are kept (per library).
 #[cfg(not(target_arch = "wasm32"))]
 fn smart_location(s: &mut Session, p: &Value) -> Result<Value> {
@@ -1956,12 +1988,26 @@ fn smart_location(s: &mut Session, p: &Value) -> Result<Value> {
             if !d.is_absolute() {
                 return Err(bad(C, "path must be an absolute folder path"));
             }
-            (d.clone(), (d != default).then_some(d))
+            // the library's own folder by another name (a link to the library, `..`) is the default
+            if same_folder(&d, &default) { (default, None) } else { (d.clone(), Some(d)) }
         }
         _ => (default, None),
     };
     if new_dir == current {
         return Ok(location_json(s));
+    }
+    // The folder in use by another name (a link, letter case, `..`, a second mount): its previews
+    // stay where they are and only the setting is saved. migrate would take each one for its own
+    // copy "already moved" and remove it (issue #6896).
+    if same_folder(&new_dir, &current) {
+        crate::smart::check_writable(&new_dir).map_err(|e| bad(C, e))?;
+        s.smart_previews_dir = custom;
+        s.media.smart_dir = Some(new_dir);
+        s.save_prefs()?;
+        let mut r = location_json(s);
+        r["handled"] = json!(0);
+        r["failed"] = json!([]);
+        return Ok(r);
     }
     // the new place must work before anything moves; there is no fallback to another drive
     crate::smart::check_writable(&new_dir).map_err(|e| bad(C, e))?;
@@ -2032,7 +2078,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Smart Previews Location",
             [],
             None,
-            "{path?: absolute folder, reset?: bool, existing?: move|leave|discard} — without path/reset: where this library keeps its smart previews → {path, default, custom, available, count, bytes}. With path (or reset = back to `Smart Previews` in the library): use that folder instead (must exist or have an existing parent, and accept writes; never falls back to another drive). Smart previews already in the old folder need `existing`: move them, leave them (build again), or discard them → also {handled, failed}",
+            "{path?: absolute folder, reset?: bool, existing?: move|leave|discard} — without path/reset: where this library keeps its smart previews → {path, default, custom, available, count, bytes}. With path (or reset = back to `Smart Previews` in the library): use that folder instead (must exist or have an existing parent, and accept writes; never falls back to another drive). Smart previews already in the old folder need `existing`: move them, leave them (build again), or discard them → also {handled, failed}. The folder in use chosen by another name (a link, `..`, letter case) keeps its previews whatever `existing` says: only the name is saved (handled 0)",
             always,
             smart_location
         ),

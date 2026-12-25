@@ -807,6 +807,7 @@ impl Existing {
 }
 
 /// Apply `what` to the smart previews in `from` for the new folder `to` → (moved or removed, failed).
+/// A preview that already is its destination file is left alone.
 pub fn migrate(from: &Path, to: &Path, what: Existing) -> (usize, Vec<String>) {
     let (mut done, mut failed) = (0, Vec::new());
     if what == Existing::Leave {
@@ -819,6 +820,11 @@ pub fn migrate(from: &Path, to: &Path, what: Existing) -> (usize, Vec<String>) {
             .and_then(|n| n.strip_suffix(".lcsp"))
             .filter(|stem| stem.len() == 32 && stem.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()))
             .map_or_else(|| to.join(name), |stem| to.join(&stem[..2]).join(name));
+        // A preview that is its own destination (`to` reaches it through a link) stays in use:
+        // never removed, and not counted as moved (issue #6896).
+        if lightcraft_catalog::safe_file::same_file(&src, &dst) {
+            continue;
+        }
         let r = match what {
             Existing::Discard => std::fs::remove_file(&src),
             _ => {
