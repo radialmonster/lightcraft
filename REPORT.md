@@ -22,7 +22,7 @@ Findings
    that error so it lands in failed. Safety is unchanged.
 
 Nits
-- smart.rs:870, Move with a damaged preview reached through a link or `..` (not via the same_file
+- smart.rs:867, Move with a damaged preview reached through a link or `..` (not via the same_file
   shortcut, e.g. a symlinked shard): rename(src, dst) to the same directory entry succeeds as a
   no-op and counts as moved (reproduced: done=1, file kept). Nothing is lost, but the toast says
   "moved 1" and the draft says such previews are "not counted". A stat of src after a successful
@@ -63,7 +63,7 @@ Requested weighing
 Could be dropped without losing safety
 - The same_file shortcut in cmd/previews.rs:1972 is not needed for safety (migrate alone keeps
   every preview, tested), but it avoids the "pass existing" refusal and per-file work: keep it.
-- The proof after the cross-drive copy (smart.rs:873) only protects a preview whose destination
+- The proof after the cross-drive copy (smart.rs:870) only protects a preview whose destination
   read as invalid while being the same file (a damaged preview, or a transient read error /
   stale cache). It could be dropped to save a rename + open per file on cross-drive moves; I
   would keep it, it is cheap.
