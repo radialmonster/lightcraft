@@ -6721,10 +6721,7 @@ fn the_smart_preview_container_read_agrees_with_the_decoder_on_synthetic_raws() 
             assert!(!matches!(whole, Some(lightcraft_raw::RawFormat::Erf | lightcraft_raw::RawFormat::Mef)), "{name}: {whole:?}");
         }
         let path = path.to_string_lossy().into_owned();
-        assert_eq!(crate::cmd::previews::sniffed_container(&path, true), whole, "{name}: the structure read");
-        if name == "crw" {
-            assert_eq!(crate::cmd::previews::sniffed_container(&path, false), whole, "{name}: the first bytes");
-        }
+        assert_eq!(crate::cmd::previews::sniffed_container(&path), whole, "{name}");
         let (_, bytes) = crate::cmd::previews::take_sniff_reads(&path);
         assert!(bytes < 1 << 20, "{name}: {bytes} bytes read");
     }
@@ -6865,6 +6862,68 @@ fn an_epson_raw_of_another_container_keeps_its_smart_preview_after_a_bounded_rea
     assert!(bytes < 1 << 20, "{bytes} bytes read by the opening scan");
     let _ = std::fs::remove_dir_all(&src);
     let _ = std::fs::remove_dir_all(&lib);
+}
+
+/// Review of #1273: the camera the catalog recorded is only a hint. An ERF whose record has no maker and a MEF
+/// recorded under another maker are told by their own bytes and rebuilt, while raws of other containers keep their
+/// proxies, each original read once and only its structure.
+#[test]
+fn an_erf_or_mef_is_told_by_its_bytes_whatever_maker_the_catalog_recorded() {
+    let (mut s, src, lib, photos, calls) = smart_container_library(
+        "smartsource-maker-hint",
+        &[
+            ("e.raw", synthetic_erf(), ""),
+            ("m.raw", synthetic_mef(), "NIKON CORPORATION"),
+            ("d.raw", synthetic_epson_dng(), ""),
+            // an ordinary raw: read once, its structure only
+            ("n.raw", synthetic_tiff_raw("NIKON CORPORATION", 32803, 1, (1000, 2000), 3_000_000, false), "NIKON CORPORATION"),
+        ],
+    );
+    let before = std::fs::read(&photos[2].1).unwrap();
+    let r = s.execute("library.smartPreviews", &json!({})).unwrap();
+    assert_eq!(r["refreshed"].as_u64(), Some(2), "{r}");
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2, "the ERF and the MEF are decoded");
+    for (_, file, _) in &photos[..2] {
+        assert_eq!(smart_header(file)["source_version"], json!(crate::smart::SOURCE_VERSION));
+    }
+    assert!(std::fs::read(&photos[2].1).unwrap() == before, "the DNG's proxy is kept");
+    for (_, _, path) in &photos {
+        let (reads, bytes) = crate::cmd::previews::take_sniff_reads(path);
+        assert_eq!(reads, 1, "{path}");
+        assert!(bytes < 1 << 20, "{path}: {bytes} bytes read to tell its container");
+    }
+    let _ = std::fs::remove_dir_all(&src);
+    let _ = std::fs::remove_dir_all(&lib);
+}
+
+/// Review of #1273: an original that became a FIFO with no writer is no container the refresh can tell, and reading
+/// it does not wait for a writer (a manual build holds the smart-preview lock while it checks). Read on a thread, so
+/// that a regression fails here instead of hanging the run.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn the_smart_preview_container_read_refuses_a_fifo_without_blocking() {
+    use std::os::unix::fs::OpenOptionsExt;
+    let dir = temp_dir("smartsource-fifo");
+    let fifo = dir.join("e.raw");
+    // (no unsafe code in this crate: the coreutils tool makes the FIFO)
+    if !std::process::Command::new("mkfifo").arg(&fifo).status().is_ok_and(|s| s.success()) {
+        lightcraft_testkit::skip!(System, "no mkfifo");
+        return;
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    let path = fifo.to_string_lossy().into_owned();
+    let read_path = path.clone();
+    std::thread::spawn(move || {
+        let _ = tx.send(crate::cmd::previews::sniffed_container(&read_path));
+    });
+    let read = rx.recv_timeout(std::time::Duration::from_secs(20));
+    if read.is_err() {
+        // release a blocked open on regression without waiting for a reader ourselves
+        let _ = std::fs::OpenOptions::new().write(true).custom_flags(libc::O_NONBLOCK).open(&fifo);
+    }
+    crate::cmd::previews::take_sniff_reads(&path);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(read.expect("the read waits for a writer"), None);
 }
 
 /// Review of #1273: the opening scan picks the stale proxies and hands them to the rebuild, which checks each again;

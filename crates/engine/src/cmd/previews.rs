@@ -909,17 +909,16 @@ struct Ages {
 
 /// A raw decodes by the container its bytes show, while [`lightcraft_catalog::Photo::format`] is its file's extension:
 /// a CRW, ERF or MEF saved under another accepted extension (`.raw`, say) decodes as one and needs its version. The
-/// decoder knows ERF and MEF by their maker (Epson, Mamiya) and a CRW by its own header, so the catalog's camera
-/// says how to read the original: the first bytes of a Canon's (or of a raw with no camera recorded), the TIFF
-/// structure of an Epson's or Mamiya's, nothing of another maker's. Only proxies stamped below this build's version
-/// are checked, and each original is read at most once a pass: [`Ages::checked`] keeps what it found as
-/// [`Sniff::Read`].
+/// catalog's camera is only what was recorded at import, so the original's own bytes decide: its first bytes, and
+/// for a TIFF the structure the decoder's dispatch looks at (where it tells an ERF or MEF by its Make). Only proxies
+/// stamped below this build's version are checked, and each original is read at most once a pass: [`Ages::checked`]
+/// keeps what it found as [`Sniff::Read`].
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Sniff {
     No,
-    Start,
-    Structure,
+    /// Read the original: its extension asks for an older decode version than this build's.
+    Container,
     /// Already read this pass: the decode version the original's container needs, `None` when it could not tell.
     Read(Option<u32>),
 }
@@ -938,13 +937,14 @@ pub(crate) fn take_sniff_reads(path: &str) -> (usize, u64) {
 
 /// [`Sniff::container`] for the tests that pin it to the decoder's own dispatch.
 #[cfg(test)]
-pub(crate) fn sniffed_container(path: &str, structure: bool) -> Option<lightcraft_raw::RawFormat> {
-    Sniff::container(path, structure)
+pub(crate) fn sniffed_container(path: &str) -> Option<lightcraft_raw::RawFormat> {
+    Sniff::container(path)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 impl Sniff {
-    /// (a CRW's byte order, header length and heap signature)
+    /// The first read: enough for every container [`lightcraft_raw::probe`] tells by its magic (a CRW's byte order,
+    /// header length and heap signature are the longest), and to see a TIFF.
     const START: u64 = 16;
     /// The first read of the structure: a TIFF raw's IFD0 and the values next to it.
     const STRUCTURE_PREFIX: u64 = 64 * 1024;
@@ -954,18 +954,8 @@ impl Sniff {
     /// The largest original whose structure is read (its zero buffer is the file's length).
     const MAX_STRUCTURE_FILE: u64 = 1 << 30;
 
-    fn of(p: &lightcraft_catalog::Photo, source: u32) -> Sniff {
-        if source == 0 || source >= crate::smart::SOURCE_VERSION {
-            return Sniff::No;
-        }
-        let maker = format!("{} {}", p.meta.make, p.meta.camera).to_ascii_uppercase();
-        if maker.contains("EPSON") || maker.contains("MAMIYA") {
-            Sniff::Structure
-        } else if maker.contains("CANON") || maker.trim().is_empty() {
-            Sniff::Start
-        } else {
-            Sniff::No
-        }
+    fn of(source: u32) -> Sniff {
+        if source == 0 || source >= crate::smart::SOURCE_VERSION { Sniff::No } else { Sniff::Container }
     }
 
     /// The decode version the original at `path` needs by its container; `None` when it can't be read or is no
@@ -974,65 +964,69 @@ impl Sniff {
         let format = match self {
             Sniff::No => return None,
             Sniff::Read(v) => return v,
-            Sniff::Start | Sniff::Structure => Self::container(path, self == Sniff::Structure),
+            Sniff::Container => Self::container(path),
         }?;
         Some(crate::smart::source_version_for(&format!("{format:?}")))
     }
 
-    /// What [`lightcraft_raw::probe`] says the original at `path` is, from bounded reads: its first
-    /// [`Self::START`] bytes, or with `structure` the ranges [`lightcraft_raw::sparse::header_plan`] names (the
-    /// TIFF structure without its sample data) in a zero buffer of the file's length, which is what the decoder's
-    /// dispatch looks at to tell an ERF or MEF. The length comes from the file's metadata, never from a read.
-    fn container(path: &str, structure: bool) -> Option<lightcraft_raw::RawFormat> {
+    /// What [`lightcraft_raw::probe`] says the original at `path` is, from bounded reads of one open: its first
+    /// [`Self::START`] bytes, which decide every container told by its magic, and for a TIFF the ranges
+    /// [`lightcraft_raw::sparse::header_plan`] names (its structure without the sample data) in a zero buffer of the
+    /// file's length, which is what the decoder's dispatch looks at to tell an ERF or MEF. The length comes from the
+    /// file's metadata, never from a read. The open refuses anything but a regular file without waiting (a FIFO with
+    /// no writer would hold the caller, and with it [`SMART_WRITE`]).
+    fn container(path: &str) -> Option<lightcraft_raw::RawFormat> {
         use std::io::{Read, Seek, SeekFrom};
-        let mut file = std::fs::File::open(path).ok()?;
-        let meta = file.metadata().ok()?;
-        if !meta.is_file() {
-            return None;
-        }
-        let len = meta.len();
-        let mut read = 0u64;
-        let format = if structure {
-            if len > Self::MAX_STRUCTURE_FILE {
-                return None;
-            }
-            let mut buf = crate::read_file::zeroed(len).ok()?;
-            let mut loaded = lightcraft_raw::sparse::Ranges::new();
-            let mut need = lightcraft_raw::sparse::Ranges::new();
-            need.insert(0, Self::STRUCTURE_PREFIX.min(len));
-            let mut rounds = 0;
-            loop {
-                if read.saturating_add(need.total()) > Self::MAX_STRUCTURE_READ || rounds >= Self::MAX_STRUCTURE_ROUNDS {
+        let mut file = crate::read_file::open_regular(path).ok()?;
+        let len = file.metadata().ok()?.len();
+        let mut head = Vec::new();
+        (&mut file).take(Self::START).read_to_end(&mut head).ok()?;
+        let mut read = head.len() as u64;
+        use lightcraft_raw::RawFormat as F;
+        let format = match lightcraft_raw::probe(&head) {
+            // the containers the dispatch tells by their magic, before it parses any TIFF
+            Some(format @ (F::Cr3 | F::Raf | F::Orf | F::Rw2 | F::Mrw | F::X3f | F::Crw | F::Cr2)) => Some(format),
+            // anything else the dispatch tells from a TIFF structure, which starts with its byte order
+            _ if !(head.starts_with(b"II") || head.starts_with(b"MM")) => None,
+            _ => {
+                if len > Self::MAX_STRUCTURE_FILE {
                     return None;
                 }
-                rounds += 1;
-                for &(start, end) in need.spans() {
-                    let (Ok(a), Ok(b)) = (usize::try_from(start), usize::try_from(end)) else { return None };
-                    let dst = buf.get_mut(a..b)?;
-                    file.seek(SeekFrom::Start(start)).ok()?;
-                    file.read_exact(dst).ok()?;
-                    read = read.saturating_add(end - start);
-                    loaded.insert(start, end);
+                let mut buf = crate::read_file::zeroed(len).ok()?;
+                buf.get_mut(..head.len())?.copy_from_slice(&head);
+                let mut loaded = lightcraft_raw::sparse::Ranges::new();
+                loaded.insert(0, read);
+                let mut need = lightcraft_raw::sparse::Ranges::new();
+                need.insert(read, Self::STRUCTURE_PREFIX.min(len));
+                let mut rounds = 0;
+                loop {
+                    if read.saturating_add(need.total()) > Self::MAX_STRUCTURE_READ || rounds >= Self::MAX_STRUCTURE_ROUNDS {
+                        return None;
+                    }
+                    rounds += 1;
+                    for &(start, end) in need.spans() {
+                        let (Ok(a), Ok(b)) = (usize::try_from(start), usize::try_from(end)) else { return None };
+                        let dst = buf.get_mut(a..b)?;
+                        file.seek(SeekFrom::Start(start)).ok()?;
+                        file.read_exact(dst).ok()?;
+                        read = read.saturating_add(end - start);
+                        loaded.insert(start, end);
+                    }
+                    match lightcraft_raw::sparse::header_plan(&buf, &loaded) {
+                        lightcraft_raw::sparse::HeaderPlan::Need(more) => need = more,
+                        // `Whole` after the structure is loaded is the plan's answer for an ERF or MEF (their header
+                        // probe reads samples), and the dispatch has what it looks at by then: tags and the file's
+                        // length. Any other `Whole` (a structure the plan won't trust) leaves the probe what was
+                        // read: a structure the plan can't walk may go untold as an ERF or MEF, which keeps its proxy
+                        // as it was.
+                        lightcraft_raw::sparse::HeaderPlan::Ready | lightcraft_raw::sparse::HeaderPlan::Whole(_) => break,
+                    }
                 }
-                match lightcraft_raw::sparse::header_plan(&buf, &loaded) {
-                    lightcraft_raw::sparse::HeaderPlan::Need(more) => need = more,
-                    // `Whole` after the structure is loaded is the plan's answer for an ERF or MEF (their header
-                    // probe reads samples), and the dispatch has what it looks at by then: tags and the file's
-                    // length. Any other `Whole` (no TIFF, a structure the plan won't trust) leaves the probe what
-                    // was read: the prefix decides the non-TIFF containers, and a structure the plan can't walk
-                    // may go untold as an ERF or MEF, which keeps its proxy as it was.
-                    lightcraft_raw::sparse::HeaderPlan::Ready | lightcraft_raw::sparse::HeaderPlan::Whole(_) => break,
-                }
+                let format = lightcraft_raw::probe(&buf);
+                drop(buf);
+                crate::memory::release();
+                format
             }
-            let format = lightcraft_raw::probe(&buf);
-            drop(buf);
-            crate::memory::release();
-            format
-        } else {
-            let mut head = Vec::new();
-            (&mut file).take(Self::START).read_to_end(&mut head).ok()?;
-            read = head.len() as u64;
-            lightcraft_raw::probe(&head)
         };
         #[cfg(test)]
         {
@@ -1055,7 +1049,7 @@ impl Sniff {
 impl Ages {
     fn of(p: &lightcraft_catalog::Photo) -> Ages {
         let source = if p.develops_raw() { crate::smart::source_version_for(&p.format) } else { 0 };
-        Ages { look: preview_fitted_look(p), source, sniff: Sniff::of(p, source) }
+        Ages { look: preview_fitted_look(p), source, sniff: Sniff::of(source) }
     }
     /// Whether the complete proxy at `path` is out of date in a way that applies to this photo: for the look (an older
     /// fit, or an older encoding, [`crate::smart::is_stale_for`]) or for the raw decode, by its extension or, read from
