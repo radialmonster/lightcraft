@@ -41,7 +41,7 @@ the later cases were not run separately against the old code).
 Not run: cargo xtask ci --quick / full ci, ui-egui tests (no ui-egui change), mcp/cli e2e, Windows leg.
 
 ## Follow-ups (shared look-up, not changed here)
-- Import "restore from Recently Deleted" (onDeleted restore): commit.rs:356-365 restores the `existing` id from
+- Import "restore from Recently Deleted" (onDeleted restore): commit.rs:358-365 restores the `existing` id from
   job.rs's newest-wins map. With a live master and a trashed virtual copy, importing the same bytes from another path
   restores the trashed virtual copy (and may relink it alone to the new path when the shared file is gone) instead of
   reporting the live master. Scenario: import a.jpg, virtual copy it, trash the copy, copy a.jpg to b.jpg, import b.jpg
@@ -54,8 +54,8 @@ Not run: cargo xtask ci --quick / full ci, ui-egui tests (no ui-egui change), mc
   disk as an orphan (the retry import and restore commit do clean up; see below).
 
 ## Earlier bot points at 8cee03cbe (not changed)
-- Toast wording for a trashed copy: fixed. crates/ui-egui/src/menus/files.rs:331 keeps the warning's reason and
-  files.rs:343-344 says "... is in Recently Deleted; it was left as it was" (convert.rs:546-547 sets reason "trashed").
+- Toast wording for a trashed copy: fixed. crates/ui-egui/src/menus/files.rs:330 keeps the warning's reason and
+  files.rs:343-344 says "... is in Recently Deleted; it was left as it was" (convert.rs:549-550 sets reason "trashed").
   Note: no locale file has that key yet (only the "could not be read again" one), so it shows in English.
 - Warnings lost when a later photo fails: fixed. edit_external folds every earlier copy's warnings into the error
   (convert.rs:400-403, with_warnings at 422); a failing photo's own warnings ride on its error (convert.rs:448).
