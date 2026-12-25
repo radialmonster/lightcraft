@@ -3860,7 +3860,7 @@ fn thumbnail_cache_folder_is_chosen_per_library() {
     // a render under way holds the cache in use: after the move it writes nothing into the old folder
     let running = s.media.rendered.clone();
     let generation = running.generation();
-    let r = s.execute(C, &json!({"path": to.to_string_lossy(), "existing": "move"})).unwrap();
+    let r = s.execute(C, &json!({"path": to.to_string_lossy(), "existing": "move", "wait": true})).unwrap();
     assert_eq!((r["custom"].clone(), r["handled"].clone(), r["available"].clone()), (json!(true), json!(1), json!(true)), "{r}");
     assert!(!running.put_at(generation, lightcraft_preview::hash_bytes(b"late"), std::sync::Arc::new(img.clone())));
     assert_eq!(lightcraft_preview::disk::stats(&lib.join("thumbs")).0, 0, "the old folder stays empty");
@@ -3907,6 +3907,209 @@ fn thumbnail_cache_folder_is_chosen_per_library() {
     for d in [&lib, &other, &away] {
         let _ = std::fs::remove_dir_all(d);
     }
+}
+
+/// A thumbnail cache library with one thumbnail cached in the folder in use; → the session and
+/// that thumbnail's key.
+fn thumbs_session(lib: &std::path::Path) -> (Session, lightcraft_preview::Hash128) {
+    let mut s = Session::new().with_fs();
+    s.open_library(lib, false).unwrap();
+    let key = lightcraft_preview::hash_bytes(lib.to_string_lossy().as_bytes());
+    let img = lightcraft_raster::Rgba8 { width: 4, height: 4, data: vec![[90, 120, 200, 255]; 16] };
+    assert!(s.media.rendered.disk().unwrap().put(key, &img));
+    (s, key)
+}
+
+/// The thumbnail cache folder in use, named another way (a link to it, `..`), is recognised as
+/// that folder by `library.thumbnailCacheLocation`: Move or Delete then leave every thumbnail where
+/// it is (issue #903: each was deleted as a copy "already there", and reported moved). The library's
+/// own `thumbs` named another way is its default; folders inside a library (this one's or another's)
+/// or inside the folder in use are refused.
+#[cfg(unix)]
+#[test]
+fn thumbnail_cache_folder_named_another_way_is_the_same_folder() {
+    const C: &str = "library.thumbnailCacheLocation";
+    let lib = temp_dir("thumbalias-lib");
+    let other = temp_dir("thumbalias-other");
+    let away = temp_dir("thumbalias-away");
+    std::fs::create_dir_all(&away).unwrap();
+    let (mut s, key) = thumbs_session(&lib);
+    let stats = |d: &std::path::Path| lightcraft_preview::disk::stats(d).0;
+    // the library's own folder through a link to the library: still the default, nothing lost
+    let lib_link = away.join("lib-link");
+    std::os::unix::fs::symlink(&lib, &lib_link).unwrap();
+    for existing in ["move", "discard"] {
+        let r = s.execute(C, &json!({"path": lib_link.join("thumbs").to_string_lossy(), "existing": existing, "wait": true})).unwrap();
+        assert_eq!((r["custom"].clone(), r["handled"].clone()), (json!(false), json!(0)), "{r}");
+        assert_eq!(stats(&lib.join("thumbs")), 1, "{existing}: the thumbnail stays");
+    }
+    // a chosen folder, then the same folder through a link and through `..`
+    let chosen = away.join("cache");
+    let r = s.execute(C, &json!({"path": chosen.to_string_lossy(), "existing": "move", "wait": true})).unwrap();
+    assert_eq!(r["handled"], 1, "{r}");
+    let link = away.join("cache-link");
+    std::os::unix::fs::symlink(&chosen, &link).unwrap();
+    for spelled in [link.clone(), away.join("cache-link").join("..").join("cache")] {
+        for existing in ["move", "discard"] {
+            let r = s.execute(C, &json!({"path": spelled.to_string_lossy(), "existing": existing, "wait": true})).unwrap();
+            assert_eq!((r["same"].clone(), r["handled"].clone()), (json!(true), json!(0)), "{r}");
+            assert_eq!(stats(&chosen), 1, "{existing} through {}: the thumbnail stays", spelled.display());
+        }
+    }
+    assert!(s.media.rendered.disk().unwrap().get(key).is_some(), "and is used");
+    // folders inside a library, or inside the folder in use, are refused, and nothing changes
+    Session::new().with_fs().open_library(&other, false).unwrap();
+    let inside = [lib.join("Originals"), lib_link.join("sub"), other.join("thumbs"), away.join("cache-link").join("sub")];
+    for d in inside {
+        let err = s.execute(C, &json!({"path": d.to_string_lossy(), "existing": "move", "wait": true})).unwrap_err().to_string();
+        assert!(err.contains("library") || err.contains("inside"), "{}: {err}", d.display());
+        assert!(!d.exists() || d == lib.join("Originals"), "{} was not made", d.display());
+    }
+    assert_eq!(stats(&chosen), 1);
+    drop(s);
+    for d in [&lib, &other, &away] {
+        let _ = std::fs::remove_dir_all(d);
+    }
+}
+
+/// Wait (at most 20 s) for the thumbnail move or delete started by `library.thumbnailCacheLocation`
+/// to end → its `job` as the command reports it.
+fn thumbs_job_end(s: &mut Session) -> Value {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        let r = s.execute("library.thumbnailCacheLocation", &json!({})).unwrap();
+        if r["job"]["running"] == false {
+            return r["job"].clone();
+        }
+        assert!(std::time::Instant::now() < until, "the thumbnail move never ended: {r}");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+/// Moving the thumbnails of the folder used before runs in the background, after the new folder
+/// is in use (issue #903): it has a row in the activity stack that can stop it, a second change is
+/// refused while it runs, and however it ends (done, stopped, another library opened) every
+/// thumbnail is in one folder or the other.
+#[test]
+fn thumbnail_cache_move_runs_in_the_background() {
+    const C: &str = "library.thumbnailCacheLocation";
+    let lib = temp_dir("thumbjob-lib");
+    let other = temp_dir("thumbjob-other");
+    let away = temp_dir("thumbjob-away");
+    std::fs::create_dir_all(&away).unwrap();
+    let (mut s, _) = thumbs_session(&lib);
+    let img = lightcraft_raster::Rgba8 { width: 4, height: 4, data: vec![[10, 20, 30, 255]; 16] };
+    for i in 0u32..200 {
+        assert!(s.media.rendered.disk().unwrap().put(lightcraft_preview::hash_bytes(&i.to_le_bytes()), &img));
+    }
+    let all = lightcraft_preview::disk::stats(&lib.join("thumbs")).0;
+    let count = |d: &std::path::Path| lightcraft_preview::disk::stats(d).0;
+    // a move to finish
+    let a = away.join("a");
+    let r = s.execute(C, &json!({"path": a.to_string_lossy(), "existing": "move"})).unwrap();
+    assert_eq!(r["path"], a.to_string_lossy().as_ref(), "the new folder is in use at once: {r}");
+    assert!(r["job"]["taskId"].is_u64(), "{r}");
+    if r["job"]["running"] == true {
+        let err = s.execute(C, &json!({"reset": true, "existing": "leave"})).unwrap_err().to_string();
+        assert!(err.contains("still being moved"), "{err}");
+    }
+    let job = thumbs_job_end(&mut s);
+    assert_eq!((job["handled"].as_u64(), count(&a), count(&lib.join("thumbs"))), (Some(all as u64), all, 0), "{job}");
+    assert!(s.activity.list().iter().all(|t| t.kind != "thumbnailFolder"), "the row goes with the job");
+    // a move stopped by its row: nothing lost
+    let b = away.join("b");
+    let r = s.execute(C, &json!({"path": b.to_string_lossy(), "existing": "move"})).unwrap();
+    let id = r["job"]["taskId"].as_u64().unwrap();
+    let _ = s.activity.cancel(id);
+    let job = thumbs_job_end(&mut s);
+    assert_eq!(count(&a) + count(&b), all, "{job}");
+    // a move cut short by another library opening: nothing lost either
+    let r = s.execute(C, &json!({"path": a.to_string_lossy(), "existing": "move"})).unwrap();
+    assert!(r["job"].is_object(), "{r}");
+    s.open_library(&other, false).unwrap();
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while s.activity.list().iter().any(|t| t.kind == "thumbnailFolder") {
+        assert!(std::time::Instant::now() < until, "the move never stopped");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(count(&a) + count(&b), all);
+    drop(s);
+    for d in [&lib, &other, &away] {
+        let _ = std::fs::remove_dir_all(d);
+    }
+}
+
+/// Two libraries that chose one folder share its thumbnails (issue #903): each sees the other
+/// listed, and neither moves or deletes them away from the other (Leave still works).
+#[test]
+fn a_thumbnail_cache_folder_two_libraries_chose_is_not_emptied_by_one() {
+    const C: &str = "library.thumbnailCacheLocation";
+    let one = temp_dir("thumbshare-one");
+    let two = temp_dir("thumbshare-two");
+    let away = temp_dir("thumbshare-away");
+    let shared = away.join("shared");
+    std::fs::create_dir_all(&shared).unwrap();
+    let mut a = Session::new().with_fs();
+    a.open_library(&one, false).unwrap();
+    a.execute(C, &json!({"path": shared.to_string_lossy()})).unwrap();
+    let (mut b, _) = thumbs_session(&two);
+    b.execute(C, &json!({"path": shared.to_string_lossy(), "existing": "move", "wait": true})).unwrap();
+    assert_eq!(lightcraft_preview::disk::stats(&shared).0, 1);
+    let r = a.execute(C, &json!({})).unwrap();
+    assert_eq!(r["sharedWith"].as_array().map(Vec::len), Some(1), "{r}");
+    for existing in ["move", "discard"] {
+        let err = a.execute(C, &json!({"reset": true, "existing": existing, "wait": true})).unwrap_err().to_string();
+        assert!(err.contains("also used"), "{err}");
+        assert_eq!(lightcraft_preview::disk::stats(&shared).0, 1, "{existing}: kept for the other library");
+    }
+    let r = a.execute(C, &json!({"reset": true, "existing": "leave"})).unwrap();
+    assert_eq!(r["custom"], false, "{r}");
+    // the library that left is no longer counted: the other one may take its thumbnails along
+    assert_eq!(b.execute(C, &json!({})).unwrap()["sharedWith"].as_array().map(Vec::len), Some(0));
+    drop((a, b));
+    for d in [&one, &two, &away] {
+        let _ = std::fs::remove_dir_all(d);
+    }
+}
+
+/// A chosen folder that was a drive's root when it was chosen counts as missing while the folder
+/// there is on its parent's drive (the drive is not mounted, its mount point is left): reported at
+/// open, never written, and its drive's space not read as the parent's (issue #903).
+#[test]
+fn a_chosen_drive_root_is_missing_while_its_drive_is_not_mounted() {
+    const C: &str = "library.thumbnailCacheLocation";
+    let lib = temp_dir("thumbroot-lib");
+    let point = temp_dir("thumbroot-mnt");
+    std::fs::create_dir_all(&point).unwrap();
+    let mut s = Session::new().with_fs();
+    s.open_library(&lib, false).unwrap();
+    s.execute(C, &json!({"path": point.to_string_lossy()})).unwrap();
+    // as if `point` had been a drive's root when it was chosen (a mount point here is on `/tmp`'s drive)
+    s.thumbs_drive_root = true;
+    s.save_prefs().unwrap();
+    drop(s);
+    let reads = std::sync::Arc::new(std::sync::Mutex::new(Vec::<std::path::PathBuf>::new()));
+    let mut s = Session::new().with_fs();
+    let seen = reads.clone();
+    s.set_disk_space_reader(Some(std::sync::Arc::new(move |d: &std::path::Path| {
+        seen.lock().unwrap().push(d.to_path_buf());
+        None
+    })));
+    s.open_library(&lib, false).unwrap();
+    let warnings = s.take_library_warnings();
+    assert!(warnings.iter().any(|w| w.contains("not available")), "{warnings:?}");
+    assert_eq!(s.execute(C, &json!({})).unwrap()["available"], false);
+    let key = lightcraft_preview::hash_bytes(b"root");
+    let img = lightcraft_raster::Rgba8 { width: 4, height: 4, data: vec![[1, 2, 3, 255]; 16] };
+    assert!(!s.media.rendered.disk().unwrap().put(key, &img));
+    assert!(std::fs::read_dir(&point).unwrap().all(|e| !e.unwrap().file_type().unwrap().is_dir()), "no shard at the mount point");
+    s.check_disk_space(true);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    s.poll_disk_space();
+    assert!(reads.lock().unwrap().is_empty(), "the missing drive's space is not read: {:?}", reads.lock().unwrap());
+    drop(s);
+    let _ = std::fs::remove_dir_all(&lib);
+    let _ = std::fs::remove_dir_all(&point);
 }
 
 /// Smart previews can live outside the library: the folder is saved per library, used for

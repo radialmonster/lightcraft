@@ -900,6 +900,12 @@ pub struct Session {
     /// Where the thumbnail cache is kept when not in the library's `thumbs` folder (persisted in
     /// prefs.json; see [`Session::thumb_cache_dir`], issue #903).
     pub thumbs_dir: Option<std::path::PathBuf>,
+    /// The chosen [`Session::thumbs_dir`] was the root of a drive of its own when it was chosen:
+    /// while that drive is not mounted, its empty mount point is not the folder (persisted).
+    pub thumbs_drive_root: bool,
+    /// The move or delete of the thumbnails left in the folder before (runs in the background).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) thumbs_job: Option<std::sync::Arc<crate::cmd::previews::ThumbsJob>>,
     /// Untouched Local records of folders not browsed for this many days are forgotten when the
     /// library opens (0 = never; persisted in prefs.json). See `cmd/browse.rs`.
     pub forget_local_days: u32,
@@ -1082,6 +1088,9 @@ impl Session {
             slide_backdrop: Default::default(),
             smart_previews_dir: None,
             thumbs_dir: None,
+            thumbs_drive_root: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            thumbs_job: None,
             forget_local_days: lightcraft_catalog::DEFAULT_FORGET_DAYS,
             #[cfg(not(target_arch = "wasm32"))]
             apple_photos: None,
@@ -1192,6 +1201,8 @@ impl Session {
         if self.depth > 0 || self.starting_waiting {
             return;
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.settle_thumbs_job();
         self.starting_waiting = true;
         // (bounded: each turn takes one task out of a line that is at most this long)
         for _ in 0..activity::MAX_WAITING {

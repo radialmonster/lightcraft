@@ -144,9 +144,9 @@ impl MediaCache {
     /// [`Self::attach_disk_cache`] for a folder the person chose (issue #903): it is never made, so
     /// while it is missing (its drive unplugged) thumbnails are kept in memory only, and nothing is
     /// written in its place ([`lightcraft_preview::DiskCache::chosen`]).
-    pub fn attach_chosen_disk_cache(&mut self, dir: &std::path::Path, disk_bytes: u64) {
+    pub fn attach_chosen_disk_cache(&mut self, dir: &std::path::Path, disk_bytes: u64, drive_root: bool) {
         self.rendered.retire();
-        let disk = lightcraft_preview::DiskCache::chosen(dir, disk_bytes);
+        let disk = lightcraft_preview::DiskCache::chosen(dir, disk_bytes, drive_root);
         self.rendered = Arc::new(PreviewCache::with_disk_cache(rendered_budget(self.budget), disk));
     }
 
@@ -158,10 +158,10 @@ impl MediaCache {
     }
 
     /// [`Self::set_disk_cache_bytes`] for a folder the person chose ([`Self::attach_chosen_disk_cache`]).
-    pub fn set_chosen_disk_cache_bytes(&mut self, dir: &std::path::Path, disk_bytes: u64) {
-        match self.rendered.disk().filter(|d| d.dir() == dir) {
+    pub fn set_chosen_disk_cache_bytes(&mut self, dir: &std::path::Path, disk_bytes: u64, drive_root: bool) {
+        match self.rendered.disk().filter(|d| d.dir() == dir && d.drive_root() == drive_root) {
             Some(d) => d.set_budget(disk_bytes),
-            None => self.attach_chosen_disk_cache(dir, disk_bytes),
+            None => self.attach_chosen_disk_cache(dir, disk_bytes, drive_root),
         }
     }
 

@@ -170,10 +170,10 @@ fn disk_cache_makes_its_own_folder_but_never_a_chosen_one() {
     assert!(DiskCache::new(&own, 1 << 20).put(k, &img));
     assert!(DiskCache::new(&own, 1 << 20).get(k).is_some(), "the library's own folder is made");
     let unplugged = root.join("unplugged").join("thumbs");
-    assert!(!DiskCache::chosen(&unplugged, 1 << 20).put(k, &img));
+    assert!(!DiskCache::chosen(&unplugged, 1 << 20, false).put(k, &img));
     assert!(!root.join("unplugged").exists(), "nothing at the mount point");
     let chosen = root.join("chosen");
-    let d = DiskCache::chosen(&chosen, 1 << 20);
+    let d = DiskCache::chosen(&chosen, 1 << 20, false);
     assert!(!d.put(k, &img));
     assert!(!chosen.exists(), "a chosen folder is not made");
     assert!(d.get(k).is_none());
@@ -197,14 +197,102 @@ fn disk_cache_files_move_and_go_alone() {
     let b = from.join(&kb.to_string()[..2]).join(format!("{kb}.lcthumb"));
     std::fs::rename(&b, b.with_extension("jpg")).unwrap();
     std::fs::write(from.join("notes.txt"), b"mine").unwrap();
-    let (moved, failed) = super::disk::move_all(&from, &to);
-    assert!(failed.is_empty(), "{failed:?}");
-    assert_eq!((moved, super::disk::stats(&from).0, super::disk::stats(&to).0), (2, 0, 2));
+    let none = super::disk::Control::none();
+    let h = super::disk::move_all(&from, &to, &none);
+    assert!(h.failed.is_empty() && h.stopped.is_none(), "{h:?}");
+    assert_eq!((h.done, super::disk::stats(&from).0, super::disk::stats(&to).0), (2, 0, 2));
     let there = DiskCache::new(&to, 1 << 20);
     assert!(there.get(ka).is_some() && there.get(kb).is_some(), "both are read in the new folder");
     assert!(from.join("notes.txt").is_file(), "not the cache's");
-    let (removed, failed) = super::disk::remove_all(&to);
-    assert!(failed.is_empty() && removed == 2 && super::disk::stats(&to).0 == 0, "{failed:?}");
+    let h = super::disk::remove_all(&to, &from, &none);
+    assert!(h.failed.is_empty() && h.done == 2 && super::disk::stats(&to).0 == 0, "{h:?}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The folder in use named another way (here a link to it) is the same folder: a move into it, or
+/// a delete of it while it is in use, leaves every thumbnail where it is (issue #903: each was taken
+/// for a copy "already there" and deleted).
+#[cfg(unix)]
+#[test]
+fn a_cache_folder_named_another_way_is_never_emptied() {
+    let root = temp_dir("alias");
+    let real = root.join("thumbs");
+    let c = DiskCache::new(&real, 1 << 20);
+    let (ka, kb) = (hash_bytes(b"a"), hash_bytes(b"b"));
+    assert!(c.put(ka, &gradient(8, 8, 1)) && c.put(kb, &gradient(8, 8, 2)));
+    let link = root.join("link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let spelled = root.join("link").join("..").join("thumbs");
+    let none = super::disk::Control::none();
+    for other in [&link, &spelled] {
+        assert!(super::disk::same_folder(&real, other) && super::disk::within(other, &real));
+        let h = super::disk::move_all(&real, other, &none);
+        assert!(h.done == 0 && h.stopped.is_some(), "{h:?}");
+        let h = super::disk::move_all(other, &real, &none);
+        assert!(h.done == 0 && h.stopped.is_some(), "{h:?}");
+        let h = super::disk::remove_all(other, &real, &none);
+        assert!(h.done == 0 && h.stopped.is_some(), "{h:?}");
+        assert_eq!(super::disk::stats(&real).0, 2, "nothing lost through {}", other.display());
+    }
+    // a shard of the destination that leads back into the source is not followed either
+    let to = root.join("to");
+    std::fs::create_dir_all(&to).unwrap();
+    let shard = ka.to_string()[..2].to_string();
+    std::os::unix::fs::symlink(real.join(&shard), to.join(&shard)).unwrap();
+    assert!(!super::disk::same_folder(&real, &to));
+    let h = super::disk::move_all(&real, &to, &none);
+    assert!(h.failed_count >= 1, "{h:?}");
+    assert!(c.get(ka).is_some(), "the thumbnail whose shard is linked stays");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A folder that was a drive's root when it was chosen is written only while it still is: when the
+/// drive is unmounted, the empty mount point left on the system drive is not the cache's folder.
+#[test]
+fn a_chosen_drive_root_is_not_written_while_its_drive_is_away() {
+    let root = temp_dir("mount");
+    let point = root.join("ext");
+    std::fs::create_dir_all(&point).unwrap();
+    // a plain folder is on its parent's drive: as a drive root's mount point is with the drive away
+    assert!(!super::disk::is_drive_root(&point));
+    let k = hash_bytes(b"m");
+    let away = DiskCache::chosen(&point, 1 << 20, true);
+    assert!(!super::disk::folder_there(&point, true) && !away.put(k, &gradient(8, 8, 1)));
+    assert!(std::fs::read_dir(&point).unwrap().next().is_none(), "nothing written at the mount point");
+    // a folder that is just empty (its thumbnails deleted by hand) is there
+    let plain = DiskCache::chosen(&point, 1 << 20, false);
+    assert!(super::disk::folder_there(&point, false) && plain.put(k, &gradient(8, 8, 1)));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A move stops when asked, leaving the rest where it was, and keeps at most a few failures by name
+/// (a dropped share would otherwise list every file).
+#[test]
+fn a_cache_move_stops_when_asked_and_caps_its_failures() {
+    let root = temp_dir("movecap");
+    let (from, to) = (root.join("from"), root.join("to"));
+    std::fs::create_dir_all(&to).unwrap();
+    let c = DiskCache::new(&from, 1 << 30);
+    let keys: Vec<_> = (0..(super::disk::MAX_FAILURES as u32 + 6)).map(|i| hash_bytes(&i.to_le_bytes())).collect();
+    for (i, k) in keys.iter().enumerate() {
+        assert!(c.put(*k, &gradient(4, 4, i as u8)));
+    }
+    // each destination is taken by a folder: every move fails
+    for k in &keys {
+        std::fs::create_dir_all(to.join(&k.to_string()[..2]).join(format!("{k}.lcthumb")).join("x")).unwrap();
+    }
+    let h = super::disk::move_all(&from, &to, &super::disk::Control::none());
+    assert!(h.failed_count == keys.len() && h.failed.len() < h.failed_count, "{h:?}");
+    assert_eq!(super::disk::stats(&from).0, keys.len(), "nothing lost");
+    std::fs::remove_dir_all(&to).unwrap();
+    std::fs::create_dir_all(&to).unwrap();
+    let done = std::sync::atomic::AtomicUsize::new(0);
+    let stop = || done.load(std::sync::atomic::Ordering::Relaxed) >= 3;
+    let progress = |n: usize, _: usize| done.store(n, std::sync::atomic::Ordering::Relaxed);
+    let ctl = super::disk::Control { stop: &stop, progress: &progress };
+    let h = super::disk::move_all(&from, &to, &ctl);
+    let (left, moved) = (super::disk::stats(&from).0, super::disk::stats(&to).0);
+    assert!(h.stopped.is_some() && h.done == moved && moved > 0 && left > 0 && left + moved == keys.len(), "{h:?}");
     let _ = std::fs::remove_dir_all(&root);
 }
 

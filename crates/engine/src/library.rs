@@ -550,6 +550,9 @@ struct PrefsFile {
     /// Folder for the thumbnail cache (default: `thumbs` in the library).
     #[serde(skip_serializing_if = "Option::is_none")]
     thumbs_dir: Option<String>,
+    /// The thumbnail cache folder was a drive's root when it was chosen (see `Session::thumbs_drive_root`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    thumbs_dir_drive_root: Option<bool>,
     /// Days after which untouched Local records of unbrowsed folders are forgotten (missing =
     /// the default, 0 = never).
     forget_local_days: Option<u32>,
@@ -1321,10 +1324,16 @@ impl Session {
         // reported, and stays the cache's folder: thumbnails are kept in memory only until it is
         // back. Nothing is written to the library's drive instead, and the folder is not made again.
         self.thumbs_dir = prefs.thumbs_dir.filter(|d| on_disk && !d.trim().is_empty()).map(PathBuf::from);
+        self.thumbs_drive_root = self.thumbs_dir.is_some() && prefs.thumbs_dir_drive_root.unwrap_or(false);
+        // (a move or delete still running for the library before stops: its cache is retired below)
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.thumbs_job = None;
+        }
         let thumbs_notice = self
             .thumbs_dir
             .as_ref()
-            .and_then(|d| crate::cmd::previews::thumbs_unavailable(d))
+            .and_then(|d| crate::cmd::previews::thumbs_unavailable(d, self.thumbs_drive_root))
             .map(|text| LibraryWarning { kind: LibraryWarningKind::ThumbnailFolder, text });
         // presets
         self.presets.clear_group_names();
@@ -1396,7 +1405,7 @@ impl Session {
         if on_disk {
             match self.thumbs_dir.clone() {
                 // (a folder of the person's choosing is not the library's: the library's gate is not asked)
-                Some(chosen) if chosen.is_absolute() => self.media.attach_chosen_disk_cache(&chosen, self.cache_bytes()),
+                Some(chosen) if chosen.is_absolute() => self.media.attach_chosen_disk_cache(&chosen, self.cache_bytes(), self.thumbs_drive_root),
                 // (a relative folder written into prefs.json by hand would depend on where the app was started: reported, unused)
                 Some(_) => self.media.detach_disk_cache(),
                 None => self.media.attach_disk_cache(&dir.join("thumbs"), self.cache_bytes(), disk_gate(folder.as_ref())),
@@ -2000,6 +2009,7 @@ impl Session {
             verify_preview_edges: (self.cache_mb == 0 && self.prep.verify_on_automatic).then_some(true),
             smart_previews_dir: self.smart_previews_dir.as_ref().map(|d| d.to_string_lossy().to_string()),
             thumbs_dir: self.thumbs_dir.as_ref().map(|d| d.to_string_lossy().to_string()),
+            thumbs_dir_drive_root: (self.thumbs_dir.is_some() && self.thumbs_drive_root).then_some(true),
             forget_local_days: Some(self.forget_local_days),
             slideshow: self.slideshow.clone(),
             slide_layout: self.slide_layout.clone(),
@@ -2143,7 +2153,7 @@ impl Session {
         let bytes = self.cache_bytes();
         let Some(lib) = self.library.as_ref().filter(|l| l.on_disk) else { return };
         match &self.thumbs_dir {
-            Some(chosen) if chosen.is_absolute() => self.media.attach_chosen_disk_cache(chosen, bytes),
+            Some(chosen) if chosen.is_absolute() => self.media.attach_chosen_disk_cache(chosen, bytes, self.thumbs_drive_root),
             Some(_) => self.media.detach_disk_cache(),
             None => self.media.attach_disk_cache(&lib.thumbs_dir(), bytes, disk_gate(lib.folder.as_ref())),
         }
@@ -2182,7 +2192,7 @@ impl Session {
         }
         if let Some(lib) = self.library.as_ref().filter(|l| l.on_disk) {
             match self.thumbs_dir.clone() {
-                Some(chosen) if chosen.is_absolute() => self.media.set_chosen_disk_cache_bytes(&chosen, self.cache_bytes()),
+                Some(chosen) if chosen.is_absolute() => self.media.set_chosen_disk_cache_bytes(&chosen, self.cache_bytes(), self.thumbs_drive_root),
                 Some(_) => {}
                 None => {
                     let (dir, gate) = (lib.thumbs_dir(), disk_gate(lib.folder.as_ref()));

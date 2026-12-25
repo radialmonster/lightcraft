@@ -6,13 +6,20 @@
 - The thumbnail cache can now live outside the library (issue #903): Settings ▸ Performance ▸ Preview cache ▸ Choose
   Folder…, under the size limit. Use it when the library sits on a network share or a slow disk and the grid waits on
   it. The choice is saved with the library, as the smart previews folder is.
-- Thumbnails already cached can be moved, left where they are or deleted. Use Library Folder goes back to `thumbs` in
-  the library. A folder LightCraft makes for the cache is marked as a cache, so backup tools can skip it.
-- The folder must be an absolute path on a drive that is there, and not a library's own folder. If it is missing when
-  the library opens, LightCraft says so and keeps thumbnails in memory only; nothing is written to the library's drive
-  instead, and the folder is not made again.
-- Automation and the command line use `library.thumbnailCacheLocation {path?, reset?, existing?: move|leave|discard}`.
-  The web version keeps its thumbnails in the browser and has no such setting.
+- The new folder is used at once. Thumbnails already cached can be left where they are, or moved or deleted in the
+  background, with a row in the activity stack that can stop it; what is not handled stays in the old folder. Use
+  Library Folder goes back to `thumbs` in the library. A folder LightCraft makes for the cache is marked as a cache, so
+  backup tools can skip it.
+- The folder must be an absolute path on a drive that is there, and not inside a library's folder or inside the folder
+  in use. The folder in use chosen again under another name (a link, other letter case) changes nothing on disk. If the
+  folder is missing when the library opens, or it was a drive's root and that drive is not mounted, LightCraft says so
+  and keeps thumbnails in memory only; nothing is written to the library's drive or the empty mount point instead.
+- Libraries that choose the same folder share its thumbnails. Each keeps the folder within its own size limit, and
+  Discard Preview Cache in one empties it for all; Settings names the other libraries. One library can't move or delete
+  the thumbnails there while another still uses the folder.
+- Automation and the command line use `library.thumbnailCacheLocation {path?, reset?, existing?: move|leave|discard,
+  wait?}` (`wait` runs the move or delete before it answers). The web version keeps its thumbnails in the browser and
+  has no such setting.
 
 ### Lightroom catalog crops follow a photo you turned
 - A Lightroom catalog import now turns an edited photo's crop with the Rotate Left or Rotate Right you gave

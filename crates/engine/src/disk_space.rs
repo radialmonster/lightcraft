@@ -145,7 +145,16 @@ impl crate::Session {
         self.disk_alert.checked_at = Some(at);
         let reader = self.disk_alert.reader.clone();
         let rendered = self.media.rendered.clone();
+        // a chosen folder that is not there now (its drive unplugged or not mounted) is not
+        // measured: its parent, or the empty mount point, is on another drive (issue #903)
+        let chosen = self.thumbs_dir.is_some().then_some(self.thumbs_drive_root);
         let read_now = move || {
+            if let Some(drive_root) = chosen
+                && !lightcraft_preview::disk::folder_there(&dir, drive_root)
+            {
+                log::info!("disk space: the thumbnail cache folder {} is not available: not measured", dir.display());
+                return None;
+            }
             let space = match reader {
                 Some(r) => r(&dir),
                 None => read(&dir),

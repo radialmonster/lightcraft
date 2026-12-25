@@ -460,50 +460,90 @@ fn thumb_cache_folder(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens) {
             ),
         );
     }
-    // what happens to the thumbnails already cached when the folder changes
+    // other libraries that chose this folder: clearing or a smaller size here also takes theirs
+    if let Some(shared) = loc["sharedWith"].as_array().filter(|a| !a.is_empty()) {
+        let names: Vec<&str> = shared.iter().filter_map(Value::as_str).collect();
+        hint(
+            ui,
+            t,
+            &crate::i18n::tr_format!(
+                "Also used by {libraries}. Each library keeps this folder within its own size limit, and Discard Preview Cache empties it for all of them.",
+                libraries = names.join(", ")
+            ),
+        );
+    }
+    let job = &loc["job"];
+    let busy = job["running"].as_bool().unwrap_or(false);
+    if !busy && (job["failedCount"].as_u64().is_some_and(|n| n > 0) || job["stopped"].is_string()) {
+        let left = job["total"].as_u64().unwrap_or(0).saturating_sub(job["handled"].as_u64().unwrap_or(0));
+        hint(
+            ui,
+            t,
+            &crate::i18n::tr_format!("{left} thumbnail(s) were left in {folder}.", left = left, folder = job["from"].as_str().unwrap_or_default()),
+        );
+    }
+    // what happens to the thumbnails already cached when the folder changes: asked only while
+    // there are some (and only then sent)
     let mode_id = egui::Id::unique("thumbs-existing");
     let mut mode: u8 = ui.data(|d| d.get_temp(mode_id)).unwrap_or(0);
-    if loc["bytes"].as_u64().unwrap_or(0) > 0 {
+    let held = loc["thumbnails"].as_bool().unwrap_or(false);
+    if held {
         row(ui, t, crate::i18n::tr("Existing thumbnails"), |ui| {
             if choices(ui, "settingsThumbsExisting", &[(0u8, "Move them"), (1, "Leave them"), (2, "Delete them")], &mut mode) {
                 ui.data_mut(|d| d.insert_temp(mode_id, mode));
             }
         });
     }
-    let existing = ["move", "leave", "discard"][mode.min(2) as usize];
+    let existing = held.then(|| ["move", "leave", "discard"][mode.min(2) as usize]);
+    let ask = |mut p: Value| {
+        if let Some(e) = existing {
+            p["existing"] = json!(e);
+        }
+        p
+    };
     let mut result = None;
     ui.horizontal(|ui| {
         ui.add_space(LABEL_W);
         if app.services.pick_folder.is_some()
-            && super::controls::button(ui, "settingsThumbsChoose", "Choose Folder…", true)
+            && super::controls::button(ui, "settingsThumbsChoose", "Choose Folder…", !busy)
             && let Some(dir) = app.services.pick_folder.as_mut().and_then(|f| f())
         {
-            result = Some(app.run("library.thumbnailCacheLocation", json!({"path": dir, "existing": existing})));
+            result = Some(app.run("library.thumbnailCacheLocation", ask(json!({"path": dir}))));
         }
-        if super::controls::button(ui, "settingsThumbsReset", "Use Library Folder", custom) {
-            result = Some(app.run("library.thumbnailCacheLocation", json!({"reset": true, "existing": existing})));
+        if super::controls::button(ui, "settingsThumbsReset", "Use Library Folder", custom && !busy) {
+            result = Some(app.run("library.thumbnailCacheLocation", ask(json!({"reset": true}))));
         }
     });
     if let Some(r) = result {
         ui.data_mut(|d| d.remove::<(f64, Value)>(cache));
         match r {
             Ok(v) => {
-                let failed = v["failed"].as_array().map_or(0, Vec::len);
-                let msg = thumbs_moved(existing, v["handled"].as_u64().unwrap_or(0));
-                app.toast(ui.ctx(), if failed > 0 { crate::i18n::tr_format!("{msg} ({failed} failed)", failed = failed, msg = msg) } else { msg });
+                let msg = thumbs_moved(&v["job"], v["same"].as_bool().unwrap_or(false));
+                app.toast(ui.ctx(), msg);
             }
             Err(e) => app.toast(ui.ctx(), e),
         }
     }
-    hint(ui, t, crate::i18n::tr("A fast local drive keeps the grid quick when the library itself is on a network or slow drive."));
+    hint(
+        ui,
+        t,
+        crate::i18n::tr(
+            "A fast local drive keeps the grid quick when the library itself is on a network or slow drive. Libraries that choose the same folder share its thumbnails.",
+        ),
+    );
 }
 
-/// The toast after the thumbnail cache folder changed, in the UI language.
+/// The toast after the thumbnail cache folder changed, in the UI language: what happens to the
+/// thumbnails left in the old folder (moved or deleted in the background, with a row in the activity
+/// stack).
 #[cfg(not(target_arch = "wasm32"))]
-fn thumbs_moved(existing: &str, handled: u64) -> String {
-    match (existing, handled) {
-        ("move", n) if n > 0 => crate::i18n::tr_format!("Thumbnail cache folder changed; moved {n}", n = n),
-        ("discard", n) if n > 0 => crate::i18n::tr_format!("Thumbnail cache folder changed; deleted {n}", n = n),
+fn thumbs_moved(job: &Value, same: bool) -> String {
+    if same {
+        return crate::i18n::tr("That is the folder in use: nothing was moved").to_string();
+    }
+    match (job["action"].as_str(), job["running"].as_bool().unwrap_or(false)) {
+        (Some("move"), true) => crate::i18n::tr("Thumbnail cache folder changed; moving the thumbnails in the background").to_string(),
+        (Some("discard"), true) => crate::i18n::tr("Thumbnail cache folder changed; deleting the old thumbnails in the background").to_string(),
         _ => crate::i18n::tr("Thumbnail cache folder changed").to_string(),
     }
 }
