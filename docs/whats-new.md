@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Reload from Disk picks up a corrected camera or lens name
+- Reload from Disk (`photo.reload`) now takes the camera, make, lens and lens make names the file states, for the
+  photo's virtual copies too. It used to keep a name the catalog already had, so a lens name or Make fixed with an
+  EXIF tool stayed wrong in the Lens and Camera columns and filters (the Camera filter could list one body twice),
+  while the lens profile was already looked up by the new name (issue #4182). A file that states no name keeps the
+  catalog's, and a lens name that a lens profile you chose by hand gave the photo stays. Photos imported from another
+  catalog take the file's wording when you reload them.
+
 ### Imported virtual copies keep their own keywords and caption
 - File ▸ Import Lightroom Catalog… no longer gives a virtual copy its original's keywords or caption when the copy
   has none of its own in Lightroom. Such a copy showed up under keywords it never had, in filters, smart albums and
