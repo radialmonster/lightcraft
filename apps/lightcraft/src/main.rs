@@ -350,35 +350,42 @@ impl eframe::App for App {
     }
 }
 
-/// After a frame was drawn: the first one starts restoring the last view; startup has finished
-/// once the view's own pictures are in (background work such as thumbnails replacing camera
-/// previews or neighbours' prefetch doesn't count: see `Renderer::first_view_waiting`) or the
-/// user has started working (any input, scrolling included: whatever happens after that is not
-/// startup).
+/// After a frame was drawn. Startup restores the last view once the photo view has been drawn
+/// at a usable size (`Renderer::note_view_drawn`: before that, asking for nothing is not needing
+/// nothing), and has finished once that view's own pictures are in (background work such as
+/// thumbnails replacing camera previews or neighbours' prefetch doesn't count: see
+/// `Renderer::first_view_waiting`) or the user pressed, typed or scrolled (whatever happens after
+/// that is not startup; the pointer only moving over the window is not input).
 fn note_startup_frame(startup: &startup_stages::Journal, app: &LightcraftApp, ctx: &egui::Context) {
-    use startup_stages::Stage;
     if startup.finished() {
         return;
     }
-    if startup.current() < Some(Stage::RestoringView) {
-        // the renders this frame asked for are not in yet
-        return startup.reach(Stage::RestoringView);
-    }
     let worked = ctx.input(|i| i.events.iter().any(is_user_input));
-    if let Some(how) = startup_end(app.renderer.first_view_waiting(), worked) {
-        startup.finish(how);
+    let waiting = app.renderer.first_view_waiting();
+    match startup_end(waiting, worked) {
+        Some(how) => startup.finish(how),
+        None => {
+            use startup_stages::Stage;
+            let stage = if waiting.is_some() { Stage::RestoringView } else { Stage::DrawingView };
+            if startup.current() < Some(stage) {
+                if stage == Stage::DrawingView {
+                    // which view: a window that stays at this stage names it in the log
+                    log::info!("startup: the window is up; waiting for the photo view ({:?}) to be drawn on screen", app.ui.view);
+                }
+                startup.reach(stage);
+            }
+        }
     }
 }
 
-/// How startup ended, given how many of the view's own renders are still to come and whether the
-/// user did something this frame; `None`: still restoring the view.
-fn startup_end(view_waiting: usize, worked: bool) -> Option<&'static str> {
-    if view_waiting == 0 {
-        Some("finished")
-    } else if worked {
-        Some("finished (the user started working while the view was still loading)")
-    } else {
-        None
+/// How startup ended, given how many of the view's own renders are still to come (`None`: the
+/// photo view has not been drawn yet, so it has not said) and whether the user did something
+/// this frame; `None`: still starting.
+fn startup_end(view_waiting: Option<usize>, worked: bool) -> Option<&'static str> {
+    match view_waiting {
+        Some(0) => Some("finished"),
+        _ if worked => Some("finished (the user started working while the view was still loading)"),
+        _ => None,
     }
 }
 
@@ -1196,9 +1203,10 @@ mod startup_end_tests {
     /// included.
     #[test]
     fn startup_ends_with_the_view_or_any_input() {
-        assert!(startup_end(0, false).is_some(), "the view's pictures are in");
-        assert!(startup_end(3, false).is_none(), "the view is still loading");
-        assert!(startup_end(3, true).is_some_and(|how| how.contains("user")), "the user started working");
+        assert!(startup_end(Some(0), false).is_some(), "the view's pictures are in");
+        assert!(startup_end(Some(3), false).is_none(), "the view is still loading");
+        assert!(startup_end(Some(3), true).is_some_and(|how| how.contains("user")), "the user started working");
+        assert!(startup_end(None, false).is_none(), "a view not drawn yet has not said what it needs");
         let wheel = egui::Event::MouseWheel {
             unit: egui::MouseWheelUnit::Line,
             delta: egui::vec2(0.0, -1.0),

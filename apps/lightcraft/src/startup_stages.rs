@@ -16,12 +16,15 @@
 //!   two computers that share a settings folder apart when their process ids match, and creating
 //!   it never opens, let alone empties, an existing file.
 //! - **File systems without locks** (some network shares): a running copy's marker can't be told
-//!   from a dead one's there, so another copy's launch reports it as a start that did not finish
-//!   and removes it; that copy then keeps its stages in the log only.
-//! - **Finished** when the first frame is drawn and the view it shows is restored (its own
-//!   pictures are in, or the user has started working), and also by a quit, a closed window or a
-//!   relaunch during startup: those are ends LightCraft controls and reports itself, not a start
-//!   that died.
+//!   from a dead one's there, so another copy's launch opens it, reports it as a start that did
+//!   not finish and removes it; that copy then keeps its stages in the log only. Creating markers
+//!   still never touches another copy's.
+//! - **Finished** once the photo view has been drawn at a usable size (a minimized or not yet
+//!   sized window draws none, and a view that asked for nothing yet has not said it needs
+//!   nothing: that wait is a stage of its own, so the log names it) and its own pictures are in,
+//!   or once the user presses a key or button, types or scrolls (the pointer only moving over the
+//!   window does not count). Also by a quit, a closed window or a relaunch during startup: those
+//!   are ends LightCraft controls and reports itself, not a start that died.
 //! - **Slow is not a failure:** the watchdog only writes to the log; it never stops anything. It
 //!   counts time the process was running, so a computer that slept or a debugger that paused the
 //!   process does not count as a slow start.
@@ -32,6 +35,7 @@
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -43,11 +47,15 @@ pub enum Stage {
     OpeningLibrary,
     SettingUpWindow,
     FirstFrame,
+    /// The window draws frames, but the photo view has not been drawn at a usable size yet (a
+    /// minimized or not yet sized window), so it has asked for nothing.
+    DrawingView,
     RestoringView,
 }
 
 impl Stage {
-    const ALL: [Self; 6] = [Self::Settings, Self::WindowRenderer, Self::OpeningLibrary, Self::SettingUpWindow, Self::FirstFrame, Self::RestoringView];
+    const ALL: [Self; 7] =
+        [Self::Settings, Self::WindowRenderer, Self::OpeningLibrary, Self::SettingUpWindow, Self::FirstFrame, Self::DrawingView, Self::RestoringView];
 
     /// The word in the marker: stable across versions, so an older or newer copy reads it.
     fn key(self) -> &'static str {
@@ -57,6 +65,7 @@ impl Stage {
             Self::OpeningLibrary => "library",
             Self::SettingUpWindow => "setup",
             Self::FirstFrame => "first-frame",
+            Self::DrawingView => "photo-view",
             Self::RestoringView => "last-view",
         }
     }
@@ -73,6 +82,7 @@ impl Stage {
             Self::OpeningLibrary => "opening the library",
             Self::SettingUpWindow => "setting up the window",
             Self::FirstFrame => "drawing the first frame",
+            Self::DrawingView => "waiting to draw the photo view",
             Self::RestoringView => "restoring the last view",
         }
     }
@@ -148,6 +158,8 @@ pub struct Journal {
     /// startup finished). Its own lock, so no file is written under `state`'s.
     marker: Mutex<Option<Marker>>,
     wake: Condvar,
+    /// `state.finished`, readable without its lock: the window asks every frame.
+    done: AtomicBool,
     clock: Clock,
     version: String,
 }
@@ -182,6 +194,7 @@ impl Journal {
             state: Mutex::new(State { stage: None, finished: false }),
             marker: Mutex::new(marker),
             wake: Condvar::new(),
+            done: AtomicBool::new(false),
             clock,
             version: version.to_owned(),
         }
@@ -224,8 +237,9 @@ impl Journal {
         if state.finished { None } else { state.stage }
     }
 
+    /// Startup is over; no lock, so it costs nothing on the frames after it.
     pub fn finished(&self) -> bool {
-        self.state().finished
+        self.done.load(Ordering::Acquire)
     }
 
     /// Startup is over (`how`: "finished", or how it ended early): log it, remove the marker, stop
@@ -238,6 +252,7 @@ impl Journal {
                 return;
             }
             state.finished = true;
+            self.done.store(true, Ordering::Release);
         }
         self.wake.notify_all();
         log::info!("startup: {how} ({} ms after launch)", after.as_millis());
@@ -313,13 +328,23 @@ pub struct SlowStart {
 
 impl SlowStart {
     fn with_stage(&self, stage: Option<Stage>) -> String {
-        let stage = stage.map_or("before its first stage", Stage::describe);
+        let stage_text = stage.map_or("before its first stage", Stage::describe);
         let paused = if self.paused >= Duration::from_secs(1) {
             format!(" (not counting {:.0} s when the process was paused or the computer slept)", self.paused.as_secs_f64())
         } else {
             String::new()
         };
-        format!("startup: still {stage} after {:.0} s{paused}; a slow disk or network library can take this long", self.running.as_secs_f64())
+        let why = match stage {
+            // the view has asked for nothing yet: a minimized or not yet shown window draws none
+            Some(Stage::DrawingView) => "the photo view has not been drawn on screen yet (a minimized window, or one the system has not shown yet)",
+            // the view is up: a first grid of photos with no thumbnails yet fills cell by cell,
+            // which is slow, not stuck
+            Some(Stage::RestoringView) => {
+                "the photo view is up and its pictures are still being made; a grid of photos with no thumbnails yet fills slowly from a slow disk or network library"
+            }
+            _ => "a slow disk or network library can take this long",
+        };
+        format!("startup: still {stage_text} after {:.0} s{paused}; {why}", self.running.as_secs_f64())
     }
 }
 

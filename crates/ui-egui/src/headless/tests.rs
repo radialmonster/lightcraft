@@ -7457,3 +7457,37 @@ fn desktop_host_asks_the_os_fallback_for_bengali() {
     assert!(h.painted_text().iter().any(|t| t.contains("নমস্কার")), "Bengali search text was painted");
     assert!(asked.asked("Beng"), "desktop host asked the OS fallback for a Bengali face");
 }
+
+/// Issue #260: startup ends once the photo view's own pictures are in, but a frame whose view
+/// asked for nothing yet must not pass for that. A window with no size (minimized, or not yet
+/// configured by the system) draws frames that request nothing; only once the view is drawn at a
+/// usable size has it said what it needs, and then its pictures are already asked for.
+#[test]
+fn the_first_view_has_not_said_what_it_needs_until_it_is_drawn() {
+    let mut h = demo([1600.0, 1000.0]);
+    for _ in 0..4 {
+        // (`raw_input` would size an empty viewport as a default window)
+        let mut raw = HeadlessView::raw_input(egui::vec2(1600.0, 1000.0), 1.0, h.time, vec![]);
+        let none = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::ZERO);
+        raw.screen_rect = Some(none);
+        let info = raw.viewports.entry(egui::ViewportId::ROOT).or_default();
+        (info.inner_rect, info.outer_rect, info.minimized) = (Some(none), Some(none), Some(true));
+        let app = &mut h.app;
+        h.view.run(raw, |ui| {
+            app.logic(ui.ctx());
+            app.ui(ui);
+        });
+        h.time += FRAME_DT;
+        assert_eq!(h.app.renderer.first_view_waiting(), None, "a window with no size: the view has asked for nothing, which is not needing nothing");
+    }
+    let mut first = None;
+    for _ in 0..8 {
+        h.step();
+        if let Some(waiting) = h.app.renderer.first_view_waiting() {
+            first.get_or_insert(waiting);
+        }
+    }
+    assert!(first.is_some_and(|waiting| waiting > 0), "drawn at a usable size, the grid waits for its own thumbnails: {first:?}");
+    assert!(h.settle(SETTLE));
+    assert_eq!(h.app.renderer.first_view_waiting(), Some(0), "and its pictures come in");
+}

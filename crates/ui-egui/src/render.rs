@@ -740,6 +740,10 @@ pub struct Renderer {
     prefetched: HashMap<Slot, (u64, PhotoId)>,
     /// Thumbnail requests owned solely by loupe look-ahead, keyed by slot and request id.
     ahead_thumbnails: HashMap<Slot, u64>,
+    /// The photo view (grid, loupe, compare, people or map) has been drawn at a usable size at
+    /// least once, so it has asked for every picture it needs or needs none: see
+    /// [`Self::note_view_drawn`].
+    view_drawn: bool,
     /// Stand-ins asked for with permission to fall back to developing the original.
     ahead_fallback: std::collections::HashSet<Slot>,
     /// The working memory the look-ahead estimated for the job it asked for in a slot: a stand-in
@@ -938,6 +942,7 @@ impl Renderer {
             thumb_failed_at: HashMap::new(),
             prefetched: HashMap::new(),
             ahead_thumbnails: HashMap::new(),
+            view_drawn: false,
             ahead_fallback: std::collections::HashSet::new(),
             ahead_cost: HashMap::new(),
             fallback_deferred: HashMap::new(),
@@ -2050,17 +2055,35 @@ impl Renderer {
         self.pending.keys().filter(|slot| !matches!(slot, Slot::Prefetch(_))).count()
     }
 
+    /// The photo view was drawn into `area` this frame, after the view's own code ran: it has asked
+    /// for every picture it shows, or needs none (an empty library, the map, people, photos whose
+    /// originals are offline). Called where the photo view is drawn (the docked workspace and full
+    /// screen), so no view has to remember it. A view with nothing of it on screen (a minimized or
+    /// not yet sized window, where panels are laid out past the window's edges) records nothing:
+    /// it has not asked for what it shows (issue #260).
+    pub fn note_view_drawn(&mut self, ctx: &egui::Context, area: egui::Rect) {
+        let shown = area.intersect(ctx.content_rect());
+        if shown.width() >= 1.0 && shown.height() >= 1.0 {
+            self.view_drawn = true;
+        }
+    }
+
     /// Renders the view on screen still waits for before it shows its first pictures: the loupe's,
     /// a compare pane's or the second window's frame, or a thumbnail asked for by a cell on screen
     /// (at [`crate::panels::grid::ON_SCREEN_THUMB_PRIORITY`] or above) that has no picture yet.
     /// Background work is left out: neighbours' prefetch and look-ahead, a rendered thumbnail
     /// replacing one already shown (such as a camera preview), cells near the view but off it, the
-    /// filmstrip, variant browsers, scopes and histograms. Startup has restored the last view when
-    /// this reaches 0 (issue #260).
-    pub fn first_view_waiting(&self) -> usize {
+    /// filmstrip, variant browsers, scopes and histograms. `None` until the photo view has been
+    /// drawn ([`Self::note_view_drawn`]): before that, nothing asked for is not nothing needed.
+    /// Startup has restored the last view when this is `Some(0)` (issue #260).
+    pub fn first_view_waiting(&self) -> Option<usize> {
+        if !self.view_drawn {
+            return None;
+        }
         let has_picture = |id: PhotoId| [Slot::Thumb(id), Slot::ThumbQuick(id)].iter().any(|s| self.textures.contains_key(s));
         let ahead = |slot: &Slot| self.requests.get(slot).is_some_and(|r| self.ahead_thumbnails.get(slot) == Some(&r.id));
-        self.pending
+        let waiting = self
+            .pending
             .iter()
             .filter(|(slot, (_, priority))| match slot {
                 Slot::Main
@@ -2077,7 +2100,8 @@ impl Renderer {
                 }
                 _ => false,
             })
-            .count()
+            .count();
+        Some(waiting)
     }
 
     /// Yield to native render workers until a result is ready or the timeout expires.
