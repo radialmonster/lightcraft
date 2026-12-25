@@ -6688,8 +6688,7 @@ fn reload_copy_family_metadata(select_sibling: bool) {
     }
 }
 
-/// The camera and lens names the files state now (a Make or lens name fixed with an EXIF tool, or another catalog's
-/// wording) reach the photos Reload reads and their virtual copies, in one undo step (#4182): the camera filter then
+/// The camera and lens names the files state now (a Make or lens name fixed with an EXIF tool) reach the photos Reload reads and their virtual copies, in one undo step (#4182): the camera filter then
 /// lists one body where the old Make and the new one listed it twice, and a lens profile missed under the old names is
 /// looked up again. A second reload changes nothing.
 #[test]
@@ -6782,10 +6781,97 @@ fn reload_keeps_the_names_of_offline_originals() {
     }
     let before: Vec<_> = [id, copy].into_iter().map(|id| s.catalog.photo(id).unwrap().clone()).collect();
     std::fs::remove_file(&a).unwrap();
-    let _ = s.execute("photo.reload", &json!({"ids": [id.0, copy.0], "wait": true}));
+    let r = s.execute("photo.reload", &json!({"ids": [id.0, copy.0], "wait": true})).unwrap();
+    assert!(r["reloaded"].as_array().is_some_and(|ids| ids.is_empty()), "nothing was read: {r}");
+    assert!(r["failed"].as_array().is_some_and(|failed| !failed.is_empty()), "the offline file is reported: {r}");
     for old in &before {
         assert_eq!(s.catalog.photo(old.id).unwrap().meta, old.meta);
     }
+}
+
+/// Reloading only a virtual copy moves the whole family to the names the file states, measured against the names its
+/// original had stored, not against the copy that was read: a copy with an empty camera read first left its original
+/// with the old name, so the camera filter listed the body twice (#4182). A copy with a name of its own keeps it.
+#[test]
+fn reloading_only_a_copy_gives_its_original_the_files_names() {
+    use crate::cmd::reload;
+    use lightcraft_catalog::Op;
+    let dir = super::TestDir::new("reload-copy-names");
+    let a = dir.join("a.png");
+    write_png(&a, 10);
+    let mut s = Session::new().with_fs();
+    s.execute("library.import", &json!({"paths": [a.to_string_lossy()]})).unwrap();
+    let original = s.active().unwrap();
+    let copy = |s: &mut Session| PhotoId(s.execute("photo.virtualCopy", &json!({"ids": [original.0]})).unwrap()["ids"][0].as_u64().unwrap());
+    let (empty, shared, own) = (copy(&mut s), copy(&mut s), copy(&mut s));
+    for (id, camera) in [(original, "Old Body"), (empty, ""), (shared, "Old Body"), (own, "Own Body")] {
+        let mut meta = s.catalog.photo(id).unwrap().meta.clone();
+        meta.camera = camera.into();
+        s.catalog.apply(Op::SetMeta { id, meta: Box::new(meta) }).unwrap();
+    }
+    let items = reload::plan(&mut s, &json!({"ids": [empty.0]})).unwrap();
+    let infos = items
+        .iter()
+        .map(|item| {
+            let mut info = reload::file_probe(&s).unwrap()(&item.path).unwrap();
+            info.meta.camera = "New Body".into();
+            Ok(info)
+        })
+        .collect();
+    reload::apply(&mut s, items, infos).unwrap();
+    let camera = |id: PhotoId| s.catalog.photo(id).unwrap().meta.camera.clone();
+    for id in [original, empty, shared] {
+        assert_eq!(camera(id), "New Body", "{id:?} follows the file");
+    }
+    assert_eq!(camera(own), "Own Body", "a copy's own name stays");
+    assert!(s.catalog.photos().all(|p| p.meta.camera != "Old Body"), "the old name is gone from the family");
+}
+
+/// Relink to a replacement file (other content) takes its names, except a lens name a lens profile chosen by hand gave
+/// the photo (its lens make follows the file) and a device the file names only as the photo's film camera or lens (#4182).
+#[test]
+fn relink_to_a_replacement_keeps_a_chosen_lens_name_and_the_device_of_film_gear() {
+    use lightcraft_catalog::Op;
+    let dir = super::TestDir::new("relink-names");
+    let (a, b, replacement) = (dir.join("a.png"), dir.join("b.png"), dir.join("replacement.png"));
+    write_png(&a, 10);
+    write_png(&b, 20);
+    write_png(&replacement, 30);
+    let mut s = Session::new().with_fs();
+    s.execute("library.import", &json!({"paths": [a.to_string_lossy(), b.to_string_lossy()]})).unwrap();
+    let id_of = |s: &Session, path: &Path| s.catalog.photos().find(|p| p.library_file() == Some(path.to_string_lossy().as_ref())).unwrap().id;
+    let (chosen, film) = (id_of(&s, &a), id_of(&s, &b));
+    for id in [chosen, film] {
+        let mut meta = s.catalog.photo(id).unwrap().meta.clone();
+        (meta.camera, meta.make) = ("Device Body".into(), "Device Maker".into());
+        (meta.lens, meta.lens_make) = ("Old Zoom".into(), "Old Lens Maker".into());
+        if id == film {
+            (meta.film_camera, meta.film_lens) = ("Film Body".into(), "Film Lens".into());
+        }
+        s.catalog.apply(Op::SetMeta { id, meta: Box::new(meta) }).unwrap();
+    }
+    let lens = lightcraft_develop::EmbeddedLens { source: lightcraft_develop::LensSource::Chosen, ..Default::default() };
+    s.catalog.apply(Op::SetEmbeddedLens { id: chosen, lens: Some(Box::new(lens)) }).unwrap();
+    s.media.file_probe = Some(std::sync::Arc::new(|_| {
+        let mut info = crate::media::ProbeInfo { content_hash: Some("replacement".into()), ..Default::default() };
+        (info.meta.camera, info.meta.make) = ("Film Body".into(), "File Maker".into());
+        (info.meta.lens, info.meta.lens_make) = ("Film Lens".into(), "File Lens Maker".into());
+        Ok(info)
+    }));
+    s.execute("photo.relink", &json!({"id": film.0, "path": replacement.to_string_lossy()})).unwrap();
+    let m = &s.catalog.photo(film).unwrap().meta;
+    assert_eq!((m.camera.as_str(), m.make.as_str()), ("Device Body", "Device Maker"), "the film camera is not the device");
+    assert_eq!((m.lens.as_str(), m.lens_make.as_str()), ("Old Zoom", "Old Lens Maker"), "the film lens is not the device's");
+    s.media.file_probe = Some(std::sync::Arc::new(|_| {
+        let mut info = crate::media::ProbeInfo { content_hash: Some("replacement".into()), ..Default::default() };
+        (info.meta.camera, info.meta.make) = ("File Body".into(), "File Maker".into());
+        (info.meta.lens, info.meta.lens_make) = ("File Zoom".into(), "File Lens Maker".into());
+        Ok(info)
+    }));
+    s.execute("photo.relink", &json!({"id": chosen.0, "path": replacement.to_string_lossy()})).unwrap();
+    let m = &s.catalog.photo(chosen).unwrap().meta;
+    assert_eq!(m.lens, "Old Zoom", "the chosen profile's lens name stays");
+    assert_eq!((m.camera.as_str(), m.make.as_str(), m.lens_make.as_str()), ("File Body", "File Maker", "File Lens Maker"));
 }
 
 fn reload_relinked_virtual_copy(from_copy: bool) {
