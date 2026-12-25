@@ -134,6 +134,37 @@ pub fn cameras() -> impl Iterator<Item = &'static Camera> {
     table::CAMERAS.iter().chain(chart::CAMERAS)
 }
 
+/// A typical camera, for a body with no matrices of its own here: the mean of every spectral row's matrices under
+/// Illuminant A and D65. Bayer filters differ less between bodies than the neutral fallback (camera RGB taken as
+/// sRGB) differs from all of them: on the 18 chromatic patches of a standard colour chart, rendering each body's white-balanced
+/// camera RGB through the mean of the other bodies' forward matrices lands at a median CIE76 ΔE of 3.1 from the
+/// body's own (1.5–11, three older bodies the furthest) and 0.84–1.23 times its chroma; the neutral fallback lands
+/// at 22.8 (18.5–26.4) and half the chroma (0.43–0.61). Approximate colour all the same: only for a photo whose
+/// camera JPEG teaches none (`camera_preview::starting_colour`). Every row of the mean maps white to white, so it does.
+pub fn typical() -> Option<&'static Camera> {
+    static TYPICAL: std::sync::LazyLock<Option<Camera>> = std::sync::LazyLock::new(|| mean_camera(table::CAMERAS));
+    TYPICAL.as_ref()
+}
+
+/// The element-wise mean of the matrices of `rows` measured under Illuminant A and D65 (`None` without any).
+fn mean_camera(rows: &[Camera]) -> Option<Camera> {
+    let rows: Vec<&Camera> = rows.iter().filter(|c| c.illuminant == [17, 21]).collect();
+    if rows.is_empty() {
+        return None;
+    }
+    let n = rows.len() as f64;
+    let mean = |pick: &dyn Fn(&Camera) -> Mat3| {
+        Mat3(std::array::from_fn(|r| std::array::from_fn(|c| rows.iter().map(|cam| pick(cam).0[r][c]).sum::<f64>() / n)))
+    };
+    Some(Camera {
+        make: "",
+        model: "typical camera",
+        illuminant: [17, 21],
+        color_matrix: [mean(&|c| c.color_matrix[0]), mean(&|c| c.color_matrix[1])],
+        forward_matrix: [mean(&|c| c.forward_matrix[0]), mean(&|c| c.forward_matrix[1])],
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

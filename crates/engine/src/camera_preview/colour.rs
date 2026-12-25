@@ -202,7 +202,11 @@ pub(super) fn starting_colour_at(
         let look = CameraLook { matrix: Mat3::IDENTITY, ..look };
         return (xy, t, Some(smoothed_look(look)));
     }
-    let (xy, t) = match raw.metadata.model.as_deref().and_then(|model| lightcraft_raw::spectral::find(raw.metadata.make.as_deref(), model)) {
+    let measured = raw.metadata.model.as_deref().and_then(|model| lightcraft_raw::spectral::find(raw.metadata.make.as_deref(), model));
+    // A black-and-white JPEG teaches no colour (issue #2307): a model without measured matrices takes a typical
+    // camera's, about as saturated as its photos shot in colour, where the neutral fallback showed about half the chroma.
+    let camera = measured.or_else(|| if black_and_white { lightcraft_raw::spectral::typical() } else { None });
+    let (xy, t) = match camera {
         Some(camera) => {
             camera.fill(&mut raw.color);
             if lightcraft_pipeline::profiling() {

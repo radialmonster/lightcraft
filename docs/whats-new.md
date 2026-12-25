@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Raws shot in a black-and-white picture style keep their colour
+- A raw shot in a camera's monochrome picture style opened with its colours almost gone when LightCraft has no camera
+  profile or measured colour for that camera: about half the colour of
+  the same camera's photos shot in colour. Such photos now start from a typical camera's colour, about as colourful
+  as those photos. It is approximate: a camera profile made with `lightcraft-cli calibrate` from your own colour
+  photos of that camera gives its exact colour. Photos of these cameras that you already edited look more colourful
+  too; photos with a colour camera JPEG are unchanged (#2307).
+
 ### Imported virtual copies keep their own keywords and caption
 - File ▸ Import Lightroom Catalog… no longer gives a virtual copy its original's keywords or caption when the copy
   has none of its own in Lightroom. Such a copy showed up under keywords it never had, in filters, smart albums and

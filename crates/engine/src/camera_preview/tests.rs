@@ -1162,18 +1162,45 @@ fn a_black_and_white_jpeg_adds_its_tone_on_top_of_the_colour_it_gets_otherwise()
     assert!(!t.matrix_is_fallback);
     assert_eq!(xy, lightcraft_raw::color::as_shot_white_xy(&raw));
 
+    // outside the table: a typical camera's colour (issue #2307), the tone curve on top
+    let typical = lightcraft_raw::spectral::typical().expect("a typical camera");
     let mut raw = raw_of(RawFormat::Cr2, "Canon", "Canon EOS 7D", Default::default());
     let (_, t, look) = starting_colour_with(
         &mut raw,
         |_, _| (None, true),
-        |_, t| {
-            assert!(t.matrix_is_fallback, "outside the table: the neutral fallback's colour");
+        |raw, t| {
+            assert!(!t.matrix_is_fallback && raw.color.forward_matrix == typical.forward_matrix.map(Some), "a typical camera's matrices are in");
             Some(toned.clone())
         },
         |_, _| panic!("an accepted monochrome look keeps its tone"),
     );
-    assert!(look.is_some() && t.matrix_is_fallback);
-    assert_eq!(raw.color, lightcraft_raw::ColorData::default());
+    assert!(look.is_some() && !t.matrix_is_fallback);
+    let w = t.matrix.apply_f32([1.0; 3]);
+    assert!(w.iter().all(|v| (v - 1.0).abs() < 1e-4), "white stays white: {w:?}");
+}
+
+/// Issue #2307: a black-and-white camera JPEG of a model without measured matrices
+/// teaches no colour, and the neutral fallback rendered its colours at about half the chroma of the same body's
+/// photos shot in colour. A typical camera's colour is more saturated than the fallback's; a colour JPEG that gives
+/// no look keeps the fallback.
+#[test]
+fn a_black_and_white_jpeg_outside_the_table_is_more_colourful_than_the_fallback() {
+    let colour_of = |black_and_white: bool| {
+        let mut raw = raw_of(RawFormat::Nef, "NIKON CORPORATION", "NIKON Z 6", Default::default());
+        assert!(lightcraft_raw::spectral::find(raw.metadata.make.as_deref(), "NIKON Z 6").is_none(), "a model outside the table");
+        starting_colour_with(&mut raw, |_, _| (None, black_and_white), |_, _| None, |_, _| None).1
+    };
+    let (grey, coloured) = (colour_of(true), colour_of(false));
+    assert!(coloured.matrix_is_fallback, "a colour JPEG without a look keeps the neutral fallback");
+    assert!(!grey.matrix_is_fallback);
+    let spread = |t: &CameraTransform, rgb: [f32; 3]| {
+        let v = t.matrix.apply_f32(rgb);
+        let (lo, hi) = v.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), x| (lo.min(*x), hi.max(*x)));
+        (hi - lo) / luminance_2020(v).max(1e-6)
+    };
+    for rgb in [[0.8, 0.3, 0.2], [0.3, 0.7, 0.25], [0.2, 0.3, 0.8], [0.7, 0.6, 0.2], [0.6, 0.25, 0.6]] {
+        assert!(spread(&grey, rgb) > 1.3 * spread(&coloured, rgb), "{rgb:?}: {} vs {}", spread(&grey, rgb), spread(&coloured, rgb));
+    }
 }
 
 /// Step 5: a camera outside the table whose fit fails keeps the neutral fallback.
