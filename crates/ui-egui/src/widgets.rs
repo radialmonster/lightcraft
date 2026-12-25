@@ -400,9 +400,10 @@ pub fn preview_only_explanation(reason: &str) -> String {
 /// A panel notice for a raw shown from its embedded preview (Edit, Info): an amber info icon,
 /// "Preview only", the explanation and a Reload from Disk button (`button:reloadPreviewOnly:{key}`:
 /// for a file a newer version can decode that was offline when its library opened). Registered as
-/// `notice:previewOnly:{key}`. `true` when the button was clicked.
-pub fn preview_only_notice(ui: &mut Ui, key: &str, reason: &str) -> bool {
-    let mut reload = false;
+/// `notice:previewOnly:{key}`. With `sample` (see `lightcraft_engine::files::raw_sample_wanted`) it also
+/// says how to submit a sample file, with a link (`link:rawSample:{key}`) to open the submission site.
+pub fn preview_only_notice(ui: &mut Ui, key: &str, reason: &str, sample: bool) -> PreviewOnlyClicks {
+    let mut clicks = PreviewOnlyClicks::default();
     let t = Tokens::get(ui.ctx());
     let title_font = Tokens::role(ui, TypeRole::BodyStrong);
     let note_font = Tokens::role(ui, TypeRole::Caption);
@@ -421,15 +422,34 @@ pub fn preview_only_notice(ui: &mut Ui, key: &str, reason: &str) -> bool {
                 ui.label(egui::RichText::new(crate::i18n::tr("Preview only")).font(title_font).color(t.text));
             });
             ui.add_space(gap.tight);
-            ui.label(egui::RichText::new(preview_only_explanation(reason)).font(note_font).color(t.text_label));
+            ui.label(egui::RichText::new(preview_only_explanation(reason)).font(note_font.clone()).color(t.text_label));
+            if sample {
+                ui.add_space(gap.tight);
+                ui.label(egui::RichText::new(crate::i18n::tr(
+                    // `lightcraft_engine::files::RAW_SAMPLE_GUIDANCE` in English (a literal, so the translation report finds it)
+                    "To help a later version decode raws from this camera, you can submit a sample file at raw.pixls.us. The site publishes every file under CC0 for anyone to use, so only send your own test shots that you don't mind sharing.",
+                )).font(note_font.clone()).color(t.text_label));
+                let link = ui.link(egui::RichText::new(crate::i18n::tr("Submit a sample at raw.pixls.us")).font(note_font));
+                register(ui, format!("link:rawSample:{key}"), link.rect);
+                clicks.sample = link.clicked();
+            }
             ui.add_space(gap.stack);
-            reload = text_button_outlined(ui, &format!("reloadPreviewOnly:{key}"), "Reload from Disk", false).clicked();
+            clicks.reload = text_button_outlined(ui, &format!("reloadPreviewOnly:{key}"), "Reload from Disk", false).clicked();
         })
         .response;
     let r = r.on_hover_text(crate::i18n::tr_format!("Decoder: {reason}", reason = reason));
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, crate::i18n::tr("Preview only: editing the camera's embedded JPEG")));
     register(ui, format!("notice:previewOnly:{key}"), r.rect);
-    reload
+    clicks
+}
+
+/// What was clicked in a [`preview_only_notice`].
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PreviewOnlyClicks {
+    /// Reload from Disk.
+    pub reload: bool,
+    /// The link to submit a sample file.
+    pub sample: bool,
 }
 
 // ------------------------------------------------------------------ colour helpers

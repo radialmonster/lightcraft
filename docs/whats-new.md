@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Help add support for a raw LightCraft can't decode
+- The **Preview only** notice in the Edit and Info panels now says how to submit a sample file of a raw variant
+  LightCraft can't decode yet, with a link to raw.pixls.us. The site publishes every file under CC0, so only send
+  your own test shots you don't mind sharing. A damaged file, an offline one, or a codec LightCraft has no licence
+  for gets no such link (issue #650).
+
 ### Lightroom catalog crops follow a photo you turned
 - A Lightroom catalog import now turns an edited photo's crop with the Rotate Left or Rotate Right you gave
   the photo in LightCraft, as it already did for its masks and for photos Lightroom marks untouched. This

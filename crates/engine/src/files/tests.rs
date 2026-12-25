@@ -2178,6 +2178,12 @@ fn unsupported_raw_imports_as_preview_only_and_survives_reopen() {
     let q = s.execute("catalog.query", &json!({"filter": {}})).unwrap();
     assert_eq!(q["photos"][0]["path"], json!(path));
     assert_eq!(q["photos"][0]["previewOnly"], json!(why), "{q}");
+    // with where a sample of the variant could help a later version (#650)
+    let sample = &q["photos"][0]["previewOnlySample"];
+    assert!(
+        sample["url"].as_str().is_some_and(|u| u.starts_with("https://")) && sample["guidance"].as_str().is_some_and(|g| g.contains("CC0")),
+        "{q}"
+    );
     let i = s.execute("photo.inspect", &json!({"id": id.0})).unwrap();
     assert_eq!(i["preview_only"], json!(why), "{i}");
     // a library reopen keeps it
@@ -2357,6 +2363,36 @@ fn decode_failures_of_recognised_raws_may_fall_back_to_the_preview() {
     assert!(preview_reason(b"x", RawError::Tiff(craft_tiff::TiffError::MissingTag(256))).is_ok());
     assert!(preview_reason(b"x", RawError::NotRaw).is_err());
     assert!(preview_reason(cr3, RawError::Corrupt("bad".into())).is_ok_and(|w| w.starts_with("CR3 ")));
+}
+
+/// A sample file is asked for only where one helps: the stored reason of an unsupported variant (and of any
+/// CR3 failure) reads back as one, a damaged file's or a codec refused for licensing does not, nor an offline file.
+#[test]
+fn a_sample_is_asked_for_only_for_an_unsupported_variant_at_hand() {
+    use super::{PreviewOnlyCause as Cause, preview_only_cause, raw_sample_wanted};
+    use craft_tiff::TiffError;
+    use lightcraft_raw::RawError;
+    let cr3 = b"\0\0\0\x18ftypcrx \0\0\0\x01";
+    let stored = |bytes: &[u8], e: RawError| preview_reason(bytes, e).unwrap();
+    for e in [RawError::Unsupported("compression 99".into()), RawError::Unsupported("packed 10-bit rows".into())] {
+        assert_eq!(preview_only_cause(&stored(b"x", e.clone())), Cause::Variant, "{e:?}");
+    }
+    assert_eq!(preview_only_cause(&stored(cr3, RawError::Corrupt("bad".into()))), Cause::Variant);
+    for e in [
+        RawError::Corrupt("bad strip".into()),
+        RawError::Limit("too big"),
+        RawError::Tiff(TiffError::NotTiff),
+        RawError::Tiff(TiffError::Truncated(4096)),
+        RawError::Tiff(TiffError::Invalid("IFD loop".into())),
+        RawError::Tiff(TiffError::Limit("entries")),
+        RawError::Tiff(TiffError::MissingTag(273)),
+    ] {
+        assert_eq!(preview_only_cause(&stored(b"x", e.clone())), Cause::Damaged, "{e:?}");
+    }
+    let licensed = "Nikon High Efficiency NEF (HE / HE★, a JPEG XS-based codec with no public specification)";
+    assert_eq!(preview_only_cause(&stored(b"x", RawError::Unsupported(licensed.into()))), Cause::Licensed);
+    assert!(raw_sample_wanted("compression 99", false) && !raw_sample_wanted("compression 99", true));
+    assert!(!raw_sample_wanted(licensed, false) && !raw_sample_wanted(&stored(b"x", RawError::Corrupt("x".into())), false));
 }
 
 #[test]

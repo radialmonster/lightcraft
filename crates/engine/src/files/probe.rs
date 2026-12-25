@@ -324,6 +324,69 @@ pub fn probe_bytes(name: &str, bytes: &[u8]) -> Result<ProbeInfo, String> {
     })
 }
 
+/// Why a raw shows its embedded preview, as far as a sample file of it could help a later version decode
+/// it (`Photo::preview_only` holds the reason [`preview_reason`] wrote; see [`preview_only_cause`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PreviewOnlyCause {
+    /// A raw variant the decoder doesn't handle yet (and any CR3 failure, as [`preview_reason`] treats
+    /// them): a sample of it helps.
+    Variant,
+    /// A codec LightCraft has no licence to decode: a sample doesn't help.
+    Licensed,
+    /// The decoder found the file damaged or over its limits: a sample of a damaged file doesn't help.
+    Damaged,
+}
+
+/// Where a sample of a raw variant LightCraft can't decode yet can be submitted.
+pub const RAW_SAMPLE_URL: &str = "https://raw.pixls.us/";
+
+/// What to know before submitting a sample at [`RAW_SAMPLE_URL`], as automation results give it (English; the
+/// app's preview-only notice says the same through its translations: keep the two alike).
+pub const RAW_SAMPLE_GUIDANCE: &str = "To help a later version decode raws from this camera, you can submit a sample file at raw.pixls.us. The site publishes every file under CC0 for anyone to use, so only send your own test shots that you don't mind sharing.";
+
+/// Decoder reasons of codecs refused for licensing, not for want of a sample (the decoder's reason up to
+/// its " (": no structured flag records this).
+const LICENSED_CODECS: &[&str] = &["Nikon High Efficiency NEF ("];
+
+/// Why a raw with this `Photo::preview_only` reason shows its embedded preview. The catalog keeps only the
+/// reason [`preview_reason`] wrote, not the decoder's error kind, so this reads the kind back from the
+/// fixed start that kind's own message gives it (an unsupported variant's reason is the decoder's bare
+/// text; every other kind starts with its error's message).
+pub fn preview_only_cause(reason: &str) -> PreviewOnlyCause {
+    use craft_tiff::TiffError;
+    use lightcraft_raw::RawError;
+    if LICENSED_CODECS.iter().any(|c| reason.starts_with(c)) {
+        return PreviewOnlyCause::Licensed;
+    }
+    if reason.starts_with("CR3 ") {
+        return PreviewOnlyCause::Variant;
+    }
+    // each kind's message up to its value (a number at the end, as "data truncated at offset 0", is the value)
+    let damaged = [
+        RawError::Corrupt(String::new()),
+        RawError::Limit(""),
+        RawError::Tiff(TiffError::NotTiff),
+        RawError::Tiff(TiffError::Truncated(0)),
+        RawError::Tiff(TiffError::Invalid(String::new())),
+        RawError::Tiff(TiffError::Limit("")),
+        RawError::Tiff(TiffError::MissingTag(0)),
+    ];
+    if damaged.iter().any(|e| {
+        let message = e.to_string();
+        let start = message.trim_end_matches(|c: char| c.is_ascii_digit());
+        !start.is_empty() && reason.starts_with(start)
+    }) {
+        return PreviewOnlyCause::Damaged;
+    }
+    PreviewOnlyCause::Variant
+}
+
+/// Whether to offer submitting a sample of a preview-only raw ([`RAW_SAMPLE_URL`]): an unsupported variant
+/// whose file is at hand. Not for a codec refused for licensing, a damaged file, or an offline original.
+pub fn raw_sample_wanted(reason: &str, offline: bool) -> bool {
+    !offline && preview_only_cause(reason) == PreviewOnlyCause::Variant
+}
+
 /// Why a raw that failed to decode should show its embedded preview instead (`Ok`), or the error
 /// to report (`Err`). Variants we can't decode yet always fall back. So does any CR3 error: the CRX
 /// decoder is verified on few bodies, and every CR3 opened from its embedded JPEG before it existed.

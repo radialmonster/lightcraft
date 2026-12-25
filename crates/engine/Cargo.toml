@@ -9,6 +9,8 @@ description = "LightCraft engine: session, command registry, history, render job
 workspace = true
 
 [dependencies]
+# Tells a damaged raw's TIFF errors from an unsupported variant (`files::preview_only_cause`).
+craft-tiff = { workspace = true }
 craft-plist = { workspace = true }
 craft-pdf-print.workspace = true
 craft-mime = { workspace = true }
@@ -79,7 +81,6 @@ denoise = ["dep:lightcraft-denoise", "lightcraft-denoise/runtime", "lightcraft-g
 rawnind-model = ["denoise", "lightcraft-denoise/rawnind-model", "lightcraft-denoise-core/rawnind-model"]
 
 [dev-dependencies]
-# Construct RAW errors using the same TIFF package as craft-raw.
 # tests record why they skip (`cargo xtask ci` lists the skips)
 lightcraft-testkit = { workspace = true }
 # `safe_file::without_hard_links`: the Lightroom archive's tests on a volume without hard links
@@ -89,7 +90,6 @@ craft-jxl = { workspace = true }
 # Lossless synthetic HEIC files (the import test; decoded when the codecs' `heif` feature is on).
 craft-heif = { workspace = true, features = ["testdata"] }
 libc = { workspace = true }
-craft-tiff = { workspace = true }
 crc32fast = { workspace = true }
 
 # the user's id, for the Trash a disk keeps (safe calls: this crate forbids `unsafe`)
