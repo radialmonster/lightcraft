@@ -1,0 +1,570 @@
+//! How far a start got (issue #260): each startup stage is written to the log and to a small
+//! marker in the settings folder (`startup/<process id>.marker`), and the marker is removed once
+//! startup has finished. A marker left behind is a start that died or was ended while it was still
+//! starting: the next launch reports it in the log, with the stage it stopped at, and removes it.
+//! A watchdog thread logs the current stage when startup takes unusually long.
+//!
+//! - **Not the window marker.** `window-init.marker` (`window_gpu`) means "this renderer failed"
+//!   and makes the next start try another one; a start that stops later (opening the library,
+//!   the first frame) must not change the renderer, so it has a marker of its own. The window
+//!   renderer is one of its stages, so the log reads as one sequence.
+//! - **Several copies at once:** one marker per process, each held under an OS lock while that
+//!   copy runs. A copy that finds another's marker locked leaves it alone (a start in flight); a
+//!   crash or kill releases the lock, so the marker is then a start that did not finish.
+//! - **Finished** when the first frame is drawn and the view it shows is restored (its renders are
+//!   in, or the user has started working), and also by a quit, a closed window or a relaunch
+//!   during startup: those are ends LightCraft controls and reports itself, not a start that died.
+//! - **Slow is not a failure:** the watchdog only writes to the log; it never stops anything. It
+//!   counts time the process was running, so a computer that slept or a debugger that paused the
+//!   process does not count as a slow start.
+//! - **Best effort:** no settings folder (`--memory`, `LIGHTCRAFT_NO_PREFS`) or one that can't be
+//!   written: the stages still go to the log, without a marker. The marker holds the version,
+//!   process id, stage and time since launch; never a path or a library name.
+
+use std::fs::{File, OpenOptions, TryLockError};
+use std::io::{Read, Seek, Write};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+/// A start in progress, in order. Each names what startup is doing from that point on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Stage {
+    Settings,
+    WindowRenderer,
+    OpeningLibrary,
+    SettingUpWindow,
+    FirstFrame,
+    RestoringView,
+}
+
+impl Stage {
+    const ALL: [Self; 6] = [Self::Settings, Self::WindowRenderer, Self::OpeningLibrary, Self::SettingUpWindow, Self::FirstFrame, Self::RestoringView];
+
+    /// The word in the marker: stable across versions, so an older or newer copy reads it.
+    fn key(self) -> &'static str {
+        match self {
+            Self::Settings => "settings",
+            Self::WindowRenderer => "window-renderer",
+            Self::OpeningLibrary => "library",
+            Self::SettingUpWindow => "setup",
+            Self::FirstFrame => "first-frame",
+            Self::RestoringView => "last-view",
+        }
+    }
+
+    fn parse(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|s| s.key() == key)
+    }
+
+    /// For the log: "stopped while …".
+    pub fn describe(self) -> &'static str {
+        match self {
+            Self::Settings => "reading the settings",
+            Self::WindowRenderer => "starting the window's renderer",
+            Self::OpeningLibrary => "opening the library",
+            Self::SettingUpWindow => "setting up the window",
+            Self::FirstFrame => "drawing the first frame",
+            Self::RestoringView => "restoring the last view",
+        }
+    }
+}
+
+const MAGIC: &str = "lightcraft-startup 1";
+/// A marker is a few short lines; anything longer is not one of ours.
+const MAX_MARKER_BYTES: u64 = 1024;
+/// Leftover markers looked at per launch (each is one process that died while starting).
+const MAX_LEFTOVERS: usize = 16;
+
+/// The marker's text for `stage`, reached `after` the launch.
+fn marker_text(version: &str, pid: u32, stage: Stage, after: Duration) -> String {
+    format!("{MAGIC}\nversion {version}\npid {pid}\nstage {}\nafter_ms {}\n", stage.key(), after.as_millis())
+}
+
+/// A start that did not finish, as its marker tells it.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Leftover {
+    version: Option<String>,
+    /// `Err`: a stage this version doesn't know (a newer copy's), kept as text for the log.
+    stage: Result<Stage, String>,
+    after: Option<Duration>,
+}
+
+impl Leftover {
+    /// Read a marker. `None`: empty (a start that finished, or one being cleared) or not ours.
+    fn parse(text: &str) -> Option<Self> {
+        let mut lines = text.lines();
+        if lines.next()? != MAGIC {
+            return None;
+        }
+        let (mut version, mut stage, mut after) = (None, None, None);
+        for line in lines {
+            let Some((key, value)) = line.split_once(' ') else { continue };
+            match key {
+                "version" => version = Some(clean(value)),
+                "stage" => stage = Some(Stage::parse(value).ok_or_else(|| clean(value))),
+                "after_ms" => after = value.trim().parse::<u64>().ok().map(Duration::from_millis),
+                _ => {}
+            }
+        }
+        Some(Self { version, stage: stage?, after })
+    }
+
+    /// The log line for the next launch.
+    pub fn message(&self) -> String {
+        let version = self.version.as_deref().map(|v| format!(" ({v})")).unwrap_or_default();
+        let stage = match &self.stage {
+            Ok(stage) => stage.describe().to_owned(),
+            Err(key) => format!("at a stage this version doesn't know ({key})"),
+        };
+        let after = self.after.map(|a| format!(", {:.1} s after it was launched", a.as_secs_f64())).unwrap_or_default();
+        format!("startup: an earlier start of LightCraft{version} did not finish: it stopped while {stage}{after}")
+    }
+}
+
+/// Text from a marker, for the log: short, printable, one line.
+fn clean(value: &str) -> String {
+    value.chars().filter(|c| c.is_ascii_graphic()).take(40).collect()
+}
+
+/// Time since the launch. Injected, so tests drive it by hand.
+pub type Clock = Box<dyn Fn() -> Duration + Send + Sync>;
+
+/// The stages of this start, shared by `main`, the window and the watchdog.
+pub struct Journal {
+    state: Mutex<State>,
+    wake: Condvar,
+    clock: Clock,
+    version: String,
+}
+
+struct State {
+    /// This copy's marker, its lock held; `None`: no marker (no folder, or it can't be written).
+    marker: Option<(File, PathBuf)>,
+    stage: Option<Stage>,
+    finished: bool,
+}
+
+impl Journal {
+    /// Start the journal: report and remove what earlier starts left behind in `dir` (a settings
+    /// folder; `None` writes nothing), then create this copy's marker.
+    pub fn begin(dir: Option<PathBuf>, version: &str, clock: Clock) -> Self {
+        let mut marker = None;
+        if let Some(dir) = dir.map(|d| d.join("startup")) {
+            for leftover in take_leftovers(&dir) {
+                log::warn!("{}", leftover.message());
+            }
+            marker =
+                create_marker(&dir).map_err(|e| log::warn!("startup: no stage marker in the settings folder ({e}); stages go to the log only")).ok();
+        }
+        Self { state: Mutex::new(State { marker, stage: None, finished: false }), wake: Condvar::new(), clock, version: version.to_owned() }
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Startup has reached `stage`: log it and write it to the marker. A stage reached again, an
+    /// earlier one, or any after the start finished changes nothing.
+    pub fn reach(&self, stage: Stage) {
+        let after = (self.clock)();
+        let mut state = self.state();
+        if state.finished || state.stage.is_some_and(|s| s >= stage) {
+            return;
+        }
+        state.stage = Some(stage);
+        log::info!("startup: {} ({} ms after launch)", stage.describe(), after.as_millis());
+        if let Some((file, _)) = state.marker.as_mut() {
+            let text = marker_text(&self.version, std::process::id(), stage, after);
+            // no sync: the page cache outlives a process that dies; only the OS going down loses it
+            if let Err(e) = file.set_len(0).and_then(|()| file.rewind()).and_then(|()| file.write_all(text.as_bytes())) {
+                log::warn!("startup: could not write the stage marker: {e}");
+            }
+        }
+    }
+
+    /// The stage startup is at, `None` once it finished (or before the first stage).
+    pub fn current(&self) -> Option<Stage> {
+        let state = self.state();
+        if state.finished { None } else { state.stage }
+    }
+
+    pub fn finished(&self) -> bool {
+        self.state().finished
+    }
+
+    /// Startup is over (`how`: "finished", or how it ended early): log it, remove the marker, stop
+    /// the watchdog. Later calls do nothing.
+    pub fn finish(&self, how: &str) {
+        let after = (self.clock)();
+        let mut state = self.state();
+        if state.finished {
+            return;
+        }
+        state.finished = true;
+        log::info!("startup: {how} ({} ms after launch)", after.as_millis());
+        if let Some((file, path)) = state.marker.take() {
+            // emptied through the locked handle first: a copy that looks between the unlock and
+            // the removal finds an empty marker, not a start that died
+            let _ = file.set_len(0);
+            drop(file);
+            if let Err(e) = std::fs::remove_file(&path)
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                log::warn!("startup: could not remove the stage marker: {e}");
+            }
+        }
+        drop(state);
+        self.wake.notify_all();
+    }
+
+    /// Log the stage at the [`Watchdog`]'s marks while startup runs; the thread ends when startup
+    /// finishes or after the last mark. A thread that can't start is logged, nothing more.
+    pub fn watch(self: &Arc<Self>) {
+        let journal = self.clone();
+        let spawned = std::thread::Builder::new().name("lc-startup-watch".into()).spawn(move || {
+            let mut watchdog = Watchdog::new((journal.clock)());
+            let mut state = journal.state();
+            loop {
+                if state.finished {
+                    return;
+                }
+                state = journal.wake.wait_timeout(state, Watchdog::TICK).unwrap_or_else(PoisonError::into_inner).0;
+                if state.finished {
+                    return;
+                }
+                let stage = state.stage;
+                // not while holding the lock: logging can block on a slow disk
+                drop(state);
+                match watchdog.observe((journal.clock)()) {
+                    Check::Quiet => {}
+                    Check::Report(message) => log::warn!("{}", message.with_stage(stage)),
+                    Check::Done => return,
+                }
+                state = journal.state();
+            }
+        });
+        if let Err(e) = spawned {
+            log::warn!("startup: no watchdog ({e})");
+        }
+    }
+}
+
+/// When a start counts as taking unusually long, counting only time the process ran.
+pub struct Watchdog {
+    last: Duration,
+    running: Duration,
+    paused: Duration,
+    next_mark: usize,
+}
+
+/// What a [`Watchdog`] tick found.
+#[derive(Debug, PartialEq)]
+pub enum Check {
+    Quiet,
+    Report(SlowStart),
+    /// Past the last mark: nothing more to say.
+    Done,
+}
+
+/// A start past one of the watchdog's marks.
+#[derive(Debug, PartialEq)]
+pub struct SlowStart {
+    running: Duration,
+    paused: Duration,
+}
+
+impl SlowStart {
+    fn with_stage(&self, stage: Option<Stage>) -> String {
+        let stage = stage.map_or("before its first stage", Stage::describe);
+        let paused = if self.paused >= Duration::from_secs(1) {
+            format!(" (not counting {:.0} s when the process was paused or the computer slept)", self.paused.as_secs_f64())
+        } else {
+            String::new()
+        };
+        format!("startup: still {stage} after {:.0} s{paused}; a slow disk or network library can take this long", self.running.as_secs_f64())
+    }
+}
+
+impl Watchdog {
+    /// How often the thread looks.
+    const TICK: Duration = Duration::from_secs(1);
+    /// A gap longer than this between two looks is the process not running (sleep, a debugger,
+    /// a stopped process), counted as one tick.
+    const MAX_GAP: Duration = Duration::from_secs(3);
+    /// Running time at which a start still going is logged.
+    const MARKS: [Duration; 3] = [Duration::from_secs(10), Duration::from_secs(30), Duration::from_secs(120)];
+
+    pub fn new(now: Duration) -> Self {
+        Self { last: now, running: Duration::ZERO, paused: Duration::ZERO, next_mark: 0 }
+    }
+
+    /// A look at `now` (time since launch, from the same clock as [`Self::new`]).
+    pub fn observe(&mut self, now: Duration) -> Check {
+        let gap = now.saturating_sub(self.last);
+        self.last = self.last.max(now);
+        if gap > Self::MAX_GAP {
+            self.running = self.running.saturating_add(Self::TICK);
+            self.paused = self.paused.saturating_add(gap.saturating_sub(Self::TICK));
+        } else {
+            self.running = self.running.saturating_add(gap);
+        }
+        let Some(mark) = Self::MARKS.get(self.next_mark) else { return Check::Done };
+        if self.running < *mark {
+            return Check::Quiet;
+        }
+        // (a long stretch counts once, at the last mark it passed)
+        while Self::MARKS.get(self.next_mark).is_some_and(|m| self.running >= *m) {
+            self.next_mark += 1;
+        }
+        Check::Report(SlowStart { running: self.running, paused: self.paused })
+    }
+}
+
+/// Markers in `dir` that no running copy holds: read, then removed. Locked ones are starts in
+/// flight and stay. Empty ones (a start that finished as this looked) are removed unreported.
+fn take_leftovers(dir: &Path) -> Vec<Leftover> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) => {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                log::warn!("startup: could not look for earlier starts' markers: {e}");
+            }
+            return Vec::new();
+        }
+    };
+    let mut found = Vec::new();
+    for entry in entries.flatten().take(MAX_LEFTOVERS * 4) {
+        if found.len() >= MAX_LEFTOVERS {
+            break;
+        }
+        let path = entry.path();
+        if path.extension().is_none_or(|e| e != "marker") || !entry.file_type().is_ok_and(|t| t.is_file()) {
+            continue;
+        }
+        let Ok(mut file) = OpenOptions::new().read(true).write(true).open(&path) else { continue };
+        match file.try_lock() {
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => continue,
+            // a file system without locks: can't tell a live start from a dead one; read it
+            Err(TryLockError::Error(e)) => log::info!("startup: can't lock a stage marker ({e})"),
+        }
+        let mut text = String::new();
+        // through the locked handle: on Windows a lock refuses reads through any other
+        let _ = (&mut file).take(MAX_MARKER_BYTES).read_to_string(&mut text);
+        if let Some(leftover) = Leftover::parse(&text) {
+            found.push(leftover);
+        }
+        // emptied first: another copy that opened it meanwhile then reads nothing to report
+        let _ = file.set_len(0);
+        drop(file);
+        let _ = std::fs::remove_file(&path);
+    }
+    found
+}
+
+/// This copy's marker, locked while it runs. Created empty: a stage fills it.
+fn create_marker(dir: &Path) -> std::io::Result<(File, PathBuf)> {
+    std::fs::create_dir_all(dir)?;
+    let path = dir.join(format!("{}.marker", std::process::id()));
+    let file = OpenOptions::new().read(true).write(true).create(true).truncate(true).open(&path)?;
+    match file.try_lock() {
+        Ok(()) => {}
+        Err(TryLockError::WouldBlock) => return Err(std::io::Error::other("another process holds this process id's marker")),
+        Err(TryLockError::Error(e)) => log::info!("startup: can't lock the stage marker ({e})"),
+    }
+    Ok((file, path))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    fn dir(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("lc-startup-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        d
+    }
+
+    /// A clock the test moves by hand (milliseconds since launch).
+    fn clock() -> (Arc<AtomicU64>, Clock) {
+        let ms = Arc::new(AtomicU64::new(0));
+        let read = ms.clone();
+        (ms, Box::new(move || Duration::from_millis(read.load(Ordering::Relaxed))))
+    }
+
+    fn markers(d: &Path) -> Vec<PathBuf> {
+        std::fs::read_dir(d.join("startup")).map(|e| e.flatten().map(|e| e.path()).collect()).unwrap_or_default()
+    }
+
+    /// Stand-in for a copy that died: its marker stays, its lock is gone.
+    fn die(journal: Journal) {
+        let state = journal.state.into_inner().unwrap();
+        if let Some((file, _)) = state.marker {
+            file.unlock().unwrap();
+        }
+    }
+
+    /// A start that died leaves the stage it was at; the next launch reads that stage and
+    /// clears the marker, and its own normal start leaves nothing behind.
+    #[test]
+    fn a_start_that_died_is_reported_with_its_stage_once() {
+        let d = dir("died");
+        let (ms, c) = clock();
+        let first = Journal::begin(Some(d.clone()), "1.2.3", c);
+        first.reach(Stage::Settings);
+        ms.store(2500, Ordering::Relaxed);
+        first.reach(Stage::OpeningLibrary);
+        die(first);
+
+        let left = take_leftovers(&d.join("startup"));
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].stage, Ok(Stage::OpeningLibrary), "the last stage reached is the one it stopped at");
+        assert!(left[0].after.is_some_and(|a| a >= Duration::from_secs(2)));
+        assert!(left[0].message().contains(Stage::OpeningLibrary.describe()));
+        assert!(markers(&d).is_empty(), "read once, then gone");
+        assert!(take_leftovers(&d.join("startup")).is_empty(), "not reported twice");
+
+        let (_, c) = clock();
+        let next = Journal::begin(Some(d.clone()), "1.2.3", c);
+        next.reach(Stage::Settings);
+        assert!(!markers(&d).is_empty(), "a start in progress has a marker");
+        next.finish("finished");
+        assert!(markers(&d).is_empty(), "a finished start leaves no marker");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Two copies starting at once: neither reads the other's start in flight as one that died.
+    #[test]
+    fn another_copys_start_in_flight_is_not_a_failure() {
+        let d = dir("two");
+        let (_, c) = clock();
+        let first = Journal::begin(Some(d.clone()), "1", c);
+        first.reach(Stage::WindowRenderer);
+        // the second copy's scan (its own marker can't be made here: one process, one id)
+        assert!(take_leftovers(&d.join("startup")).is_empty(), "a locked marker is a start in flight");
+        assert!(!markers(&d).is_empty(), "and stays");
+        first.finish("finished");
+        assert!(markers(&d).is_empty());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A quit, a closed window or a relaunch during startup is an end LightCraft controls: no
+    /// leftover; and nothing written after it.
+    #[test]
+    fn a_quit_during_startup_leaves_nothing_and_ends_the_stages() {
+        let d = dir("quit");
+        let (_, c) = clock();
+        let journal = Journal::begin(Some(d.clone()), "1", c);
+        journal.reach(Stage::FirstFrame);
+        journal.finish("ended by a quit during startup");
+        journal.reach(Stage::RestoringView);
+        assert!(journal.finished() && journal.current().is_none());
+        assert!(markers(&d).is_empty() && take_leftovers(&d.join("startup")).is_empty());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Stages only move forward: a late call for an earlier stage doesn't rewind the record.
+    #[test]
+    fn stages_only_move_forward() {
+        let (_, c) = clock();
+        let journal = Journal::begin(None, "1", c);
+        journal.reach(Stage::RestoringView);
+        journal.reach(Stage::OpeningLibrary);
+        assert_eq!(journal.current(), Some(Stage::RestoringView));
+    }
+
+    /// No settings folder (`--memory`, `LIGHTCRAFT_NO_PREFS`) or one that can't be written: the
+    /// start goes on, with the stages in the log only.
+    #[test]
+    fn no_writable_folder_still_records_stages() {
+        let (_, c) = clock();
+        let none = Journal::begin(None, "1", c);
+        none.reach(Stage::Settings);
+        assert_eq!(none.current(), Some(Stage::Settings));
+        none.finish("finished");
+
+        // a file where the folder should be: the marker can't be created
+        let d = dir("blocked");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("startup"), b"not a folder").unwrap();
+        let (_, c) = clock();
+        let blocked = Journal::begin(Some(d.clone()), "1", c);
+        blocked.reach(Stage::OpeningLibrary);
+        assert_eq!(blocked.current(), Some(Stage::OpeningLibrary));
+        blocked.finish("finished");
+        assert!(d.join("startup").is_file(), "nothing of the user's is touched");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The marker holds no path or name from the user's machine, whatever the folder is called.
+    #[test]
+    fn the_marker_holds_no_path() {
+        let d = dir("private-Jane Doe");
+        let (_, c) = clock();
+        let journal = Journal::begin(Some(d.clone()), "1.0", c);
+        journal.reach(Stage::OpeningLibrary);
+        let marker = markers(&d).pop().unwrap();
+        let text = std::fs::read_to_string(&marker).unwrap();
+        assert!(!text.contains("Jane") && !text.contains(std::path::MAIN_SEPARATOR) && !text.contains(&*d.to_string_lossy()));
+        journal.finish("finished");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Markers from another version still read: an unknown stage is named, not dropped; text
+    /// that isn't a marker, or an emptied one, is no report.
+    #[test]
+    fn markers_read_leniently() {
+        let newer = Leftover::parse("lightcraft-startup 1\nversion 9.9\nstage warp-drive\nextra x\n").unwrap();
+        assert_eq!(newer.stage, Err("warp-drive".into()));
+        assert!(newer.message().contains("warp-drive"));
+        assert!(Leftover::parse("").is_none());
+        assert!(Leftover::parse("something else\nstage library\n").is_none());
+        let hostile = Leftover::parse(&format!("lightcraft-startup 1\nstage {}\u{7}\nafter_ms -5\n", "x".repeat(5000))).unwrap();
+        assert!(hostile.message().len() < 300 && hostile.after.is_none());
+    }
+
+    /// The watchdog speaks at its marks, once each, counting running time only: a long gap (the
+    /// computer slept, a debugger paused the process) doesn't make a start slow.
+    #[test]
+    fn the_watchdog_counts_running_time_and_reports_each_mark_once() {
+        let mut w = Watchdog::new(Duration::ZERO);
+        let mut reports = 0;
+        let mut t = Duration::ZERO;
+        while t < Duration::from_secs(9) {
+            t += Watchdog::TICK;
+            assert_eq!(w.observe(t), Check::Quiet, "not slow yet at {t:?}");
+        }
+        // an hour asleep counts as one tick: the first mark, not every mark at once
+        t += Duration::from_secs(3600);
+        let Check::Report(slow) = w.observe(t) else { panic!("the first mark is reported") };
+        assert!(slow.running < Duration::from_secs(60) && slow.paused > slow.running, "the hour counts as paused, not running");
+        assert!(slow.with_stage(None).contains("paused"));
+        let mut last = Check::Quiet;
+        for _ in 0..200 {
+            t += Watchdog::TICK;
+            last = w.observe(t);
+            if matches!(last, Check::Report(_)) {
+                reports += 1;
+            }
+            if last == Check::Done {
+                break;
+            }
+        }
+        assert_eq!(reports, Watchdog::MARKS.len() - 1, "every later mark once");
+        assert_eq!(last, Check::Done, "and then it stops");
+
+        // a clock that goes back (never from Instant, but harmless) counts nothing
+        let mut w = Watchdog::new(Duration::from_secs(5));
+        assert_eq!(w.observe(Duration::from_secs(1)), Check::Quiet);
+    }
+
+    /// The watchdog's line names the stage startup is at.
+    #[test]
+    fn the_slow_start_line_names_the_stage() {
+        let slow = SlowStart { running: Duration::from_secs(10), paused: Duration::ZERO };
+        assert!(slow.with_stage(Some(Stage::OpeningLibrary)).contains(Stage::OpeningLibrary.describe()));
+        assert!(!slow.with_stage(Some(Stage::OpeningLibrary)).contains("paused"));
+    }
+}

@@ -77,6 +77,7 @@ mod prefs;
 mod process_identity;
 mod profile_root;
 mod session;
+mod startup_stages;
 
 use gpu_crash::{
     gpu_crash_check, gpu_lost_check_at, gpu_lost_marker_path, gpu_lost_reason, gpu_lost_restart_check, lost_again_too_soon, lost_device_panic,
@@ -142,6 +143,8 @@ struct HostWindow {
     textures: Option<WindowTextures>,
     #[cfg(target_os = "macos")]
     finder: finder::Finder,
+    /// This start's stages (`None`: tests that build a window without one).
+    startup: Option<std::sync::Arc<startup_stages::Journal>>,
 }
 
 /// What the exit path must finish: the Nightly session record (if this window owns it) and whether
@@ -295,8 +298,15 @@ impl eframe::App for App {
             self.0.renderer.set_screen_textures(Box::new(t));
         }
         self.0.ui(ui);
+        if let Some(startup) = self.2.as_ref().and_then(|window| window.startup.as_ref()) {
+            note_startup_frame(startup, &self.0, ui.ctx());
+        }
     }
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        // a quit while still starting is an end LightCraft controls, not a start that died
+        if let Some(startup) = self.2.as_ref().and_then(|window| window.startup.as_ref()) {
+            startup.finish("LightCraft was quit before startup finished");
+        }
         if let Some(window) = &self.2 {
             self.0.drain_ui_completions(&window.ctx);
         }
@@ -337,6 +347,26 @@ impl eframe::App for App {
         // renderer that fails to start still relaunches on the next one (`window_gpu`).
         #[cfg(target_os = "macos")]
         std::process::exit(0);
+    }
+}
+
+/// After a frame was drawn: the first one starts restoring the last view; startup has finished
+/// once the view's renders are in (nothing but neighbours' prefetch in flight) or the user has
+/// started working (a press: whatever happens after that is not startup).
+fn note_startup_frame(startup: &startup_stages::Journal, app: &LightcraftApp, ctx: &egui::Context) {
+    use startup_stages::Stage;
+    if startup.finished() {
+        return;
+    }
+    if startup.current() < Some(Stage::RestoringView) {
+        // the renders this frame asked for are not in yet
+        return startup.reach(Stage::RestoringView);
+    }
+    let pressed = ctx.input(|i| i.pointer.any_pressed() || i.events.iter().any(|e| matches!(e, egui::Event::Key { pressed: true, .. })));
+    if app.renderer.in_flight_without_prefetch() == 0 {
+        startup.finish("finished");
+    } else if pressed {
+        startup.finish("finished (the user started working while the view was still loading)");
     }
 }
 
@@ -586,6 +616,16 @@ fn main() -> eframe::Result {
             None => logger.no_file(),
         }
     }
+    // How far this start gets (issue #260), and what an earlier one that never finished got to.
+    // Like the window marker, nothing is written by a --memory session or with LIGHTCRAFT_NO_PREFS.
+    let startup = std::sync::Arc::new(startup_stages::Journal::begin(
+        lightcraft_engine::config::config_dir().filter(|_| !in_memory && std::env::var_os("LIGHTCRAFT_NO_PREFS").is_none()),
+        env!("CARGO_PKG_VERSION"),
+        Box::new(move || started_at.elapsed()),
+    ));
+    startup.watch();
+    startup.reach(startup_stages::Stage::Settings);
+    let startup_app = startup.clone();
     // before the menu bar exists, after the arguments: AppKit reads these defaults when it builds
     // its menus, and `--version` / `--help` / a --memory session (issue #164) write nothing; a
     // --memory session only reads the domains above the app's own. The keys a launch argument or
@@ -674,6 +714,7 @@ fn main() -> eframe::Result {
     // leave a marker that blames a renderer at the next start
     #[cfg(all(unix, not(target_os = "macos")))]
     let display = window_backend::choose();
+    startup.reach(startup_stages::Stage::WindowRenderer);
     let win_files = std::sync::Arc::new(window_files(in_memory));
     let window_gpu::Chosen { renderer, wgpu_options, which: window_renderer, notice: window_notice } = window_gpu::choose(&win_files, compose_window);
     win_files.arm(window_renderer);
@@ -779,7 +820,9 @@ fn main() -> eframe::Result {
                     .map(|rs| offer_window_device(rs, &cc.egui_ctx));
                 #[cfg(target_os = "macos")]
                 let (files, launch_notices) = finder.launch(&cc.egui_ctx, files, launch_notices, std::mem::take(retry_paths));
+                startup_app.reach(startup_stages::Stage::OpeningLibrary);
                 let (mut session, mut problem) = open_session(in_memory, &launch, seed_demo && files.is_empty());
+                startup_app.reach(startup_stages::Stage::SettingUpWindow);
                 // AI masks: the SAM 3 checkpoint (facebook/sam3) in <config>/models/sam3, or LIGHTCRAFT_SAM3_DIR
                 // (never required: without it, AI masks offer to download it; see docs/ai-masks.md)
                 // and the user's own download locations, one base URL per line (LIGHTCRAFT_SAM3_MIRRORS too)
@@ -910,6 +953,7 @@ fn main() -> eframe::Result {
                 // drawn in the window's top bar). LIGHTCRAFT_NO_NATIVE_MENU=1 keeps the in-window menus.
                 #[cfg(target_os = "macos")]
                 let menu = app.native_menu.then(|| native_menu::NativeMenu::install(&mut app, &cc.egui_ctx));
+                startup_app.reach(startup_stages::Stage::FirstFrame);
                 Ok(Box::new(App(
                     app,
                     writer,
@@ -918,6 +962,7 @@ fn main() -> eframe::Result {
                         textures: window_textures,
                         #[cfg(target_os = "macos")]
                         finder,
+                        startup: Some(startup_app),
                     }),
                     NightlyExit { session: session_state_in_callback, notice_shown: notice_shown_in_callback },
                     #[cfg(target_os = "macos")]
@@ -926,6 +971,9 @@ fn main() -> eframe::Result {
             }),
         )
     }));
+    // The window is gone. Every way on from here (an error box, a restart, the next renderer, a
+    // quit) is reported by LightCraft itself; the marker is for a start that died or hung.
+    startup.finish("the window closed before startup finished");
     if came_up.load(std::sync::atomic::Ordering::Relaxed) {
         // the window was up: a panic that escaped it now is LightCraft stopping, typically the
         // window's renderer after the graphics driver reset the GPU (issue #1337: egui-wgpu panics
@@ -1063,7 +1111,7 @@ fn native_exit_drains_the_final_owned_output_before_shutdown() {
         let ctx = egui::Context::default();
         let inner = LightcraftApp::new(Session::new(), Services::default());
         inner.install_framework(&ctx);
-        let mut app = App(inner, PrefsWriter::default(), Some(HostWindow { ctx: ctx.clone(), textures: None }), NightlyExit::none());
+        let mut app = App(inner, PrefsWriter::default(), Some(HostWindow { ctx: ctx.clone(), textures: None, startup: None }), NightlyExit::none());
         for _ in 0..3 {
             ctx.run_ui(egui::RawInput::default(), |ui| {
                 app.0.logic(ui.ctx());

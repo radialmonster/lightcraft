@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### The log says how far a start got
+- When LightCraft closes or stops responding while it is still starting, the log now says what it was doing: reading
+  the settings, starting the window, opening the library, drawing the first frame or restoring the last view. The next
+  start writes which step an unfinished start stopped at, and a start that takes unusually long notes its step in the
+  log while it waits (part of issue #260).
+
 ### Lightroom catalog crops follow a photo you turned
 - A Lightroom catalog import now turns an edited photo's crop with the Rotate Left or Rotate Right you gave
   the photo in LightCraft, as it already did for its masks and for photos Lightroom marks untouched. This
