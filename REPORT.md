@@ -87,5 +87,3 @@ Checks run: cargo fmt, clippy -D warnings --all-targets and the lib tests for li
 Not run: the full ci, the integration and e2e suites, and the ui-egui tests.
 
 Fixes #4182
-
-Co-authored-by: Michael Anderson <1427851+endthestart@users.noreply.github.com>
