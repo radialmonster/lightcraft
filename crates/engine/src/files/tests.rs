@@ -2178,6 +2178,12 @@ fn unsupported_raw_imports_as_preview_only_and_survives_reopen() {
     let q = s.execute("catalog.query", &json!({"filter": {}})).unwrap();
     assert_eq!(q["photos"][0]["path"], json!(path));
     assert_eq!(q["photos"][0]["previewOnly"], json!(why), "{q}");
+    // with where a sample of the variant could help a later version (#650)
+    let sample = &q["photos"][0]["previewOnlySample"];
+    assert!(
+        sample["url"].as_str().is_some_and(|u| u.starts_with("https://")) && sample["guidance"].as_str().is_some_and(|g| g.contains("CC0")),
+        "{q}"
+    );
     let i = s.execute("photo.inspect", &json!({"id": id.0})).unwrap();
     assert_eq!(i["preview_only"], json!(why), "{i}");
     // a library reopen keeps it
@@ -2372,6 +2378,67 @@ fn decode_failures_of_recognised_raws_may_fall_back_to_the_preview() {
     assert!(!damaged(b"x", RawError::Limit("too big")));
     assert!(!damaged(b"x", RawError::Tiff(craft_tiff::TiffError::MissingTag(256))));
     assert!(!damaged(cr3, RawError::Corrupt("bad".into())));
+}
+
+/// A sample file is asked for only where one helps: the stored reason of an unsupported variant (and of any
+/// CR3 failure) reads back as one; a damaged file's, a codec refused for licensing, or an offline file does not.
+#[test]
+fn a_sample_is_asked_for_only_for_an_unsupported_variant_at_hand() {
+    use super::{PreviewOnlyCause as Cause, preview_only_cause, raw_sample_wanted};
+    use craft_tiff::TiffError;
+    use lightcraft_raw::RawError;
+    let cr3 = b"\0\0\0\x18ftypcrx \0\0\0\x01";
+    let stored = |bytes: &[u8], e: RawError| preview_reason(bytes, e).unwrap();
+    for e in [RawError::Unsupported("compression 99".into()), RawError::Limit("too big"), RawError::Tiff(TiffError::MissingTag(273))] {
+        let why = stored(b"x", e.clone());
+        assert_eq!(preview_only_cause(&why), Cause::Variant, "{e:?}");
+        assert!(raw_sample_wanted(&why, false) && !raw_sample_wanted(&why, true), "{e:?}");
+    }
+    assert_eq!(preview_only_cause(&stored(cr3, RawError::Corrupt("bad".into()))), Cause::Variant);
+    // whatever says the file is damaged (`previewOnlyDamaged`) is never offered as a sample
+    for e in [RawError::Corrupt("bad strip".into()), RawError::Tiff(TiffError::Truncated(4096))] {
+        let why = stored(b"x", e.clone());
+        assert!(preview_only_damaged(&why), "{e:?}");
+        assert_eq!(preview_only_cause(&why), Cause::Damaged, "{e:?}");
+        assert!(!raw_sample_wanted(&why, false), "{e:?}");
+    }
+    let licensed = stored(b"x", RawError::Unsupported("Nikon High Efficiency NEF (HE / HE★, no public specification)".into()));
+    assert_eq!(preview_only_cause(&licensed), Cause::Licensed);
+    assert!(!raw_sample_wanted(&licensed, false));
+}
+
+/// `catalog.query` gives automation the same answer as the notice: where to send a sample of an unsupported
+/// variant, and none for a damaged raw.
+#[test]
+fn catalog_query_offers_no_sample_link_for_a_damaged_raw() {
+    use serde_json::json;
+    let mut s = crate::Session::with_demo();
+    let id = s.visible_cloned()[0];
+    let mark = |s: &mut crate::Session, why: String| {
+        let p = s.catalog.photo(id).unwrap().clone();
+        s.catalog
+            .apply(lightcraft_catalog::Op::SetContent {
+                id,
+                width: p.width,
+                height: p.height,
+                file_size: p.file_size,
+                content_hash: p.content_hash.clone(),
+                preview_only: Some(why),
+                preview_checked: lightcraft_catalog::APP_VERSION.into(),
+            })
+            .unwrap();
+    };
+    let query = |s: &mut crate::Session| {
+        let q = s.execute("catalog.query", &json!({"filter": {}})).unwrap();
+        q["photos"].as_array().unwrap().iter().find(|p| p["id"] == json!(id.0)).cloned().unwrap()
+    };
+    mark(&mut s, preview_reason(b"x", lightcraft_raw::RawError::Unsupported("compression 99".into())).unwrap());
+    let variant = query(&mut s);
+    assert!(variant["previewOnlySample"]["guidance"].as_str().is_some_and(|g| g.contains("CC0")), "{variant}");
+    mark(&mut s, preview_reason(b"x", lightcraft_raw::RawError::Corrupt("bad strip".into())).unwrap());
+    let damaged = query(&mut s);
+    assert_eq!(damaged["previewOnlyDamaged"], json!(true), "{damaged}");
+    assert!(damaged["previewOnlySample"].is_null(), "{damaged}");
 }
 
 #[test]

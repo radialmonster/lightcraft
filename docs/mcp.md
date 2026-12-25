@@ -393,6 +393,11 @@ from its raw data without a manual Reload. Headless sessions don't do this on th
 build) → `{checked, updated, cleared}`. Like the app's recheck, it isn't an undo step and keeps
 develop settings and history.
 
+When a sample file could help a later version decode such a raw (a variant the decoder doesn't
+handle yet, whose original isn't offline; never a file with `previewOnlyDamaged`, nor a codec refused for licensing),
+`catalog.query` also gives `previewOnlySample: {url, guidance}`: where to submit one and what to know
+first (the site publishes every file under CC0). It is `null` otherwise.
+
 ## Resources
 
 `resources/list` / `resources/read` serve JSON snapshots:
