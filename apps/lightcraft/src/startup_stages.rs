@@ -1,5 +1,5 @@
 //! How far a start got (issue #260): each startup stage is written to the log and to a small
-//! marker in the settings folder (`startup/<process id>.marker`), and the marker is removed once
+//! marker in the settings folder (`startup/<process id>-<random>.marker`), and the marker is removed once
 //! startup has finished. A marker left behind is a start that died or was ended while it was still
 //! starting: the next launch reports it in the log, with the stage it stopped at, and removes it.
 //! A watchdog thread logs the current stage when startup takes unusually long.
@@ -10,10 +10,18 @@
 //!   renderer is one of its stages, so the log reads as one sequence.
 //! - **Several copies at once:** one marker per process, each held under an OS lock while that
 //!   copy runs. A copy that finds another's marker locked leaves it alone (a start in flight); a
-//!   crash or kill releases the lock, so the marker is then a start that did not finish.
-//! - **Finished** when the first frame is drawn and the view it shows is restored (its renders are
-//!   in, or the user has started working), and also by a quit, a closed window or a relaunch
-//!   during startup: those are ends LightCraft controls and reports itself, not a start that died.
+//!   crash or kill releases the lock, so the marker is then a start that did not finish. A marker
+//!   is created under a name the scan ignores (`.new`), locked, and only then renamed to
+//!   `.marker`, so another copy's scan never sees it unlocked; the random part of the name keeps
+//!   two computers that share a settings folder apart when their process ids match, and creating
+//!   it never opens, let alone empties, an existing file.
+//! - **File systems without locks** (some network shares): a running copy's marker can't be told
+//!   from a dead one's there, so another copy's launch reports it as a start that did not finish
+//!   and removes it; that copy then keeps its stages in the log only.
+//! - **Finished** when the first frame is drawn and the view it shows is restored (its own
+//!   pictures are in, or the user has started working), and also by a quit, a closed window or a
+//!   relaunch during startup: those are ends LightCraft controls and reports itself, not a start
+//!   that died.
 //! - **Slow is not a failure:** the watchdog only writes to the log; it never stops anything. It
 //!   counts time the process was running, so a computer that slept or a debugger that paused the
 //!   process does not count as a slow start.
@@ -75,6 +83,9 @@ const MAGIC: &str = "lightcraft-startup 1";
 const MAX_MARKER_BYTES: u64 = 1024;
 /// Leftover markers looked at per launch (each is one process that died while starting).
 const MAX_LEFTOVERS: usize = 16;
+/// A `.new` file older than this is one a copy made and died before renaming (a copy renames it
+/// within moments of creating it).
+const STALE_NEW: Duration = Duration::from_secs(60);
 
 /// The marker's text for `stage`, reached `after` the launch.
 fn marker_text(version: &str, pid: u32, stage: Stage, after: Duration) -> String {
@@ -133,16 +144,24 @@ pub type Clock = Box<dyn Fn() -> Duration + Send + Sync>;
 /// The stages of this start, shared by `main`, the window and the watchdog.
 pub struct Journal {
     state: Mutex<State>,
+    /// This copy's marker, its lock held; `None`: no marker (no folder, it can't be written, or
+    /// startup finished). Its own lock, so no file is written under `state`'s.
+    marker: Mutex<Option<Marker>>,
     wake: Condvar,
     clock: Clock,
     version: String,
 }
 
 struct State {
-    /// This copy's marker, its lock held; `None`: no marker (no folder, or it can't be written).
-    marker: Option<(File, PathBuf)>,
     stage: Option<Stage>,
     finished: bool,
+}
+
+struct Marker {
+    file: File,
+    path: PathBuf,
+    /// The stage last written: a stage written late by another thread never rewinds it.
+    written: Option<Stage>,
 }
 
 impl Journal {
@@ -154,32 +173,48 @@ impl Journal {
             for leftover in take_leftovers(&dir) {
                 log::warn!("{}", leftover.message());
             }
-            marker =
-                create_marker(&dir).map_err(|e| log::warn!("startup: no stage marker in the settings folder ({e}); stages go to the log only")).ok();
+            marker = create_marker(&dir)
+                .map(|(file, path)| Marker { file, path, written: None })
+                .map_err(|e| log::warn!("startup: no stage marker in the settings folder ({e}); stages go to the log only"))
+                .ok();
         }
-        Self { state: Mutex::new(State { marker, stage: None, finished: false }), wake: Condvar::new(), clock, version: version.to_owned() }
+        Self {
+            state: Mutex::new(State { stage: None, finished: false }),
+            marker: Mutex::new(marker),
+            wake: Condvar::new(),
+            clock,
+            version: version.to_owned(),
+        }
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    fn marker(&self) -> MutexGuard<'_, Option<Marker>> {
+        self.marker.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// Startup has reached `stage`: log it and write it to the marker. A stage reached again, an
     /// earlier one, or any after the start finished changes nothing.
     pub fn reach(&self, stage: Stage) {
         let after = (self.clock)();
-        let mut state = self.state();
-        if state.finished || state.stage.is_some_and(|s| s >= stage) {
-            return;
-        }
-        state.stage = Some(stage);
-        log::info!("startup: {} ({} ms after launch)", stage.describe(), after.as_millis());
-        if let Some((file, _)) = state.marker.as_mut() {
-            let text = marker_text(&self.version, std::process::id(), stage, after);
-            // no sync: the page cache outlives a process that dies; only the OS going down loses it
-            if let Err(e) = file.set_len(0).and_then(|()| file.rewind()).and_then(|()| file.write_all(text.as_bytes())) {
-                log::warn!("startup: could not write the stage marker: {e}");
+        {
+            let mut state = self.state();
+            if state.finished || state.stage.is_some_and(|s| s >= stage) {
+                return;
             }
+            state.stage = Some(stage);
+        }
+        log::info!("startup: {} ({} ms after launch)", stage.describe(), after.as_millis());
+        let mut marker = self.marker();
+        // (gone: startup finished meanwhile; written further: a later stage got here first)
+        let Some(m) = marker.as_mut().filter(|m| m.written.is_none_or(|w| w < stage)) else { return };
+        m.written = Some(stage);
+        let text = marker_text(&self.version, std::process::id(), stage, after);
+        // no sync: the page cache outlives a process that dies; only the OS going down loses it
+        if let Err(e) = m.file.set_len(0).and_then(|()| m.file.rewind()).and_then(|()| m.file.write_all(text.as_bytes())) {
+            log::warn!("startup: could not write the stage marker: {e}");
         }
     }
 
@@ -197,13 +232,17 @@ impl Journal {
     /// the watchdog. Later calls do nothing.
     pub fn finish(&self, how: &str) {
         let after = (self.clock)();
-        let mut state = self.state();
-        if state.finished {
-            return;
+        {
+            let mut state = self.state();
+            if state.finished {
+                return;
+            }
+            state.finished = true;
         }
-        state.finished = true;
+        self.wake.notify_all();
         log::info!("startup: {how} ({} ms after launch)", after.as_millis());
-        if let Some((file, path)) = state.marker.take() {
+        let marker = self.marker().take();
+        if let Some(Marker { file, path, .. }) = marker {
             // emptied through the locked handle first: a copy that looks between the unlock and
             // the removal finds an empty marker, not a start that died
             let _ = file.set_len(0);
@@ -214,8 +253,6 @@ impl Journal {
                 log::warn!("startup: could not remove the stage marker: {e}");
             }
         }
-        drop(state);
-        self.wake.notify_all();
     }
 
     /// Log the stage at the [`Watchdog`]'s marks while startup runs; the thread ends when startup
@@ -339,7 +376,14 @@ fn take_leftovers(dir: &Path) -> Vec<Leftover> {
             break;
         }
         let path = entry.path();
-        if path.extension().is_none_or(|e| e != "marker") || !entry.file_type().is_ok_and(|t| t.is_file()) {
+        if !entry.file_type().is_ok_and(|t| t.is_file()) {
+            continue;
+        }
+        if path.extension().is_some_and(|e| e == "new") {
+            remove_stale_new(&path);
+            continue;
+        }
+        if path.extension().is_none_or(|e| e != "marker") {
             continue;
         }
         let Ok(mut file) = OpenOptions::new().read(true).write(true).open(&path) else { continue };
@@ -363,15 +407,51 @@ fn take_leftovers(dir: &Path) -> Vec<Leftover> {
     found
 }
 
+/// A `.new` file a copy died with before renaming it: removed once it is old and nobody holds it.
+fn remove_stale_new(path: &Path) {
+    let old = std::fs::metadata(path).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age > STALE_NEW);
+    if !old {
+        return;
+    }
+    let Ok(file) = OpenOptions::new().read(true).write(true).open(path) else { return };
+    if let Err(TryLockError::WouldBlock) = file.try_lock() {
+        return;
+    }
+    drop(file);
+    let _ = std::fs::remove_file(path);
+}
+
 /// This copy's marker, locked while it runs. Created empty: a stage fills it.
+///
+/// Made as `<name>.new`, which the scan of a copy launching at the same moment skips, locked, and
+/// only then renamed to `<name>.marker`: a scan sees it locked or not at all. The name is new
+/// (process id plus a random part, created only if it doesn't exist), so making it never opens
+/// or empties another copy's marker, even one from another computer sharing the folder.
 fn create_marker(dir: &Path) -> std::io::Result<(File, PathBuf)> {
+    use std::hash::{BuildHasher, Hasher};
     std::fs::create_dir_all(dir)?;
-    let path = dir.join(format!("{}.marker", std::process::id()));
-    let file = OpenOptions::new().read(true).write(true).create(true).truncate(true).open(&path)?;
-    match file.try_lock() {
-        Ok(()) => {}
-        Err(TryLockError::WouldBlock) => return Err(std::io::Error::other("another process holds this process id's marker")),
-        Err(TryLockError::Error(e)) => log::info!("startup: can't lock the stage marker ({e})"),
+    // a random key per call (std seeds it from the OS), plus the time for platforms that don't
+    let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+    hasher.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos()));
+    let name = format!("{}-{:016x}", std::process::id(), hasher.finish());
+    let staging = dir.join(format!("{name}.new"));
+    let path = dir.join(format!("{name}.marker"));
+    let file = OpenOptions::new().read(true).write(true).create_new(true).open(&staging)?;
+    let made = (|| {
+        match file.try_lock() {
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => return Err(std::io::Error::other("the new stage marker is locked by another process")),
+            Err(TryLockError::Error(e)) => log::info!("startup: can't lock the stage marker ({e})"),
+        }
+        if path.try_exists()? {
+            return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "a stage marker of that name exists"));
+        }
+        std::fs::rename(&staging, &path)
+    })();
+    if let Err(e) = made {
+        drop(file);
+        let _ = std::fs::remove_file(&staging);
+        return Err(e);
     }
     Ok((file, path))
 }
@@ -400,9 +480,8 @@ mod tests {
 
     /// Stand-in for a copy that died: its marker stays, its lock is gone.
     fn die(journal: Journal) {
-        let state = journal.state.into_inner().unwrap();
-        if let Some((file, _)) = state.marker {
-            file.unlock().unwrap();
+        if let Some(m) = journal.marker.into_inner().unwrap() {
+            m.file.unlock().unwrap();
         }
     }
 
@@ -442,11 +521,54 @@ mod tests {
         let (_, c) = clock();
         let first = Journal::begin(Some(d.clone()), "1", c);
         first.reach(Stage::WindowRenderer);
-        // the second copy's scan (its own marker can't be made here: one process, one id)
+        // the second copy's scan
         assert!(take_leftovers(&d.join("startup")).is_empty(), "a locked marker is a start in flight");
         assert!(!markers(&d).is_empty(), "and stays");
         first.finish("finished");
         assert!(markers(&d).is_empty());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Two computers sharing a settings folder can run copies with the same process id (here: two
+    /// journals in one process). The second start's marker is a new file: it neither empties the
+    /// first one's marker nor takes it over, and its scan leaves the first's start in flight alone.
+    #[test]
+    fn a_marker_never_touches_another_copys_with_the_same_process_id() {
+        let d = dir("same-pid");
+        let (_, c) = clock();
+        let first = Journal::begin(Some(d.clone()), "1", c);
+        first.reach(Stage::OpeningLibrary);
+        let (_, c) = clock();
+        let second = Journal::begin(Some(d.clone()), "1", c);
+        second.reach(Stage::Settings);
+        let mine = |j: &Journal| j.marker().as_ref().map(|m| m.path.clone()).unwrap();
+        assert_ne!(mine(&first), mine(&second), "each start has its own marker");
+        let text = std::fs::read_to_string(mine(&first)).unwrap();
+        assert!(text.contains(&format!("stage {}", Stage::OpeningLibrary.key())), "the first start's stage is still there");
+        assert!(take_leftovers(&d.join("startup")).is_empty(), "both are starts in flight");
+        assert_eq!(markers(&d).len(), 2);
+        first.finish("finished");
+        second.finish("finished");
+        assert!(markers(&d).is_empty(), "no staging file is left behind either");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A copy between creating its marker and locking it has only a `.new` file: a scan at that
+    /// moment leaves it alone. One a copy died with long ago is cleared.
+    #[test]
+    fn an_unlocked_marker_being_made_is_not_scanned() {
+        let d = dir("staging");
+        let folder = d.join("startup");
+        std::fs::create_dir_all(&folder).unwrap();
+        let fresh = folder.join("1-a.new");
+        std::fs::write(&fresh, "").unwrap();
+        let stale = folder.join("2-b.new");
+        let old = std::fs::File::create(&stale).unwrap();
+        old.set_modified(std::time::SystemTime::now() - Duration::from_secs(3600)).unwrap();
+        drop(old);
+        assert!(take_leftovers(&folder).is_empty());
+        assert!(fresh.exists(), "a marker being made is not touched");
+        assert!(!stale.exists(), "a long-dead copy's staging file is cleared");
         let _ = std::fs::remove_dir_all(&d);
     }
 

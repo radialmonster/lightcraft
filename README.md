@@ -539,9 +539,10 @@ directive ending in `*` covers every target starting with it, as in `lightcraft*
 too, and in `lightcraft-panics.log` in the settings folder; runs with `--memory` or `LIGHTCRAFT_NO_PREFS` report
 them on standard error only. The logger is `apps/lightcraft/src/logging.rs`. Each start logs the stages it reaches
 (reading the settings, starting the window's renderer, opening the library, setting up the window, the first frame,
-restoring the last view) and keeps the current one in `startup/<process id>.marker` in the settings folder until
-startup has finished; the next launch logs a start that never finished and the stage it stopped at, and a start
-still going after 10, 30 and 120 s of running time logs its stage (`apps/lightcraft/src/startup_stages.rs`).
+restoring the last view) and keeps the current one in a marker in `startup/` in the settings folder until startup
+has finished (the first view's own pictures are in, or the user does anything); the next launch logs a start that
+never finished and the stage it stopped at, and a start still going after 10, 30 and 120 s of running time logs its
+stage (`apps/lightcraft/src/startup_stages.rs`).
 
 The web build needs the `wasm32-unknown-unknown` target and the matching `wasm-bindgen` CLI
 (`cargo xtask web` prints the exact install command); see [docs/web.md](docs/web.md).
