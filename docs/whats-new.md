@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Thumbnail cache folder per library
+- The thumbnail cache can now live outside the library (issue #903): Settings ▸ Performance ▸ Preview cache ▸ Choose
+  Folder…, saved with the library. Use it when the library sits on a network share or a slow disk and the grid waits
+  on it. Use Library Folder goes back to `thumbs` in the library.
+- The new folder is used at once. Thumbnails already cached can be left where they are, or moved or deleted in the
+  background, with a row in the activity stack that can stop it. If the chosen folder is missing when the library
+  opens, LightCraft says so and keeps thumbnails in memory only; nothing is written to the library's drive instead.
+- Automation and the command line use `library.thumbnailCacheLocation {path?, reset?, existing?: move|leave|discard,
+  wait?}`. The web version keeps its thumbnails in the browser and has no such setting.
+
 ### Imported virtual copies keep their own keywords and caption
 - File ▸ Import Lightroom Catalog… no longer gives a virtual copy its original's keywords or caption when the copy
   has none of its own in Lightroom. Such a copy showed up under keywords it never had, in filters, smart albums and
