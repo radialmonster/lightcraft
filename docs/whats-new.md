@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### The log says how far a start got
+- When LightCraft closes or stops responding while it is still starting, the log now says what it was doing: reading
+  the settings, starting the window, opening the library, drawing the first frame or restoring the last view. The next
+  start writes which step an unfinished start stopped at, and a start that takes unusually long notes its step in the
+  log while it waits (part of issue #260).
+
 ### Imported virtual copies keep their own keywords and caption
 - File ▸ Import Lightroom Catalog… no longer gives a virtual copy its original's keywords or caption when the copy
   has none of its own in Lightroom. Such a copy showed up under keywords it never had, in filters, smart albums and
