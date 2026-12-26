@@ -435,3 +435,10 @@ Pull request #6977, next step, as FIX.md says (neighbour list and half-right-fix
 Compile the Windows branch: `rustup target add x86_64-pc-windows-gnu` and `cargo check --target x86_64-pc-windows-gnu -p lightcraft-catalog` (and -p lightcraft-engine if its dependencies check there); say what worked.
 Run the look_profiles, lut_profiles, dcp and safe_file tests, fmt, clippy -D warnings, the wasm check.
 Report: the reply lines of report-6977-d5 (corrected where this changes them) and one REVIEW line for both commits together, the PR body sentences for the final state, checks run and not run.
+
+## 6935-d3
+Pull request #6935, next step, as FIX.md says (neighbour list and half-right-fix tests included). Exception to the header: new branch claude/6935-d3 = claude/6935-d2 (e11e3a007) plus ONE commit (run the tests before the first push so one commit is enough); no merge of main. Report claude/report-6935-d3. Read claude/report-6935-d2-review and claude/report-6935-d2.
+1. Its finding 1 at the root: one rule in DiskCache for "the chosen folder isn't there", used by every place that lists, counts, prunes, clears or stores a total (list them all in the report), so a missing folder is never remembered as empty. Clear Cache says that the chosen folder wasn't available instead of reporting success, on every surface (GUI, CLI, MCP, control channel), and still clears what it can.
+2. Its three nits: a shard with an unreadable identity is counted and settled as a failure with its reason, not as shared; "In use" says the folder isn't available instead of "Counting…" for ever; the test hook stays out of release builds if the crates' existing test features make that simple, else say why not.
+Its out-of-scope follow-ups stay follow-ups. Run the preview lib tests, the engine and ui-egui tests filtered as in the two reports, fmt, clippy -D warnings for all three crates, the wasm check.
+Report: all nine thread reply lines and one REVIEW line for the final state, the two corrected PR body paragraphs in their final form, checks run and not run.
