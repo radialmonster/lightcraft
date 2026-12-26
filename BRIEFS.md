@@ -340,3 +340,12 @@ Review claude/6852-r2 at 354adbd86 (one commit, process 38), for #6852; the revi
 
 ## review-6901-r2
 Review claude/6901-r2 at fb5009d51 (one commit), for #6901; the review before is claude/report-6901-review, PR text in claude/report-6901-r2. Findings settled, nothing new: above all restart loops, what each platform's exit does with unsaved work and the library lock, and the macOS-only code, which was never compiled: read it line by line for compile errors (type-check for an Apple target if the toolchain allows). Report claude/report-6901-r2-review.
+
+## 5352-r2
+claude/5352-fix (7c703ff74) got a review: REPORT.md on claude/report-5352-review. New branch claude/5352-r2, ONE commit on current upstream/main, settling its findings and nits: a file counts as taken only once its import has committed; a probe failure is only remembered in the session; records are not dropped or made invalid by one partial listing, a dropped share or a coarse file time. A photo must never be passed over for good without having been imported; when in doubt, look at it again. Keep it as small as that allows. Report claude/report-5352-r2 with the corrected PR title and body.
+
+## 6117-r2
+claude/6117-fix (a47c08a9d) got a review: REPORT.md on claude/report-6117-review. New branch claude/6117-r2, ONE commit on current upstream/main, settling it along the reviewer's root-cause fix: paint goes into the user's last brush as on main, erases over later shapes go to a single trailing stroke-made Subtract brush, and paint over an erased spot gives it back, still limited by the user's Intersect and Subtract shapes; the number of components stays bounded. Tests for Intersect and Subtract shapes after the brush, and for many alternating strokes. If a simpler rule passes all of this, take it. Keep it easy to merge with our open PR #5582. Report claude/report-6117-r2 with the corrected PR title and body.
+
+## review-6980-r1
+Short review of the ONE commit bbd5c8202..5247b539e on claude/6980-r1, a round of corrections on our open draft PR #6980; report of the round: claude/report-6980-r1. Report claude/report-6980-r1-review.
