@@ -551,3 +551,9 @@ PR #5582 round (threads/5582.md, see "PR round"). claude/5582-r1 (c685e6148; rep
 
 ## review-6977-6988
 Two reviews in one lane, each with its own verdict, both done by 11:20 UTC. (a) claude/6988-c1 at 3b225e90f, one commit on PR #6988's head 90bccfa3b; claude/report-6988-c1, threads/6988.md. (b) claude/6977-r3 at 5f27f88d2 (PR #6977): its last two rounds, i.e. the diff from the PR's head to it; claude/report-6977-r3, claude/report-6977-r2, threads/6977.md. Above all: no profile copy that saved preferences name is ever removed, a caller that treated the error as failure still sees one, the toast says everything once. Report claude/report-6977-6988-review.
+
+## 6942-c3
+PR #6942 round (threads/6942.md). claude/6942-r1 (e41627351; report-6942-r1) got a review: REPORT.md on claude/report-6942-c1-review, one minor finding and nits. New branch claude/6942-c3: e41627351 plus ONE commit settling the finding (count the whole image's coefficients for a progressive frame, no file that opens today refused; the decoder query itself is a craft-libs follow-up) and nits 1 and 2. Report claude/report-6942-c3 with one reply line per thread (still true), PR body changes.
+
+## 7012-7013
+Two rounds in one lane (see "PR round"), separate branches and reports: PR #7012 (threads/7012.md; branch claude/7012-c1, report claude/report-7012-c1): identify the held lock itself, not the folder or a copied note (the nit in claude/report-2683-6262-review says how on Unix), and close the two transition windows; keep it small, a refusal must never block or deadlock. Then PR #7013 (threads/7013.md; branch claude/7013-c1, report claude/report-7013-c1): check the claim against the code first (which shoulder each process renders); current processes and legacy ones each keep their own shoulder.
