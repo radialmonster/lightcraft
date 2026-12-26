@@ -73,6 +73,51 @@ fn prefix_of(elements: &[Element], at: usize, uri: &str) -> Option<String> {
     None
 }
 
+/// The start tag at `lt` in `text`: its name, its attributes with the byte ranges of their values, where it ends (the
+/// byte of its `/>` or `>`) and whether it is empty (`/>`).
+type StartTag = (String, Vec<(String, (usize, usize))>, usize, bool);
+
+fn start_tag(text: &str, lt: usize) -> Option<StartTag> {
+    let mut k = lt + 1;
+    let name_len = text.get(k..)?.find(|c: char| c.is_ascii_whitespace() || c == '/' || c == '>')?;
+    let name = text.get(k..k + name_len)?.to_string();
+    if name.is_empty() {
+        return None;
+    }
+    k += name_len;
+    let mut raw: Vec<(String, (usize, usize))> = Vec::new();
+    loop {
+        let tail = text.get(k..)?;
+        let ws = tail.len() - tail.trim_start().len();
+        k += ws;
+        let tail = text.get(k..)?;
+        if tail.starts_with("/>") {
+            return Some((name, raw, k, true));
+        }
+        if tail.starts_with('>') {
+            return Some((name, raw, k, false));
+        }
+        if ws == 0 {
+            return None;
+        }
+        let eq = tail.find('=')?;
+        let attr = tail.get(..eq)?.trim_end();
+        if attr.is_empty() || attr.contains(|c: char| c.is_ascii_whitespace() || c == '<' || c == '>' || c == '/') {
+            return None;
+        }
+        k += eq + 1;
+        let tail = text.get(k..)?;
+        k += tail.len() - tail.trim_start().len();
+        let quote = text.get(k..)?.chars().next().filter(|q| *q == '"' || *q == '\'')?;
+        let len = text.get(k + 1..)?.find(quote)?;
+        if text.get(k + 1..k + 1 + len)?.contains('<') {
+            return None;
+        }
+        raw.push((attr.to_string(), (k + 1, k + 1 + len)));
+        k += len + 2;
+    }
+}
+
 /// The elements of `text`, in document order, or `None` when it isn't well-formed as far as this reader goes.
 fn elements(text: &str) -> Option<Vec<Element>> {
     let mut out: Vec<Element> = Vec::new();
@@ -115,45 +160,7 @@ fn elements(text: &str) -> Option<Vec<Element>> {
             i = lt + 2 + gt + 1;
             continue;
         }
-        // a start tag: its name, then attributes up to `>` or `/>`
-        let mut k = lt + 1;
-        let name_len = text.get(k..)?.find(|c: char| c.is_ascii_whitespace() || c == '/' || c == '>')?;
-        let name = text.get(k..k + name_len)?.to_string();
-        if name.is_empty() {
-            return None;
-        }
-        k += name_len;
-        let mut raw: Vec<(String, (usize, usize))> = Vec::new();
-        let (head_end, empty) = loop {
-            let tail = text.get(k..)?;
-            let ws = tail.len() - tail.trim_start().len();
-            k += ws;
-            let tail = text.get(k..)?;
-            if tail.starts_with("/>") {
-                break (k, true);
-            }
-            if tail.starts_with('>') {
-                break (k, false);
-            }
-            if ws == 0 {
-                return None;
-            }
-            let eq = tail.find('=')?;
-            let attr = tail.get(..eq)?.trim_end();
-            if attr.is_empty() || attr.contains(|c: char| c.is_ascii_whitespace() || c == '<' || c == '>' || c == '/') {
-                return None;
-            }
-            k += eq + 1;
-            let tail = text.get(k..)?;
-            k += tail.len() - tail.trim_start().len();
-            let quote = text.get(k..)?.chars().next().filter(|q| *q == '"' || *q == '\'')?;
-            let len = text.get(k + 1..)?.find(quote)?;
-            if text.get(k + 1..k + 1 + len)?.contains('<') {
-                return None;
-            }
-            raw.push((attr.to_string(), (k + 1, k + 1 + len)));
-            k += len + 2;
-        };
+        let (name, raw, head_end, empty) = start_tag(text, lt)?;
         let index = out.len();
         let parent = open.last().map(|(p, _)| *p);
         let decls: Vec<(String, String)> = raw
