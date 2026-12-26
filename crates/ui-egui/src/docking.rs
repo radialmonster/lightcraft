@@ -1737,8 +1737,9 @@ pub fn show(app: &mut crate::LightcraftApp, ui: &mut egui::Ui) {
             crate::state::ViewMode::People => crate::panels::people::show(app, ui),
             crate::state::ViewMode::Map => crate::panels::map::show(app, ui),
         });
-        // every view has asked for its pictures by now, or needs none (issue #260)
-        if !app.drawing_offscreen {
+        // every view has asked for its pictures by now, or needs none (issue #260); the People
+        // view's unnamed faces are not asked for until their first order is in
+        if !app.drawing_offscreen && !crate::panels::people::holds_back_faces(app) {
             app.renderer.note_view_drawn(ui.ctx(), view.response.rect);
         }
     }

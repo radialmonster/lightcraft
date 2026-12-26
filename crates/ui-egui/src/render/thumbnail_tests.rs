@@ -3803,6 +3803,29 @@ fn the_first_view_waits_for_its_own_pictures_not_background_work() {
     assert_eq!(app.renderer.first_view_waiting(), Some(0), "the view is restored");
 }
 
+/// Issue #260: a renderer that starts over (here a new screen profile, which arrives from a worker
+/// after the first frame) drops every request; until the view is drawn again and asks anew, it is
+/// not a view whose pictures are all in.
+#[test]
+fn a_renderer_reset_is_not_the_first_view_restored() {
+    let (mut app, work, ctx) = fixture();
+    app.renderer.note_view_drawn(&ctx, ctx.content_rect());
+    request(&mut app);
+    assert!(app.renderer.first_view_waiting().is_some_and(|n| n > 0), "a cell waits for its picture");
+    let p3 =
+        lightcraft_engine::display::Display::from_bytes("p3.icc", &lightcraft_codecs::icc::write_named(lightcraft_codecs::NamedSpace::DisplayP3))
+            .unwrap();
+    app.renderer.set_display(Some(Arc::new(p3)));
+    assert_eq!(app.renderer.first_view_waiting(), None, "nothing asked for since the reset is not nothing needed");
+
+    app.renderer.note_view_drawn(&ctx, ctx.content_rect());
+    request(&mut app);
+    assert!(app.renderer.first_view_waiting().is_some_and(|n| n > 0), "drawn again, the view waits for its picture");
+    let (slot, j) = take_job(&work);
+    finish(&mut app, &work, &ctx, slot, j.run());
+    assert_eq!(app.renderer.first_view_waiting(), Some(0), "and is restored once it comes in");
+}
+
 /// Issue #260: a thumbnail with no picture yet is waited for whoever asked for it and at whatever
 /// priority (a cell drawn by a second caller can leave a lower one recorded), and so are variant
 /// pictures, such as the People view's faces.

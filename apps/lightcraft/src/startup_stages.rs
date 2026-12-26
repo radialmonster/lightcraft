@@ -31,7 +31,9 @@
 //!   process does not count as a slow start.
 //! - **Best effort:** no settings folder (`--memory`, `LIGHTCRAFT_NO_PREFS`) or one that can't be
 //!   written: the stages still go to the log, without a marker. The marker holds the version,
-//!   process id, stage and time since launch; never a path or a library name.
+//!   process id, stage and the time since launch it was last written (on entering the stage, then
+//!   at each of the watchdog's marks, so a start that hung shows roughly how long); never a path
+//!   or a library name.
 
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{Read, Seek, Write};
@@ -142,7 +144,9 @@ impl Leftover {
             Ok(stage) => stage.describe().to_owned(),
             Err(key) => format!("at a stage this version doesn't know ({key})"),
         };
-        let after = self.after.map(|a| format!(", {:.1} s after it was launched", a.as_secs_f64())).unwrap_or_default();
+        // the time the stage was last written (on entry, then at the watchdog's marks): the start
+        // stopped at or after it, never before
+        let after = self.after.map(|a| format!(", last recorded {:.1} s after it was launched", a.as_secs_f64())).unwrap_or_default();
         format!("startup: an earlier start of LightCraft{version} did not finish: it stopped while {stage}{after}")
     }
 }
@@ -176,8 +180,9 @@ struct State {
 struct Marker {
     file: File,
     path: PathBuf,
-    /// The stage last written: a stage written late by another thread never rewinds it.
-    written: Option<Stage>,
+    /// The stage last written and its time: a stage or a time written late by another thread
+    /// never rewinds it.
+    written: Option<(Stage, Duration)>,
 }
 
 impl Journal {
@@ -241,12 +246,14 @@ impl Journal {
         true
     }
 
-    /// Write `stage` to the marker unless it holds that stage or a later one already.
+    /// Write `stage`, at `after` the launch, to the marker unless it holds a later stage, or the
+    /// same one at the same time or later, already. The watchdog rewrites the current stage at its
+    /// marks, so the marker of a start that hangs in one stage tells how long it lasted.
     fn write_marker(&self, stage: Stage, after: Duration) {
         let mut marker = self.marker();
-        // (gone: startup finished meanwhile; written further: a later stage got here first)
-        let Some(m) = marker.as_mut().filter(|m| m.written.is_none_or(|w| w < stage)) else { return };
-        m.written = Some(stage);
+        // (gone: startup finished meanwhile; written further: a later stage or time got here first)
+        let Some(m) = marker.as_mut().filter(|m| m.written.is_none_or(|w| w < (stage, after))) else { return };
+        m.written = Some((stage, after));
         let text = marker_text(&self.version, std::process::id(), stage, after);
         // no sync: the page cache outlives a process that dies; only the OS going down loses it
         if let Err(e) = m.file.set_len(0).and_then(|()| m.file.rewind()).and_then(|()| m.file.write_all(text.as_bytes())) {
@@ -327,8 +334,8 @@ impl Journal {
         }
     }
 
-    /// The watchdog's line for `slow`, and the stage written to the marker (a stage reached
-    /// quietly is written once it has lasted). `false`, with nothing logged: startup is over. The
+    /// The watchdog's line for `slow`, and the stage written to the marker with the time now (a
+    /// stage reached quietly is written once it has lasted; one written already gets a later time). `false`, with nothing logged: startup is over. The
     /// check and the line are under the state lock, which [`Self::finish`] logs its end under too,
     /// so a "still …" line never follows the end.
     fn report(&self, slow: &SlowStart) -> bool {
@@ -591,6 +598,34 @@ mod tests {
         if let Some(m) = journal.marker.into_inner().unwrap() {
             m.file.unlock().unwrap();
         }
+    }
+
+    /// A start that hangs in one stage and is then ended: the watchdog rewrites the marker at its
+    /// marks, so the next launch gives a time well after the stage began, and words it as when the
+    /// stage was last recorded, not as the moment the start stopped.
+    #[test]
+    fn a_hung_start_reports_when_its_stage_was_last_recorded() {
+        let d = dir("hung");
+        let (ms, c) = clock();
+        let journal = Journal::begin(Some(d.clone()), "1", c);
+        let entered = Duration::from_millis(600);
+        ms.store(600, Ordering::Relaxed);
+        journal.reach(Stage::OpeningLibrary);
+        // a minute later, the watchdog at one of its marks
+        ms.store(60_000, Ordering::Relaxed);
+        let slow = SlowStart { running: Duration::from_secs(60), paused: Duration::ZERO };
+        assert!(journal.report(&slow));
+        // a stale write of the same stage at an earlier time never rewinds the marker
+        journal.write_marker(Stage::OpeningLibrary, entered);
+        die(journal);
+
+        let left = take_leftovers(&d.join("startup"));
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].stage, Ok(Stage::OpeningLibrary));
+        assert!(left[0].after.is_some_and(|a| a > entered * 10), "the hang's length shows: {:?}", left[0].after);
+        let message = left[0].message();
+        assert!(message.contains("last recorded"), "the time is when the stage was last recorded: {message}");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// A start that died leaves the stage it was at; the next launch reads that stage and

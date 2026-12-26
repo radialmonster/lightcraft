@@ -1957,6 +1957,9 @@ impl Renderer {
         self.ahead_thumbnails.clear();
         self.ahead_fallback.clear();
         self.pending.clear();
+        // nothing is asked for now, and that is not nothing needed: the view asks again when it is
+        // next drawn (a screen profile that arrives after the first frame must not end startup)
+        self.view_drawn = false;
         self.queue.clear();
         self.free_natives();
     }

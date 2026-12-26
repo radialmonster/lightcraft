@@ -260,13 +260,22 @@ impl eframe::App for App {
         self.0.drain_ui_completions(ctx);
         #[cfg(target_os = "macos")]
         {
-            let menu_quit = self.4.as_mut().is_some_and(|menu| menu.update(&mut self.0, ctx));
+            let menu = self.4.as_mut().map(|menu| menu.update(&mut self.0, ctx)).unwrap_or_default();
+            let menu_quit = menu.quit;
             let finder_quit = self.2.as_mut().is_some_and(|window| window.finder.update(&mut self.0, ctx, menu_quit));
             if (menu_quit || finder_quit) && self.0.may_close_after_saving_edits(ctx) {
                 // AppKit may already be terminating. Save through the normal exit path
                 // before ending the process instead of closing the viewport (#444).
                 eframe::App::on_exit(self, None);
                 std::process::exit(0);
+            }
+            // menu bar clicks and shortcuts never reach egui's input: they are the user working too
+            if menu.chosen
+                && let Some(startup) = self.2.as_ref().and_then(|window| window.startup.as_ref())
+                && !startup.finished()
+                && let Some(how) = startup_end(self.0.renderer.first_view_waiting(), true)
+            {
+                startup.finish(how);
             }
         }
         note_for_restart(self);
