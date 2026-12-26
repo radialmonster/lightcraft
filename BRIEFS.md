@@ -644,3 +644,6 @@ Two small PR rounds, verify each thread first, one commit each, no full suites. 
 
 ## 6941-c2
 PR #6941, two threads (threads/6941.md): claude/6941-c2 on the PR head 6af9d32a4, one commit, report claude/report-6941-c2, reply lines "PRRT_x: text". The infrared state reaches the import's DNG colour tags; an older conversion that holds the neutral fallback still verifies (the full comparison stays). Tests for both. Push by 12:12 UTC.
+
+## review-5352-r2
+Review claude/5352-r2 at 846826ea8 (one commit on upstream/main) for #5352; claude/report-5352-r2 (PR text), the review before is claude/report-5352-review. Each earlier finding settled, nothing new: no photo is ever skipped that was never imported, no deleted photo comes back, prefs.json stays small and is never lost. By reading plus the auto_import tests only. Exception to the header: report claude/report-5352-r2-review, verdict by 12:28 UTC.
