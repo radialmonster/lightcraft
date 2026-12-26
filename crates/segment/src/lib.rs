@@ -10,7 +10,7 @@
 //!
 //! On a Mac where candle's Metal backend can run ([`metal_usable`]) the model runs on the GPU through Metal
 //! ([`Sam3::load`]). Elsewhere candle runs on the CPU, and the backbone, most of the work, can run outside candle on an accelerator, with
-//! the two necks after it ([`BackboneAccel`]: `lightcraft-gpu`'s wgpu kernels on Vulkan / DX12, loaded with
+//! the two necks after it ([`BackboneAccel`]: `lightcraft-gpu`'s wgpu kernels on Vulkan / DX12 / Metal, loaded with
 //! [`Sam3::load_accelerated`]); when that can't be built or fails on a photo, the candle backbone
 //! takes over ([`Sam3::backbone_fallback`] says why; not while the app is closing: [`BackboneAccel::closing`]).
 //! The accelerator can also run the text detector's DETR encoder (else, or once it fails, candle does:

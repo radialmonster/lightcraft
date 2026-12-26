@@ -424,9 +424,8 @@ wait and return the result (when built with the `sam` feature; the default CLI h
   encoded photo; the session sends it jobs and receives results over channels, never holding a
   lock the model holds. Each job runs under `catch_unwind`: a panic inside candle becomes an
   error and the model is reloaded on the next request; busy counters are reset by drop guards.
-- GPU fallback (issue #1974): a job that fails on the GPU (a panic or a candle error, e.g. an
-  AMD GPU in an Intel Mac whose Metal compiler crashes on a matmul kernel) frees the model and runs
-  once more on the CPU. If that works, the model stays on the CPU until LightCraft restarts and
+- GPU fallback (issue #1974): a job that fails on the GPU (a panic or a candle error in a Metal
+  kernel on an Apple silicon Mac) frees the model and runs once more on the CPU. If that works, the model stays on the CPU until LightCraft restarts and
   the user is told once ("The GPU couldn't run the AI mask model…"); if the CPU fails too, the
   error is reported and the next job tries the GPU again. Missing or damaged model files and
   remote-worker errors are not retried. `LIGHTCRAFT_GPU=0` or `LIGHTCRAFT_GPU_BACKEND=off` keep

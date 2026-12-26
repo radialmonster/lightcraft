@@ -264,6 +264,16 @@ impl Segmenter {
     /// Whether this build can compute AI masks at all.
     pub const AVAILABLE: bool = cfg!(feature = "sam");
 
+    /// Whether Automatic runs the model through candle's Metal backend, on a Mac that can
+    /// (`lightcraft_segment::metal_usable`): there the GPU preference doesn't move it. Elsewhere, Macs included, it
+    /// runs as on Linux and Windows, where turning off the GPU preference puts it on the CPU.
+    pub fn candle_on_metal() -> bool {
+        #[cfg(feature = "sam")]
+        return lightcraft_segment::GPU_BUILD && lightcraft_segment::metal_usable().is_ok();
+        #[cfg(not(feature = "sam"))]
+        false
+    }
+
     /// Where SAM 3 runs: the user's choice.
     pub fn run_on(&self) -> RunOn {
         self.run_on
