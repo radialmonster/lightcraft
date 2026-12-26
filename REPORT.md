@@ -1,6 +1,6 @@
 Review of claude/6933-c1 at 983c8d601 (one commit on PR #6933 head d7d399eb4), against claude/report-6933-c1 and threads/6933.md. Reviewer did not write the change; nothing on the branch was changed.
 
-Verdict: CLEAN (interim: ui-egui test run still in progress, see Checks)
+Verdict: CLEAN
 
 Findings
 None that block.
@@ -20,7 +20,7 @@ Out-of-scope follow-ups
 - trim_when_idle (render.rs:3042) only runs with nothing pending. A variant job that can't start while the window is hidden now stays pending (before, it was dropped after 2 polls), so idle trims wait until it runs. Workers keep running while hidden, so this only delays; no concrete stuck case found.
 
 Checks
-Ran (RUST_TEST_THREADS=2): cargo fmt --all --check: clean. cargo test -p lightcraft --bins startup_stages: 14 passed (incl. files_the_journal_did_not_make_are_left_alone).
-Still running at interim push: cargo test -p lightcraft-ui-egui --lib filtered on variant, face, first_view, people, thumbnail_memory.
-Not run (yet): reverted-fix runs of the two new tests, clippy -D warnings, wasm check, full ui-egui suite (memory), cargo xtask ci.
+Ran (RUST_TEST_THREADS=2): cargo fmt --all --check: clean. cargo test -p lightcraft --bins startup_stages: 14 passed. cargo test -p lightcraft-ui-egui --lib filtered on variant, face, first_view, people, thumbnail_memory: 131 passed. cargo clippy -p lightcraft-ui-egui -p lightcraft --lib --bins -D warnings: clean.
+Reverted-fix runs: render.rs back at the PR head d7d399eb4 -> a_queued_face_outlasts_hidden_ticks_and_holds_startup_open fails ("the face is still asked for after hidden ticks", thumbnail_tests.rs:3851). take_leftovers back to the extension-only checks -> files_the_journal_did_not_make_are_left_alone fails (startup_stages.rs:698). Both pass with the fix. Both tests use their own fixture/temp folder (tag + pid), no shared globals, so no race at 2 threads.
+Not run: clippy --all-targets, wasm check (render.rs is shared code but the change has no target-specific parts), full ui-egui suite (memory), cargo xtask ci.
 Hygiene: no CRLF, no scratch files, no unrelated changes, no other vendors' names in the diff or commit message.
