@@ -635,3 +635,6 @@ Three PR rounds, small, in this order, each its own branch and report, one commi
 
 ## review-5837-r2
 Review claude/5837-r2 at 4ab29ff4e (one commit on upstream/main) for #5713 and part of #5837; claude/report-5837-r2 (PR text), the review before is claude/report-5837-review. Findings settled, nothing new; above all keyboard use of the grid (Tab in and out, no active photo, empty grid, hidden rows, selection of several, other views that share the cell) and the accessibility tree. Report claude/report-5837-r2-review, verdict by 12:10 UTC.
+
+## review-6209-r2
+Review claude/6209-r2 at c711098a2 (one commit on upstream/main) for #6209; claude/report-6209-r2 (PR text), the review before is claude/report-6209-review. The two findings settled and nothing new: above all what the relaxed stale-result guard now lets land (targets deleted, trashed, relinked, hidden by a library switch; a second paste; Auto Sync), and undo/redo counters. No full suites. Report claude/report-6209-r2-review, verdict by 12:10 UTC.
