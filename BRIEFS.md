@@ -557,3 +557,9 @@ PR #6942 round (threads/6942.md). claude/6942-r1 (e41627351; report-6942-r1) got
 
 ## 7012-7013
 Two rounds in one lane (see "PR round"), separate branches and reports: PR #7012 (threads/7012.md; branch claude/7012-c1, report claude/report-7012-c1): identify the held lock itself, not the folder or a copied note (the nit in claude/report-2683-6262-review says how on Unix), and close the two transition windows; keep it small, a refusal must never block or deadlock. Then PR #7013 (threads/7013.md; branch claude/7013-c1, report claude/report-7013-c1): check the claim against the code first (which shoulder each process renders); current processes and legacy ones each keep their own shoulder.
+
+## 7005-c2
+PR #7005 has four new threads by wanikhawar (threads/7005.md, see "PR round"). claude/7005-c1 (23dc7b624; report-7005-c1) settles the two CodeRabbit ones and, it seems, two of the new ones (Auto Sync receivers, mask.applyEffect): check. New branch claude/7005-c2: 23dc7b624 plus ONE commit for the rest (a mask or component deleted and made anew under the same id inside one interaction; redo over a preview that isn't in place) and any fault you find in c1. Prefer one rule checked against the real endpoints of the step over more flags. Report claude/report-7005-c2 with one reply line for all six threads and the body change.
+
+## review-6935-c1
+Review claude/6935-c1 at c6776caa5 (one commit on PR #6935's head 27642f4c7); claude/report-6935-c1, threads/6935.md. Above all: no thumbnail or other file is ever lost or deleted from a folder not chosen, a gate or probe never hangs the app or the quit, cost of decoding copies in a large move. Report claude/report-6935-c1-review, done by 11:20 UTC.
