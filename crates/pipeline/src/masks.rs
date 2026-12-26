@@ -420,7 +420,7 @@ pub fn alpha_key(m: &Mask, keys: AlphaKeys, ev: f32) -> u64 {
     // each component's op, invert and shape, as `evaluate_one` reads them (not its name)
     components.len().hash(&mut h);
     for c in components {
-        let MaskComponent { name: _, op, invert, shape } = c;
+        let MaskComponent { name: _, from_stroke: _, op, invert, shape } = c;
         (std::mem::discriminant(op), invert).hash(&mut h);
         hash_shape(shape, &mut h);
     }

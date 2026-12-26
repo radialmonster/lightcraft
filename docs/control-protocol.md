@@ -301,6 +301,13 @@ painting on the current mask. `{"new": true}` creates a separate brush mask; `{"
 `{"op": "subtract"}` appends a brush component to the selected mask. Creating either starts in
 paint mode with the overlay visible. Brush Erase (or Alt while painting) removes strokes' coverage
 within that brush component; it is distinct from subtracting the component from the whole mask.
+`mask.brushStroke` paints into the mask's last brush you made, as sent, so Intersect and Subtract shapes added after
+it keep limiting the paint (a stroke into a Subtract brush subtracts, and an erase there gives the spot back). An
+erase only takes that brush's own paint, so when a gradient, object or other shape was added after the brush, the
+erase goes into a Subtract brush at the end of the mask instead, painted with the stroke, and the erased spot becomes
+unselected whatever lies under it. Later erases go into the same brush while it is the last component, and a paint
+stroke also goes into it as an erase, so painting over an erased spot selects it again (still limited by your
+Intersect and Subtract shapes). Picking that brush's operation or inverting it (`mask.component`) makes it yours.
 `tool.linear` and `tool.radial` place a gradient at once and reply with `mask.add`'s result (`activeMask`), as
 before. With `{"draw": true}` they instead pick the gradient for drawing, as a click on its tile in Create New
 Mask does: nothing is made until a drag on the photo draws it (from the press to the release), and `{"draw": true,

@@ -124,6 +124,7 @@ fn add_sam_subject(s: &mut Session, kind: &str, p: &Value, into: Option<(u32, Ma
     // (not inverted while it waits: an inverted empty component would select the whole photo;
     // the result sets it)
     let waiting = MaskComponent {
+        from_stroke: false,
         name: None,
         op: into.map_or(MaskOp::Add, |(_, op)| op),
         invert: false,
@@ -396,7 +397,7 @@ pub fn specs() -> Vec<CommandSpec> {
                     masks.push(Mask {
                         id: next,
                         name: name.unwrap_or_else(|| format!("Mask {next}")),
-                        components: vec![MaskComponent { name: None, op: MaskOp::Add, invert: false, shape }],
+                        components: vec![MaskComponent { from_stroke: false, name: None, op: MaskOp::Add, invert: false, shape }],
                         adjust,
                         ..Default::default()
                     });
@@ -437,7 +438,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 let mut comp = 0;
                 let out = masks_edit(s, "mask.addComponent", "Edit Mask", |masks, _| {
                     let i = find(masks, mid, "mask.addComponent")?;
-                    masks[i].components.push(MaskComponent { name: None, op, invert: bool_or(p, "invert", false), shape });
+                    masks[i].components.push(MaskComponent { from_stroke: false, name: None, op, invert: bool_or(p, "invert", false), shape });
                     comp = masks[i].components.len() - 1;
                     Ok(())
                 })?;
@@ -449,7 +450,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Brush Stroke",
             [],
             None,
-            "{id?: maskId, points: [[x,y],…] normalized, size?: fraction of long edge (0.03), feather?, flow?, density?, erase?: bool, autoMask?: bool, pressure?: [p,…] pen pressure 0..1 per point (scales each dab's size and flow; omitted: full), connect?: bool — start from the last point of the mask's last stroke (⇧-click), size / feather / flow tapering from that stroke's to these, continue?: bool — the stroke being painted, sent again as it grows: it replaces the mask's last stroke, so its effect shows while painting, interaction?: number} → {activeMask, connected, appliedMasks, maxMasks} (as mask.add)",
+            "{id?: maskId, points: [[x,y],…] normalized, size?: fraction of long edge (0.03), feather?, flow?, density?, erase?: bool, autoMask?: bool, pressure?: [p,…] pen pressure 0..1 per point (scales each dab's size and flow; omitted: full), connect?: bool — start from the last point of the mask's last stroke (⇧-click), size / feather / flow tapering from that stroke's to these, continue?: bool — the stroke being painted, sent again as it grows: it replaces the mask's last stroke, so its effect shows while painting, interaction?: number} → {activeMask, connected, appliedMasks, maxMasks} (as mask.add). Paint goes into the mask's last brush you made; an erase over shapes added after it goes into a Subtract brush at the end of the mask, which later paint gives back",
             has_active,
             |s, p| {
                 let pts: Vec<Point> = p
@@ -487,42 +488,55 @@ pub fn specs() -> Vec<CommandSpec> {
                         }
                     };
                     let m = &mut masks[i];
-                    if let Some(MaskComponent { shape: MaskShape::Brush { strokes }, .. }) =
-                        m.components.iter_mut().rev().find(|c| matches!(c.shape, MaskShape::Brush { .. }))
-                    {
-                        // the previous stroke's end and its brush values (not its points)
-                        let anchor = strokes.last().filter(|_| connect).and_then(|l| {
-                            Some((
-                                *l.points.last()?,
-                                BrushStroke {
-                                    points: Vec::new(),
-                                    size: l.size,
-                                    feather: l.feather,
-                                    flow: l.flow,
-                                    // the pressure the last dab was painted with, when the stroke recorded any
-                                    pressure: if l.pressure.is_empty() { Vec::new() } else { vec![l.pressure_at(l.points.len().saturating_sub(1))] },
-                                    ..BrushStroke::default()
-                                },
-                            ))
-                        });
-                        match anchor {
-                            Some((from, last)) => {
-                                strokes.extend(connected_strokes(from, &last, stroke));
-                                connected = true;
-                            }
-                            // the stroke being painted, sent again as it grew: it replaces itself
-                            None => match strokes.last_mut() {
-                                Some(last) if again => *last = stroke,
-                                _ => strokes.push(stroke),
+                    // the previous stroke's end and its brush values (not its points), also when this stroke
+                    // starts a brush of its own: the line starts where the last stroke ended
+                    let anchor = m.last_brush_stroke().filter(|_| connect).and_then(|l| {
+                        Some((
+                            *l.points.last()?,
+                            BrushStroke {
+                                points: Vec::new(),
+                                size: l.size,
+                                feather: l.feather,
+                                flow: l.flow,
+                                // the pressure the last dab was painted with, when the stroke recorded any
+                                pressure: if l.pressure.is_empty() { Vec::new() } else { vec![l.pressure_at(l.points.len().saturating_sub(1))] },
+                                ..BrushStroke::default()
                             },
+                        ))
+                    });
+                    let erase = stroke.erase;
+                    connected = anchor.is_some();
+                    let list = match &anchor {
+                        Some((from, last)) => connected_strokes(*from, last, stroke),
+                        None => vec![stroke],
+                    };
+                    let stored = |erase: bool| list.iter().map(move |s| BrushStroke { erase, ..s.clone() });
+                    // the stroke being painted, sent again as it grew, replaces itself in each brush it went into
+                    let put = |c: Option<&mut MaskComponent>, erase: bool| {
+                        if let Some(MaskComponent { shape: MaskShape::Brush { strokes }, .. }) = c {
+                            match (strokes.last_mut(), stored(erase).next_back()) {
+                                (Some(last), Some(s)) if again && !connected => *last = s,
+                                _ => strokes.extend(stored(erase)),
+                            }
                         }
-                    } else {
-                        m.components.push(MaskComponent {
-                            name: None,
-                            op: MaskOp::Add,
-                            invert: false,
-                            shape: MaskShape::Brush { strokes: vec![stroke] },
-                        });
+                    };
+                    // paint goes into the user's last brush, and gives back spots erased after it; an erase goes
+                    // into the last component, or into a Subtract brush it starts there when a shape follows the
+                    // brush (an erase in an earlier brush leaves a later gradient or object selected)
+                    match m.brush_for_stroke(erase) {
+                        Some((k, as_erase)) => {
+                            if !erase {
+                                for j in m.erases_after(k) {
+                                    put(m.components.get_mut(j), true);
+                                }
+                            }
+                            put(m.components.get_mut(k), as_erase);
+                        }
+                        None => {
+                            let (op, as_erase, from_stroke) = m.new_stroke_brush(erase);
+                            let strokes = stored(as_erase).collect();
+                            m.components.push(MaskComponent { from_stroke, name: None, op, invert: false, shape: MaskShape::Brush { strokes } });
+                        }
                     }
                     Ok(())
                 })?;
@@ -1107,11 +1121,22 @@ pub fn specs() -> Vec<CommandSpec> {
                     let comps = &mut masks[i].components;
                     let comp = comps.get_mut(k).ok_or_else(|| bad(c, "no such component"))?;
                     match action.as_str() {
-                        "invert" => comp.invert = !comp.invert,
+                        // choosing an erase brush's inversion or operation makes it the user's (`Mask::brush_for_stroke`)
+                        "invert" => {
+                            comp.invert = !comp.invert;
+                            comp.from_stroke = false;
+                        }
                         "rename" => comp.name = str_param(p, "name").map(str::trim).filter(|n| !n.is_empty()).map(str::to_string),
-                        "op" => comp.op = op.ok_or_else(|| bad(c, "missing op"))?,
+                        "op" => {
+                            let op = op.ok_or_else(|| bad(c, "missing op"))?;
+                            if comp.op != op {
+                                comp.op = op;
+                                comp.from_stroke = false;
+                            }
+                        }
                         "duplicate" => {
-                            let copy = comp.clone();
+                            // a copy is the user's: later erases don't go into it
+                            let copy = MaskComponent { from_stroke: false, ..comp.clone() };
                             comps.insert(k + 1, copy);
                         }
                         _ => {

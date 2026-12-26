@@ -2492,7 +2492,13 @@ mod tests {
                 .enumerate()
                 .map(|(id, strokes)| Mask {
                     id: id as u32,
-                    components: vec![MaskComponent { name: None, op: MaskOp::Add, invert: false, shape: MaskShape::Brush { strokes } }],
+                    components: vec![MaskComponent {
+                        from_stroke: false,
+                        name: None,
+                        op: MaskOp::Add,
+                        invert: false,
+                        shape: MaskShape::Brush { strokes },
+                    }],
                     ..Default::default()
                 })
                 .collect(),
@@ -2551,7 +2557,7 @@ mod tests {
             let visible = Mask {
                 id: 1,
                 invert: invert_mask,
-                components: vec![MaskComponent { name: None, op: MaskOp::Add, invert: invert_component, shape }],
+                components: vec![MaskComponent { from_stroke: false, name: None, op: MaskOp::Add, invert: invert_component, shape }],
                 ..Default::default()
             };
             let hidden = Mask { id: 2, visible: false, refine, ..visible.clone() };
@@ -2730,7 +2736,8 @@ mod tests {
         }
 
         let shape = MaskShape::LuminanceRange { lo: 0.2, hi: 0.8, lo_feather: 0.1, hi_feather: 0.1 };
-        let mut mask = Mask { components: vec![MaskComponent { name: None, op: MaskOp::Add, invert: false, shape }], ..Mask::default() };
+        let mut mask =
+            Mask { components: vec![MaskComponent { from_stroke: false, name: None, op: MaskOp::Add, invert: false, shape }], ..Mask::default() };
         mask.adjust.lens_blur = 50.0;
         let plan = lightcraft_pipeline::plan(&src, &SourceInfo::default(), &s, &RenderRequest::fit(w, h));
         assert!(!lightcraft_pipeline::lens_blur::needs_image(&plan, None), "a fixed focus needs no image");

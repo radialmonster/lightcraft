@@ -24,6 +24,13 @@
   its catalog, DNGs copied at about 24 MB/s, byte-identical, with the camera's capture times. iPhones work the same
   way: unlock the phone (and tap Trust the first time); LightCraft waits up to 30 s for it.
 
+### Erasing over mask shapes added after the brush
+- Erasing over a gradient, radial or object you added to a mask after its brush now unselects the spot. Before, the
+  erase went into the earlier brush and could only remove that brush's own paint, so nothing changed (#6117).
+- Such erases go into one Subtract brush at the end of the mask, shown in the Masking panel's component list.
+  Painting over an erased spot selects it again; paint still goes into your brush, so Intersect and Subtract shapes
+  after it keep limiting it. Existing edits look the same.
+
 ### Move Files to Trash in the app
 - On macOS and other Unix systems, choose **Photo ▸ Move Files to Trash…** or use a photo's grid menu. The app asks
   first, then moves the files and their unshared XMP sidecars in the background. ✕ on the activity row stops after

@@ -4254,12 +4254,12 @@ fn the_sky_button_shows_the_legacy_notice_long_enough_to_read() {
 fn sam_sky_component_rows_read_sky_like_legacy_ones() {
     use crate::panels::masking::component_label;
     use lightcraft_develop::{MaskComponent, MaskOp};
-    let comp = |shape| MaskComponent { name: None, op: MaskOp::Add, invert: false, shape };
+    let comp = |shape| MaskComponent { from_stroke: false, name: None, op: MaskOp::Add, invert: false, shape };
     let prompt = |text: &str| MaskShape::Prompt { text: text.into(), seg: None, detail: vec![], edge: 0.0 };
     assert_eq!(component_label(&comp(MaskShape::Sky)), "Sky");
     assert_eq!(component_label(&comp(prompt("sky"))), "Sky");
     assert_eq!(component_label(&comp(prompt("red car"))), "“red car”");
-    let named = MaskComponent { name: Some("Clouds".into()), ..comp(prompt("sky")) };
+    let named = MaskComponent { from_stroke: false, name: Some("Clouds".into()), ..comp(prompt("sky")) };
     assert_eq!(component_label(&named), "Clouds");
 }
 
@@ -4490,7 +4490,7 @@ fn a_mask_hidden_with_o_stays_hidden_after_o_shows_another() {
 fn the_all_masks_overlay_waits_for_an_ai_selection() {
     use lightcraft_develop::{Mask, MaskComponent, MaskOp, MaskShape};
     use lightcraft_geom::Point;
-    let component = |shape| MaskComponent { name: None, op: MaskOp::Add, invert: false, shape };
+    let component = |shape| MaskComponent { from_stroke: false, name: None, op: MaskOp::Add, invert: false, shape };
     let linear = component(MaskShape::Linear { start: Point::new(0.5, 0.2), end: Point::new(0.5, 0.7) });
     let mut d = lightcraft_develop::DevelopSettings::default();
     d.masks.push(Mask { id: 1, components: vec![linear], visible: true, ..Default::default() });
@@ -4980,6 +4980,7 @@ fn legacy_subject_says_so_once_per_session() {
 fn a_sam_subject_reads_subject_and_inverted_background() {
     use lightcraft_develop::{MaskComponent, MaskOp};
     let c = |invert| MaskComponent {
+        from_stroke: false,
         name: None,
         op: MaskOp::Add,
         invert,
