@@ -11,7 +11,8 @@ fn pos(x: u32, y: u32) -> vec2<f32> {
 // P: w, h, kind, invert, affine[6], then per kind:
 //   0 linear: a.xy, d.xy, |d|²         1 radial: centre.xy, cos, sin, rx, ry, feather, invert
 //   2 luminance range: lo, hi, lo feather, hi feather, ev
-//   3 colour range: tol, gain, sample count (OkLab triples in aux)
+//   3 colour range: tol, gain, sample count (OkLab triples in aux), grain free (log_l then holds the
+//     blurred `select_lab`: process V36, `masks::color_range_grain_free`)
 //   4 brush: stroke count (stroke records + dabs in aux)
 // `masks::chromaticity` of pixel i.
 fn chroma_at(i: u32) -> vec3<f32> {
@@ -77,13 +78,16 @@ fn shape_impl(g: vec3<u32>, varying_pressure: bool) {
         let gain = pf(11u);
         let c = vec3<f32>(img[3u * i], img[3u * i + 1u], img[3u * i + 2u]) * gain;
         let lab = oklab(c / (1.0 + c));
+        let grain_free = pu(13u) != 0u;
+        var soft = lab;
+        if (grain_free) {
+            soft = vec3<f32>(log_l[3u * i], log_l[3u * i + 1u], log_l[3u * i + 2u]);
+        }
         var best = 3.402823e38;
         for (var k = 0u; k < pu(12u); k++) {
             let s = vec3<f32>(aux[3u * k], aux[3u * k + 1u], aux[3u * k + 2u]);
-            let da = lab.y - s.y;
-            let db = lab.z - s.z;
-            let dl = lab.x - s.x;
-            best = min(best, sqrt(da * da + db * db + 0.25 * (dl * dl)));
+            // the pixel as it is or without its grain, whichever is nearer
+            best = min(best, min(range_dist(lab, s), range_dist(soft, s)));
         }
         v = 1.0 - sstep(tol * 0.5, tol, best);
     } else if (kind == 4u) {
@@ -189,6 +193,27 @@ fn combine(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups)
 }
 
 // Finish mask plane P[2]: P[3] = invert, P[4] = amount (applied when ≠ 1).
+// `masks::color_range_distance`: a, b at full weight, L at a quarter.
+fn range_dist(c: vec3<f32>, s: vec3<f32>) -> f32 {
+    let d = c - s;
+    return sqrt(d.y * d.y + d.z * d.z + 0.25 * (d.x * d.x));
+}
+
+// The selection-space OkLab a colour range compares (`masks::shape_alpha_with`) → `alpha`, three
+// floats a pixel: P[0] = pixel count, P[1] = exposure gain.
+@compute @workgroup_size(256)
+fn select_lab(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let i = lin_index(g, nw);
+    if (i >= pu(0u)) {
+        return;
+    }
+    let c = vec3<f32>(img[3u * i], img[3u * i + 1u], img[3u * i + 2u]) * pf(1u);
+    let lab = oklab(c / (1.0 + c));
+    alpha[3u * i] = lab.x;
+    alpha[3u * i + 1u] = lab.y;
+    alpha[3u * i + 2u] = lab.z;
+}
+
 @compute @workgroup_size(256)
 fn finalize(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     let i = lin_index(g, nw);

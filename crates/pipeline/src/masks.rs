@@ -655,14 +655,26 @@ pub(crate) fn shape_alpha_with(
             // (a settings value built in code can skip the deserializer's cap: cost is pixels x samples)
             let samples: Vec<[f32; 3]> =
                 samples.iter().take(lightcraft_develop::MAX_COLOR_RANGE_SAMPLES).map(|s| [s[0] as f32, s[1] as f32, s[2] as f32]).collect();
-            for_rows(&mut out.data, w, |y, row| {
-                let Some(src) = img.data.get(y * w..y * w + row.len()) else { return };
-                for (v, c) in row.iter_mut().zip(src) {
-                    let lab = lightcraft_color::perceptual::oklab_from_2020(tonemap_for_select(c.map(|v| v * gain)));
-                    let d = samples.iter().map(|s| color_range_distance(lab, *s)).fold(f32::MAX, f32::min);
-                    *v = 1.0 - smooth(tol * 0.5, tol, d);
-                }
-            });
+            let select = |c: &[f32; 3]| lightcraft_color::perceptual::oklab_from_2020(tonemap_for_select(c.map(|v| v * gain)));
+            let nearest = |lab: [f32; 3]| samples.iter().map(|s| color_range_distance(lab, *s)).fold(f32::MAX, f32::min);
+            if frame.color_range_grain_free {
+                // each pixel as it is or without its grain, whichever is nearer ([`color_range_grain_free`])
+                let lab = img.map(|c| select(&c));
+                let soft = lightcraft_raster::blur::gaussian(&lab, color_range_blur(frame, w));
+                for_rows(&mut out.data, w, |y, row| {
+                    let (Some(ls), Some(ss)) = (lab.data.get(y * w..y * w + row.len()), soft.data.get(y * w..y * w + row.len())) else { return };
+                    for (v, (l, s)) in row.iter_mut().zip(ls.iter().zip(ss)) {
+                        *v = 1.0 - smooth(tol * 0.5, tol, nearest(*l).min(nearest(*s)));
+                    }
+                });
+            } else {
+                for_rows(&mut out.data, w, |y, row| {
+                    let Some(src) = img.data.get(y * w..y * w + row.len()) else { return };
+                    for (v, c) in row.iter_mut().zip(src) {
+                        *v = 1.0 - smooth(tol * 0.5, tol, nearest(select(c)));
+                    }
+                });
+            }
         }
         MaskShape::Sky => {
             let (img, log_l) = guide?;
@@ -910,6 +922,28 @@ pub(crate) fn color_range_distance(a: [f32; 3], b: [f32; 3]) -> f32 {
 pub fn color_range_tolerance(refine: f64) -> f32 {
     0.015 + 0.06 * (refine / 100.0).clamp(0.0, 1.0) as f32
 }
+
+/// Whether a Color Range judges each pixel as it is or without its grain, whichever is nearer to a sample
+/// (process V36 on, issue #6693). A sample is the mean of a small render ([`crate::color_range_sample`]), where the
+/// grain of a scan or a high-ISO photo has averaged out; compared one by one, larger outputs hold pixels that are
+/// less averaged, and their grain leaves the tolerance: a flat area came out speckled at 1:1 and an export selected
+/// about half of what the preview showed. The photo without its grain ([`color_range_blur`]) is the same at every
+/// output size, so a preview, a zoomed view and an export select the same areas; the pixel as it is still counts, so
+/// nothing thin (a twig, a letter) that the blur would wash out is selected less than before. V1 to V31 compare each
+/// output pixel alone.
+pub fn color_range_grain_free(s: &lightcraft_develop::DevelopSettings) -> bool {
+    s.process.process() >= lightcraft_develop::Process::V36
+}
+
+/// Sigma, in output pixels, of the blur that takes the grain out of the photo for a Color Range
+/// ([`color_range_grain_free`]; the GPU's `masks` takes it too): 3 px of a view 2560 px across the photo's long edge,
+/// so it follows the photo, not the output size or the crop. It averages selection-space OkLab, the colours a sample
+/// holds: averaged in linear light, the skewed grain of a converted negative moves the mean with the output size.
+pub fn color_range_blur(frame: &Frame, w: usize) -> f32 {
+    COLOR_RANGE_BLUR * frame_px(frame, w)
+}
+
+const COLOR_RANGE_BLUR: f32 = 3.0 / 2560.0;
 
 /// A brush stroke resolved to output pixels: dab centres (spacing r/4 along the path), radius,
 /// hard-core radius, flow and density (0..1), and whether it erases.

@@ -2294,6 +2294,8 @@ fn masks(
             let mut aux: Vec<f32> = Vec::new();
             let mut shape_kernel = "shape";
             let mut own: Option<Buf> = None;
+            // a colour range's photo without its grain (`masks::color_range_grain_free`), read as `log_l`
+            let mut soft: Option<Buf> = None;
             let kind = match &comp.shape {
                 MaskShape::Linear { .. } | MaskShape::Radial { .. } if warped => None,
                 MaskShape::Linear { start, end } => {
@@ -2318,8 +2320,13 @@ fn masks(
                     let tol = lightcraft_pipeline::masks::color_range_tolerance(*refine);
                     // at most the CPU's samples (`MAX_COLOR_RANGE_SAMPLES`): cost is pixels x samples
                     let samples = samples.iter().take(lightcraft_develop::MAX_COLOR_RANGE_SAMPLES);
-                    p.extend([tol.to_bits(), ev.exp2().to_bits(), samples.len() as u32]);
+                    p.extend([tol.to_bits(), ev.exp2().to_bits(), samples.len() as u32, frame.color_range_grain_free as u32]);
                     aux.extend(samples.flat_map(|s| s.map(|v| v as f32)));
+                    if frame.color_range_grain_free {
+                        let lab = cx.gpu.buffer(3 * n);
+                        cx.run("select_lab", &[n as u32, ev.exp2().to_bits()], &[Some(lin), None, None, Some(&comp_plane), Some(&lab)], groups1(n));
+                        soft = Some(gaussian(cx, &lab, w, h, 3, lightcraft_pipeline::masks::color_range_blur(frame, w)));
+                    }
                     Some(3)
                 }
                 MaskShape::Brush { strokes } => {
@@ -2380,7 +2387,8 @@ fn masks(
                 Some(k) => {
                     p[2] = k;
                     let aux = (!aux.is_empty()).then(|| cx.gpu.upload(&aux));
-                    cx.run(shape_kernel, &p, &[Some(lin), Some(&prep.log_l), aux.as_ref(), Some(&comp_plane), Some(&alpha)], groups2(w, h, [16, 16]));
+                    let l = soft.as_ref().unwrap_or(&prep.log_l);
+                    cx.run(shape_kernel, &p, &[Some(lin), Some(l), aux.as_ref(), Some(&comp_plane), Some(&alpha)], groups2(w, h, [16, 16]));
                     None
                 }
                 None => {

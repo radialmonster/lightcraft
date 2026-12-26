@@ -4,6 +4,7 @@
 //! threads would change, and `tests/display.rs` and `tests/window_pending.rs` adopt (or wait for) the
 //! window's device, once per process. `tests/fallback.rs` observes the process-wide fallback reason.
 
+mod color_range_grain;
 mod equivalence;
 #[cfg(not(target_arch = "wasm32"))]
 mod gpu_probe;

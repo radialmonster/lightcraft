@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Color Range masks select the same areas at every size (process 36)
+- On a grainy photo (a film scan, a high-ISO raw) a Color Range mask no longer comes out speckled when you zoom to
+  1:1, and an export selects what the preview shows instead of as little as half of it (#6693). This is rendering
+  process 36: photos you already edited keep their look until you choose Photo ▸ Update to Current Process. After
+  the update, a Color Range on a grainy photo can select more than it did, mostly in full-size exports.
+
 ### Move Files to Trash in the app
 - On macOS and other Unix systems, choose **Photo ▸ Move Files to Trash…** or use a photo's grid menu. The app asks
   first, then moves the files and their unshared XMP sidecars in the background. ✕ on the activity row stops after
