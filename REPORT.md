@@ -33,3 +33,137 @@ Batch 1 triage against upstream main c652b3c11. No "Fixes #N" commit on main ref
 
 RANK: #5116 slow, #5184 other
 
+Triage batch 2 against upstream main c652b3c11 (paths relative to the checkout).
+
+#5207 JPEG fit decodes never use DCT scaling — FIXED (partly, by decision)
+  evidence: 2ef119c3d "Reduce peak memory for small JPEG previews (#5207)", first in v0.24.0. crates/codecs/src/jpeg.rs:103-152 decode_for_fit uses craft_jpeg::decode_reduced for 12-bit frames only; 8-bit stays a full decode on purpose (the doc comment at jpeg.rs:103-107 says the coefficient-buffered path slowed ordinary previews), and srgb8_fit (jpeg.rs:605) still decodes in full. Rows are now linearized during resampling, so no full Rgb32f is built.
+  comment: "Fit decodes now use the reduced IDCT for 12-bit JPEGs and no longer build a full-size float image, which cuts peak memory (in v0.24.0). 8-bit files still decode at full size because the scaled decoder measured slower for ordinary previews; reopen if you have numbers that say otherwise."
+
+#5234 JPEG export black in a phone app's story editor — STILL (unconfirmed)
+  where: crates/engine/src/export/encoding.rs:171 and :285 | cause: unproven. Exports are baseline 4:4:4 (S444 unless a size limit is set) through craft_jpeg::encode_baseline (crates/codecs/src/encode.rs:118). The suspect is the third-party decoder's handling of 4:4:4; metadata and quality were already ruled out | size: S if 4:4:4 is the cause (default to 4:2:0, or offer a choice) | fix: confirm on a device, then change the subsampling default or expose it | test: export with defaults, parse the SOF0 sampling factors, assert Y is 2x2 and Cb/Cr are 1x1 | needs: hardware (Android + that app)
+
+#5294 100% CPU when idle on an old GPU / Linux Mint — STILL (unconfirmed)
+  where: apps/lightcraft/src/window_gpu.rs:1-16 (renderer chain DX12→Vulkan→GL→glow) | cause: unproven. A GeForce 9500 GT has no DX12 or Vulkan, so the window may land on a software adapter (WARP / llvmpipe) that redraws on the CPU. The Linux Mint comment may instead be startup preview building; v0.24.0 paces that (89a79522e, #5904) | size: M | fix: log the chosen adapter; if it is a software adapter, prefer glow and avoid continuous repaints | test: none possible without the device | needs: hardware (and a log naming the renderer)
+
+#5322 X-T2 RAF grainier in red areas than another program — SKIP: render-fidelity comparison with no develop settings recorded; needs the RAF and the settings (noise-reduction defaults are a product decision).
+
+#5324 Lens Blur per-photo fields under Auto Sync, presets and copy — SKIP: multi-item design follow-up with open maintainer decisions. Item 1 is still true: json_delta at crates/engine/src/lib.rs:3790 walks only the new side's keys, so a move back to a default is never carried.
+
+#5340 Preset "Update with Current Settings" turns a partial preset into a full group — STILL
+  where: crates/engine/src/cmd/develop.rs:2102-2116 (the None branch copies whole top-level keys of to_json_for_merge) | cause: keeps only the preset's top-level group keys, then stores the current group in full, so {"light":{"exposure":..}} becomes the whole light group | size: M | fix: refresh only the leaves the preset stored, or use the proposed "groups" field (a format change) | test: preset {"light":{"exposure":0.5}}, set exposure 1 and contrast 20, run preset.update {id}; assert light.exposure == 1 and light has no contrast key | needs: maintainer decision (the reporter's comment asks about the format change)
+
+#5349 Selection membership is a linear scan per cell — STILL
+  where: crates/engine/src/view.rs:115 (Selection::contains = ids.contains), used by state_of at view.rs:103 per grid/filmstrip cell | cause: Vec scan, so select-all in a 20k library costs O(cells × selection) per frame | size: S | fix: a HashSet beside ids, kept in step by every mutator (or rebuilt on the selection revision) | test: after select_all/toggle/remove sequences, assert state_of over all ids matches the Vec answer, and that contains on a 20k selection does no per-call scan (counter or timing bound) | needs: none
+
+#5350 CPU Gaussian vertical box pass re-primes per 32-row band — FIXED (UNSURE: core ask declined)
+  evidence: PR #5646 (merge 56edb9d53; c24ce2f03, 6cfea254b), first in v0.24.0. crates/raster/src/blur.rs:154-158: priming is vectorized, but each band still re-primes 2r+1 rows to stay bit-identical, as the doc comment says on purpose.
+  comment: "#5646 vectorized the vertical pass's edge priming in v0.24.0. Each 32-row band still re-primes its window on purpose, so results stay bit-identical and drift stays bounded (see the note on box_v), so this can close unless someone finds a bit-exact way to avoid it."
+
+#5352 Auto Import rescans at every launch and re-imports deleted photos — STILL
+  where: crates/engine/src/cmd/library/specs.rs:1813-1838 (known = catalog paths; auto_import_seen at crates/engine/src/lib.rs:929 is memory-only) | cause: the tried sources are never persisted. With copy, sources are never "known", so every launch probes them again. With add, "onDeleted":"skip" (specs.rs:1846) covers only photos still in Recently Deleted, so a photo removed by Empty Recently Deleted comes back | size: M | fix: persist the tried sources (path, size, mtime) with the library and keep a path index rather than rebuilding known each scan | test: add-mode auto import of a file, delete it and empty Recently Deleted, reopen the session on the same catalog, scan → imported is empty | needs: none
+
+#5353 Import with Move re-reads every moved file on the UI thread — STILL
+  where: crates/engine/src/import/commit.rs:1170 (finish_moves inside commit_batch), :1313 backup_intact, :1321 import_move::finish → same_bytes (crates/engine/src/import_move.rs:459). Called on the UI thread from crates/ui-egui/src/dialogs/import/task.rs:535 | cause: byte-for-byte compares of source, destination and backup run inside the commit on the UI thread | size: M | fix: return the source removal as a worker job, like ImportCleanup::job (commit.rs:371), and post the moved/kept report back | test: commit_batch with Move; assert the sources still exist when it returns and the job does their removal; the moved/kept report is unchanged | needs: none
+
+#5354 Import review allocates per candidate every frame — STILL
+  where: crates/ui-egui/src/dialogs/import/body.rs:211-212 (dup_counts and selected_paths().len(), which clones every path), :244 file_types (a String per candidate via file_type, crates/ui-egui/src/dialogs/import.rs:164), plus type_checked per type at import.rs:265 | cause: summaries are recomputed by walking and allocating every candidate each frame | size: S | fix: count instead of collecting paths, and cache counts and types by a dialog generation bumped on check changes | test: after checking a type, assert the counts and types match a fresh recompute, and that a second frame with no change calls file_type zero times (counter) | needs: none
+
+#5375 Zoomed renders pick spot sources on every render — STILL
+  where: crates/pipeline/src/lib.rs:681-687 (plan_with builds a SourceProxy and picks for every spot with source_offset None on each windowed render) | cause: no memo, and Fill spots (which ignore the offset) are not skipped | size: S (skip Fill) / M (memo by source, framing and spot) | fix: skip Fill spots; cache picks per (source key, frame, spot) | test: windowed plan with only Fill spots builds no SourceProxy (counter); two windowed plans with an auto-source Heal spot pick once and give the same offsets | same cause: — (the remaining CPU cost is #1145 and #4498) | needs: none
+
+#5453 Window size and maximized state not restored on Fedora KDE — STILL (unconfirmed)
+  where: crates/ui-egui/src/window_place.rs:110-126 (maximized taken from info.maximized), apps/lightcraft/src/prefs.rs:33-41 | cause: unproven. The code remembers the size and zoomed state (position is left to the system by design), so either KDE/winit never reports maximized or ui.json isn't written at exit | size: M | fix: reproduce on KDE (Wayland and XWayland); check what ui.json "window" holds after a maximized quit | test: WindowWatch fed a maximized Seen then closed → as_remembered gives with_maximized(true) | needs: hardware (Linux KDE)
+
+#5458 Arrow keys adjust the last slider instead of moving to the next photo — FIXED
+  evidence: d4f0724db "Develop: Left and Right step through photos with a slider focused" (PR #6503), crates/ui-egui/src/panels/edit/value_keys.rs:186-226, test crates/ui-egui/src/headless/tests.rs:4500; first in v0.24.0
+  comment: "Since v0.24.0, Left and Right move to the previous or next photo even after you've adjusted a slider; Up and Down still nudge the focused slider. Please reopen if the arrow keys still resize the side panel for you."
+
+#5476 Whole-frame measurement caches keyed by a 512-pixel fingerprint — SKIP: refactor proposal or epic, explicitly unclaimed and open for anyone.
+
+#5490 Russian UI partly in English — SKIP: translation coverage; the strings are only in screenshots (not opened), so it needs a list of untranslated strings or a catalogue audit.
+
+#5523 R5 CR3 opens at 5464×6830 instead of 8192×5464 — STILL (unconfirmed)
+  where: crop comes from the external craft-raw decoder (RawImage.crop, crates/raw/src/bridge.rs:69) | cause: unproven. 5464×6830 is exactly 4:5, so the camera was probably set to a 4:5 aspect and its crop is applied as a hard crop rather than as an editable default crop | size: M | fix: apply a camera aspect crop as the photo's default Crop that the user can reset | test: a CR3 with aspect crop metadata decodes at full sensor size, and the develop default crop is 4:5 | needs: sample file (the reporter's link has expired)
+
+#5561 Canon 80D CR2 colours off, cyan highlights — STILL (unconfirmed)
+  where: unknown (raw white level, highlight handling or 80D colour data) | cause: cyan highlights suggest a white or saturation level set too high for this model, so clipped channels go unbalanced | size: M | fix: check the 80D white level and highlight reconstruction against the sample | test: per-model clipped patch decodes neutral (R≈G≈B) | needs: sample file (the reporter linked one; not opened here)
+
+#5564 Text field drops the next typing after the app sets its value while focused — STILL
+  where: crates/ui-egui/src/widgets/text_field.rs:372 wraps craft::ui::text::TextField (craft-libs), and the workaround remains in the test at crates/ui-egui/src/tests/masking.rs:2394 (ends the edit with Return) | cause: the framework field keeps its own edit buffer and only resyncs with the bound value on the next edit, so the first keystroke after an external set is applied to the stale buffer | size: M (likely a craft-libs change) | fix: when the bound value changes while focused, reset the field's buffer and caret before applying input | test: headless: focus the field, have the app set the bound value, type " 8"; assert the setting is value+" 8" without Return | needs: none
+
+#5579 Can't import from Canon EOS 70D — SKIP: needs reporter info (version, OS, how they import, the error shown).
+
+#5584 Permanently deleted Local photos reappear — COVERED
+  evidence: claimed by wanikhawar (live). The "0" count is fixed by 96ad37f14 (PR #5688), first in v0.24.0. The Trash stack is merged (1d6054452, PR #2943, unreleased), but photo.deletePermanently (crates/engine/src/cmd/library/specs.rs:1026) still leaves the file, so wiring Local's delete to Trash is pending.
+
+#5585 "Looking up lens profiles" activity never ends (macOS Intel) — SKIP: needs reporter info (library size and location, whether the progress moves, a log). The lookup was reworked after 0.22.0 (crates/ui-egui/src/lens_db.rs; 0a6fd0626 in v0.24.0), so ask them to retry on v0.24.0.
+
+RANK: #5353 slow, #5375 slow, #5349 slow, #5354 slow, #5352 other, #5564 other
+
+#6322 Desktop: pause speculative work / release cold caches when minimized — FIXED (partial)
+  evidence: f7cc9daab (PR #6357) defers automatic preview prep while hidden; 17ee174ec (PR #6507) reclaim_cold_caches_when_hidden at crates/ui-egui/src/app/frame.rs:318,325-365 (once per hide, re-armed on restore, keeps active/compare/second-window photos); first in v0.24.0. The "pressure while hidden" part is not in frame.rs and waits on the shared policy in #2785.
+  comment: "While the window is hidden, LightCraft now holds off automatic preview preparation and frees cold decoded photos and unused thumbnails once, re-arming when the window comes back (in v0.24.0). Reacting to system memory pressure while hidden is still tracked with the shared policy in #2785."
+
+#6356 8-bit RGB TIFF shows red/cyan cast, 16-bit fine — SKIP: needs sample file. crates/codecs/src/tiff_codec.rs:12-60 has no 8-bit-only path (U8 and U16 go to the same finish()); the decode is in the external craft-image-codecs, so the cause can't be found without the reporter's file.
+
+#6363 Bind slider drag ownership to the interaction serial — COVERED
+  live claim by yoriswind ("working on the remaining checks"). The serial is already in InteractionOwner (state.rs:1616-1631, 7e1b0fa6a, in v0.24.0). Still open: a failed begin leaves dragging_interaction None and owns_live() (sliders.rs:65-66, is_none_or) then lets release/cancel end someone else's interaction. Stale updates also call set() without an ownership check (sliders.rs:37-39).
+
+#6365 Counters not updating (Recently Deleted stays 0) — FIXED
+  evidence: 96ad37f14 (PR #5688), test crates/ui-egui/src/caches.rs:1168; first in v0.24.0. An issue comment already says it is fixed (this is #5584).
+  comment: "Photos deleted while browsing a folder under Local now count in Recently Deleted. The fix is in v0.24.0. Folders under Local show no counts on purpose, because they list the files on disk, not photos in the library."
+
+#6366 Color NR drag: precompute noise model, fuse nrcj_dh+nrcj_dv — STILL
+  where: crates/gpu/src/render.rs:1007-1013 (colour_noise model built inside the first draft render), render.rs:2073-2075 + ctx.rs:87-88 (separate nrcj_dh / nrcj_dv passes) | cause: the first draft at a new size pays the ~31 ms whole-frame CPU noise model, and each diffusion iteration makes two full-frame passes | size: M | fix: the reporter's bit-exact patch (prewarm_noise into GpuStages keyed by source+noise_key on a background thread after settle; fused nrcj_dhv), rebased onto black_key
+  test: render with the prewarmed model is byte-identical to the self-computed one, and the computed-models counter stays flat; fused vs two-pass output is bit-identical on a noise frame with NaN/flat bands | same cause: — | needs: none (reporter offers a PR)
+
+#6406 Nikon D70 NEFs (2005) shown green, some — SKIP: needs sample file. The D70 has a colour entry (crates/raw/src/spectral_table.rs:256), and the raw decode/WB read is in external craft-libs. Only some files are affected, so the reporter's files are needed.
+
+#6407 Clicking LightCraft twice in launcher opens two copies, one errors — SKIP: by design today. The second copy is refused by the library lock (crates/catalog/src/lock.rs:114, "This library is already open in …"). Making a second launch focus the first window (single instance) is a product decision.
+
+#6495 Lens profile selection doesn't stick — SKIP: needs reporter info. An issue comment asked 3 questions with no reply. The likely cause (#5950, raw under Local) is fixed by b157c98cd (PR #6005), in v0.24.0. Press-drag-release in the Select popup (lens_profile_picker.rs:59-71) is in external craft-libs and can't be checked here.
+
+#6603 Watermark makes bottom of Export dialog unreachable — FIXED
+  evidence: ecef2b27c (PR #5754) watermark_preview measure pass at crates/ui-egui/src/dialogs/export.rs:113-124, plus cc641acea (PR #6675) row min height at dialogs/export/core.rs:26-33; test tests/dialog_fit.rs:81; first in v0.24.0. An issue comment already says it is fixed (#5663).
+  comment: "The Export dialog now reserves room for the watermark preview and its rows' full height, so it scrolls to the last row with a watermark on. This came after 0.23.0 and is in v0.24.0."
+
+#6617 >8,192-photo edit that changes no file forces full walk + file check — STILL
+  where: crates/catalog/src/lib.rs:901-904 (floor raised past MAX_TOUCHED=8192 regardless of aspects), lib.rs:925-927 remembers_photos; crates/ui-egui/src/missing_count.rs:119-122 forget(); caches.rs:739 files_unchecked | cause: the change log has one floor for every aspect, so a large ratings batch looks like "unknown changes" and forces a full re-walk | size: M | fix: keep a floor per aspect (or a "only READS-irrelevant aspects dropped" flag) so photos_changed_since(rev, READS) stays Some | test: rate 8,193 photos in one batch, then MissingCount::update returns lost=false and files_unchecked stays false | same cause: — | needs: maintainer decision (change-log design)
+
+#6666 PR #5646 says Fixes #5350 but large-radius priming unchanged — STILL
+  where: crates/raster/src/blur.rs:70 (BAND=32), blur.rs:177-202 (each band primes all 2r+1 rows) | cause: re-priming every 32 rows is kept on purpose for bit-identity and drift bounds, so cost is still ~(2r+1)/32 extra row passes per band at r≈119 | size: M | fix: reopen/keep #5350, then prime a band by sliding from the previous band's sum (or use a larger band with compensated sums), within a tolerance policy | test: count row additions per box_v call at r=119 against h+2r+1 bound; outputs within tolerance of the reference | same cause: #5350 | needs: maintainer decision (bit-identity vs speed). PR #5646 merged (56edb9d53, in v0.24.0) with Fixes #5350, so #5350 may need reopening.
+
+#6691 Painting re-rasterizes all strokes; >4,096 dabs falls to CPU — STILL
+  where: crates/gpu/src/render.rs:2163 (MAX_DABS=4096), render.rs:2330-2340 (whole mask > MAX_DABS → None → CPU), brush dabs rebuilt for every stroke each render | cause: no per-brush kept coverage, and a hard per-mask dab cap instead of split dispatches | size: L | fix: the reporter's patch rebased over #1147/#6394 (keep "all strokes" and "all but last" planes per brush+size in GpuStages, multi-dispatch past 4,096 dabs, cap by dabs×bbox work) | test: growing stroke rasterizes 1 stroke per render (counter); 30-stroke mask stays on GPU and is byte-identical to a fresh render | same cause: #4828 (possibly) | needs: none (reporter offers a PR)
+
+#6693 Color Range masks speckled on grain; export selects ~half of preview — STILL
+  where: crates/pipeline/src/masks.rs:652-664 (per-pixel OkLab distance against samples), GPU twin render.rs:2318-2323 / mask.wgsl kind 3 | cause: each output pixel is compared alone, so grain at larger output sizes falls outside the tolerance and preview and export disagree | size: M | fix: take min distance of the pixel and of a grain-free OkLab blur (sigma 3 px per 2560 px of the photo's long edge, photo-relative) on CPU and GPU | test: planted-grain chart; mean coverage inside the sampled colour at full size ≥ 0.99 and within 0.01 of the 2560 px value; thin 6 px line still selected; CPU≈GPU | same cause: — | needs: maintainer decision (existing Color Range edits select more; process version?)
+
+#6699 Parallel-family filter drops collinear pieces of one scratch — STILL
+  where: crates/pipeline/src/film_dust.rs:1176-1185 (neighbour = midpoint within reach and angle <15°, no lateral-offset check), drop at 1188-1190 | cause: the filter never checks if a neighbour lies beside the stroke or along the same line, so a broken hair/scratch with ≥5 pieces loses its middle pieces as "parallel" | size: S | fix: count a neighbour only if its midpoint's perpendicular distance from this stroke's line > k × stroke width (k≈3, check on the evaluation set) | test: 5 collinear stroke findings are all kept and skipped.parallel==0; 5 side-by-side parallel lines are still dropped | same cause: — | needs: none (threshold to be checked against the evaluation set)
+
+#6709 Raw planned from catalog size refused mid-merge when header raises estimate — STILL
+  where: crates/engine/src/merge/plan.rs:68 (catalog sizes: samples=active=px, whole:false), merge.rs:325 (check calls holds() at fixed load.edge and errors) | cause: the plan underestimates raws whose active area is larger than the developed size, and check refuses instead of re-planning | size: M | fix: plan catalog-sized raws conservatively, or re-plan the panorama edge with the sizes seen so far before refusing | test: a cropped-mode raw whose header raises samples/active, merged under a budget that fits a smaller edge, merges instead of erroring | same cause: — | needs: maintainer decision
+
+#6744 Can't save export preset with graphical watermark — FIXED
+  evidence: PR #5754 (4a4a8ff21) measure-pass reservation at crates/ui-egui/src/dialogs/export.rs:113-124 (same for a graphic, which uses the last shown picture's height) + PR #6675 (cc641acea) at dialogs/export/core.rs:26-33; test tests/dialog_fit.rs:81 (text watermark only); first in v0.24.0. An issue comment already says it is fixed. UNSURE for the logo case, since the test uses text only.
+  comment: "The Export dialog now keeps room for the watermark preview, and its rows keep their full height, so the Save preset row can be scrolled to with a watermark on. This is in v0.24.0; please tell us if a graphic watermark still hides it there."
+
+#6747 Epic: UI responsiveness in large libraries — SKIP: epic.
+
+#6749 Automatic XMP writes and retries on the UI thread — STILL
+  where: crates/ui-egui/src/app/frame.rs:275-278 (retry_unsaved_sidecars called synchronously every 10 s), auto-write during command completion (crates/engine/src/lib.rs command end → sidecar.rs stem scan and atomic write) | cause: file I/O and the whole-catalog stem-ownership scan run on the UI thread per committed edit | size: L | fix: an ordered background writer that coalesces per photo and owns retries, an indexed stem→photos map, and flush before move/rename/quit/library switch | test: with an injected slow sidecar writer, a committed edit returns in < N ms and the final sidecar holds the latest values | same cause: — | needs: none
+
+#6751 Reuse map clusters when viewport and points unchanged — STILL
+  where: crates/ui-egui/src/panels/map.rs:798-800 (clusters_in on every frame), map.rs:1386 | cause: no cache of the last clustering result keyed by viewport, point set and pin visibility | size: S | fix: store (vp, points revision, shown filter) → Vec<Cluster> in map state and reuse it for drawing and pin_at | test: two frames with the same inputs give CLUSTER_PASSES +1, not +2; pan/zoom/filter change re-clusters and matches fresh clustering | same cause: — | needs: none
+
+#6754 Pre-fix imports keep 1691 K / −190 As Shot; WB commands before decode use it — STILL
+  where: crates/engine/src/media/quick.rs:261 (as_shot from catalog p.as_shot_wb), cmd/develop.rs:599-600, 646-647, 1050-1061 | cause: the stored As Shot is refreshed only by a decode (session.rs:991 learn_as_shot_wb), so the WB commands start from the stale tint | size: M | fix: re-probe the header for these three ARW models when there is no decoded source (and record it like learn_as_shot_wb), or one background re-probe when a catalog opens | test: a catalog photo with as_shot_wb=(1691,−190) for an affected ARW; develop.set wb.temp=5500 before decode saves tint ≈ the header's (+20) | same cause: — | needs: maintainer decision (+ sample ARW for the test)
+
+#6784 Ultra HDR JPEG gain map ignored on import — COVERED
+  live claim by alakaii ("Working on this."). On main, crates/codecs/src/gainmap.rs:11 read_jpeg exists but only tests and export call it. The JPEG decode/import never applies the gain map.
+
+#6790 Epic: reduce working RAM during zoom/view changes/AI — SKIP: epic.
+
+RANK: #6366 slow, #6691 slow, #6699 wrong-picture, #6749 slow, #6751 slow
+
