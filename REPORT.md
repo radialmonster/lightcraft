@@ -12,7 +12,7 @@ What changed
 - SCHEMA 1 -> 2 (finding 1), with a doc comment and a docs/architecture.md paragraph saying schema-1 hardware "ok" only meant the tests passed. Revision-history row added.
 - Text and Markdown summaries show the note next to the status (Markdown via cell()).
 - Fixture uses "GPU A"/"GPU B", no product names. Cost: one read of a file the run already wrote; no extra process.
-Less code than round 1: 3 files, +115/-17 (round 1: +122/-22 plus a probe run per backend).
+Less code than round 1: 3 files, +115/-18 (round 1: +122/-22 plus a probe run per backend).
 
 Tests
 - New: ci_report::tests::a_hardware_run_whose_tests_skipped_on_the_gpu_is_not_ok (expected skips and other needs stay ok; "no GPU adapter" skips make it not ok with the reason and count; a torn line makes it not ok; failure stays fail; 50 reasons of 10 000 chars give a note under 1 000 bytes; both summaries show the reason on a non-ok line).
