@@ -627,8 +627,9 @@ fn a_new_library_takes_the_catalog_develop_over_the_files_own_xmp() {
 /// whose settings came from its own file the packet's settings on the photo's import look: a slider the file's sidecar
 /// set and the packet leaves out is the file's older edit, not kept. So for a new import, a browsed record not changed
 /// since, a new record of an original whose bytes match another library photo's, and a photo an earlier row of the
-/// same file gave only metadata (a caption). Before, the packet merged onto the sidecar's settings and the file's
-/// Contrast stayed.
+/// same file gave only metadata (a caption). So too for the third row of a matching-bytes original whose second row,
+/// untouched, put it back to the state it was made with (its file's alone). Before, the packet merged onto the
+/// sidecar's settings and the file's Contrast stayed.
 #[test]
 fn a_cached_xmp_only_row_doesnt_keep_the_files_other_sliders() {
     use SqlValue::{Integer as I, Null as N, Text as T};
@@ -640,7 +641,7 @@ fn a_cached_xmp_only_row_doesnt_keep_the_files_other_sliders() {
         )
     };
     let caption_only = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:description><rdf:Alt><rdf:li xml:lang="x-default">Harbour</rdf:li></rdf:Alt></dc:description></rdf:Description></rdf:RDF></x:xmpmeta>"#;
-    for case in ["new", "browsed", "same bytes", "after a caption row"] {
+    for case in ["new", "browsed", "same bytes", "after a caption row", "same bytes, after an untouched row"] {
         let dir = std::env::temp_dir().join(format!("lightcraft-lrcat-6885-cached-{}-{}", case.replace(' ', "-"), std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("Photos")).unwrap();
@@ -657,6 +658,20 @@ fn a_cached_xmp_only_row_doesnt_keep_the_files_other_sliders() {
             tables[3].2 = vec![first, second];
             packets = vec![vec![N, I(1), T(caption_only.into())], vec![N, I(2), T(xmp(r#"crs:Exposure2012="-0.50""#))]];
         }
+        if case == "same bytes, after an untouched row" {
+            // three rows for the file: an edited packet, an untouched row, an edited packet
+            let first = tables[3].2[0].clone();
+            let (mut second, mut third) = (first.clone(), first.clone());
+            second[1] = T("fixture-image-2".into());
+            third[1] = T("fixture-image-3".into());
+            tables[3].2 = vec![first, second, third];
+            packets = vec![vec![N, I(1), T(xmp(r#"crs:Exposure2012="-0.25""#))], vec![N, I(3), T(xmp(r#"crs:Exposure2012="-0.50""#))]];
+            tables.push((
+                "Adobe_imageDevelopSettings",
+                "id_local INTEGER PRIMARY KEY, image, text, hasDevelopAdjustmentsEx",
+                vec![vec![N, I(2), T("s = { Exposure2012 = 0 }".into()), I(-1)]],
+            ));
+        }
         tables.push(("Adobe_AdditionalMetadata", "id_local INTEGER PRIMARY KEY, image, xmp", packets));
         let source = dir.join("source.lrcat");
         std::fs::write(&source, native_catalog_rows(&tables, None)).unwrap();
@@ -670,7 +685,7 @@ fn a_cached_xmp_only_row_doesnt_keep_the_files_other_sliders() {
         let earlier = match case {
             "browsed" => Some((path.clone(), true)),
             // another photo of the library with the same bytes, no sidecar of its own
-            "same bytes" => {
+            "same bytes" | "same bytes, after an untouched row" => {
                 std::fs::create_dir_all(dir.join("Other")).unwrap();
                 std::fs::write(dir.join("Other/copy.ARW"), b"original").unwrap();
                 Some((dir.join("Other/copy.ARW").to_string_lossy().to_string(), false))
@@ -687,7 +702,7 @@ fn a_cached_xmp_only_row_doesnt_keep_the_files_other_sliders() {
         let prepared = job.prepare(&AtomicBool::new(false)).unwrap();
         let r = crate::lightroom_job::commit_prepared(&mut s, prepared).unwrap().report;
         let p = s.catalog.photos().find(|p| matches!(&p.source, Source::File { path: at } if *at == path)).unwrap();
-        if case == "same bytes" {
+        if case.starts_with("same bytes") {
             assert_eq!(s.catalog.len(), 2, "{case}: a record of its own: {r}");
         }
         let look = p.import_defaults();

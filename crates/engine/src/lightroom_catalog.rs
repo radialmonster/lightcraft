@@ -1641,7 +1641,8 @@ struct XmpShape {
     file_only: bool,
 }
 
-/// Returns what the merge did, and whether the packet brought develop settings.
+/// Merges the XMP packet a catalogue row cached (`xmp`) onto `p`, as the row's [`XmpShape`] says. Returns what the merge
+/// did, and whether the packet brought develop settings.
 fn merge_catalog_xmp(
     p: &mut Photo,
     xmp: &str,
@@ -1791,12 +1792,13 @@ pub(crate) fn apply_prepared(s: &mut crate::Session, mut data: CatalogImport, co
         // settings, import look, edit time, kept profile or packet read an earlier row gave it. A later edited row
         // composes onto what the earlier rows gave it, as a library photo's rows do)
         let mut staged_record = false;
-        let mut p = if let Some((staged, was_offline)) = added.staged(existing_id, &s.catalog, &planned, src.untouched, &mut kept) {
-            offline = was_offline;
+        let mut p = if let Some(staged) = added.staged(existing_id, &s.catalog, &planned, src.untouched, &mut kept) {
+            offline = staged.offline;
             staged_record = true;
-            // (a record made from its file, which no earlier row gave settings)
-            file_only = still_file_only.contains(&staged.id);
-            staged
+            // (a record made from its file, which no earlier row gave settings; or one put back to the state it was made
+            // with, file-only as that state was)
+            file_only = staged.restored_file_only.unwrap_or_else(|| still_file_only.contains(&staged.photo.id));
+            staged.photo
         } else if let Some(id) = existing_id.and_then(|id| s.catalog.photo(id)) {
             if id.deleted {
                 in_trash.insert(id.id);
@@ -1913,7 +1915,7 @@ pub(crate) fn apply_prepared(s: &mut crate::Session, mut data: CatalogImport, co
         }
         // (a new record a later row may name too: the develop state it is made with, before any row's import look,
         // packet or settings; each row's own untouched mark decides the import look below)
-        let start = (!staged_record && repeated_paths.contains(&key(&src.path))).then(|| StartState::of(&p, kept));
+        let start = (!staged_record && repeated_paths.contains(&key(&src.path))).then(|| StartState::of(&p, kept, file_only));
         // (a record made from the catalog's row alone starts with nothing kept: what its import look keeps is this import's)
         kept |= offline_import_defaults(s, &mut p, offline && src.untouched);
         ids.insert(src.source_id, p.id);
@@ -2094,10 +2096,6 @@ fn keep_copy_master(states: &mut HashMap<i64, Photo>, copy_masters: &HashSet<i64
     }
 }
 
-/// Records a catalogue import adds (not in the library yet) that a later row naming the same file resolves to (through
-/// its path): where in the import's ops each is added, whether it was made from the catalog's row alone (offline), and
-/// the develop state it was made with ([`StartState`]). The later row composes onto the record as staged and replaces
-/// that op, as a library photo's rows compose, instead of adding another record for the file.
 /// Which photos staged for a later row of the same file still have only what their own file gave them (#3434).
 struct FileOnly;
 
@@ -2118,8 +2116,23 @@ impl FileOnly {
     }
 }
 
+/// Records a catalogue import adds (not in the library yet) that a later row naming the same file resolves to (through
+/// its path): where in the import's ops each is added, whether it was made from the catalog's row alone (offline), and
+/// the develop state it was made with ([`StartState`]). The later row composes onto the record as staged and replaces
+/// that op, as a library photo's rows compose, instead of adding another record for the file.
 #[derive(Default)]
 struct AddedRecords(HashMap<PhotoId, Added>);
+
+/// A record an earlier row added, as [`AddedRecords::staged`] gives it to a later row.
+struct Staged {
+    /// The record as staged in `planned`.
+    photo: Photo,
+    /// Whether it was made from the catalog's row alone.
+    offline: bool,
+    /// Whether its settings are only its own file's, when it was put back to the state it was made with (`None`: it
+    /// wasn't, and the earlier rows decide).
+    restored_file_only: Option<bool>,
+}
 
 /// One of [`AddedRecords`].
 struct Added {
@@ -2132,9 +2145,12 @@ struct Added {
 /// packet go on it: its settings, import look, edit time, the profile a sidecar read recorded
 /// ([`Photo::sidecar_read_profile`]) and whether it kept its own profile over one made for another camera. Every later
 /// untouched row of the same file starts from it, as a record made from that row alone would, and that row's own
-/// untouched mark decides whether the import look goes on (an edited later row composes onto the record as staged); not from what an earlier row gave the record (that row's edit time would
-/// make a later import skip the catalogue's settings, its kept profile would be counted for a record that no longer has
-/// it, and an untouched earlier row's import look would stay under an edited later row's settings).
+/// untouched mark decides whether the import look goes on (an edited later row composes onto the record as staged); not
+/// from what an earlier row gave the record (that row's edit time would make a later import skip the catalogue's
+/// settings, its kept profile would be counted for a record that no longer has it, and an untouched earlier row's import
+/// look would stay under an edited later row's settings). It also holds whether those settings are only the record's own
+/// file's (`file_only`: so for a record made from its file, not for one made from the catalog's row alone), which is
+/// what a row after the restore composes onto.
 #[derive(Clone)]
 struct StartState {
     develop: Arc<lightcraft_develop::DevelopSettings>,
@@ -2142,23 +2158,26 @@ struct StartState {
     edited: Option<String>,
     sidecar_read_profile: Option<String>,
     kept: bool,
+    file_only: bool,
 }
 
 impl StartState {
-    fn of(p: &Photo, kept: bool) -> Self {
+    fn of(p: &Photo, kept: bool, file_only: bool) -> Self {
         Self {
             develop: p.develop.clone(),
             import_look: p.import_look.clone(),
             edited: p.edited.clone(),
             sidecar_read_profile: p.sidecar_read_profile.clone(),
             kept,
+            file_only,
         }
     }
 
-    /// Puts `p` (and what it kept, `kept`) back to this state.
-    fn restore(self, p: &mut Photo, kept: &mut bool) {
+    /// Puts `p` (and what it kept, `kept`) back to this state. Returns whether its settings are then only its own file's.
+    fn restore(self, p: &mut Photo, kept: &mut bool) -> bool {
         (p.develop, p.import_look, p.edited, p.sidecar_read_profile, *kept) =
             (self.develop, self.import_look, self.edited, self.sidecar_read_profile, self.kept);
+        self.file_only
     }
 }
 
@@ -2169,9 +2188,9 @@ impl AddedRecords {
         repeated_paths.contains(&key(path)) && (existing_id.is_some() || master == 0)
     }
 
-    /// The record an earlier row added that `existing_id` (a row's lookup) names, as staged in `planned`, and whether it
-    /// was made offline. `None` for a photo in the library, or none. The record (and what it kept, `kept`) is put back
-    /// to the develop state it was made with ([`StartState`]); its metadata stays as the earlier rows composed it.
+    /// The record an earlier row added that `existing_id` (a row's lookup) names, as staged in `planned` ([`Staged`]).
+    /// `None` for a photo in the library, or none. For an untouched row the record (and what it kept, `kept`) is put
+    /// back to the develop state it was made with ([`StartState`]); its metadata stays as the earlier rows composed it.
     fn staged(
         &self,
         existing_id: Option<PhotoId>,
@@ -2179,16 +2198,14 @@ impl AddedRecords {
         planned: &HashMap<PhotoId, Photo>,
         untouched: bool,
         kept: &mut bool,
-    ) -> Option<(Photo, bool)> {
+    ) -> Option<Staged> {
         let id = existing_id.filter(|id| library.photo(*id).is_none())?;
         let added = self.0.get(&id)?;
-        let mut p = planned.get(&id)?.clone();
+        let mut photo = planned.get(&id)?.clone();
         // (an edited row composes onto what the earlier rows gave the record, as one of a library photo does, so a
         // reimport of the same catalogue gives the same record; an untouched row's develop state is its own)
-        if untouched {
-            added.start.clone().restore(&mut p, kept);
-        }
-        Some((p, added.offline))
+        let restored_file_only = untouched.then(|| added.start.clone().restore(&mut photo, kept));
+        Some(Staged { photo, offline: added.offline, restored_file_only })
     }
 
     /// Stage the new record `p`: replaces the op that added it when an earlier row did, else adds it (remembered, with
