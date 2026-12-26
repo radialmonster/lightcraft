@@ -328,3 +328,15 @@ claude/6020-fix (b949ba3ac) got a review: REPORT.md on claude/report-6020-review
 
 ## 6992-r1
 Our open draft PR #6992 (`git fetch https://github.com/storytold/lightcraft pull/6992/head`) has one CodeRabbit comment on crates/film/src/strip.rs:1025: every accepted edge has more than 65 % support, so capping each share at 0.5 before adding them makes the comparison of the 35 mm and 120 bands always a tie when both are found; compare uncapped shares, keep the confidence cap separate. Decide in the code. If real, fix it with a test failing without the fix (both bands found, the 120 one stronger), and all 35 mm cases of the existing test still crop. New branch claude/6992-r1: the PR head plus ONE commit (not rebased). Small job. Report claude/report-6992-r1 with a reply for the thread (under 60 words) and any change needed to the PR body.
+
+## 6077-r2
+claude/6077-fix (5be3bb94b) got a review: REPORT.md on claude/report-6077-review. New branch claude/6077-r2, ONE commit on current upstream/main, settling both findings and the nits: in signed mode the colour is brought into the table's space with the same luminance-preserving map the output uses, not with a clamp per channel, CPU and GPU alike; an identity table changes nothing visible (the reviewer's colours are the test). Process number 39 (32 to 38 are taken; they render as 31). If the result still differs from SDR for colours in SDR range, say so in the docs and the PR text, or stop and report if the change is no longer an improvement over process 31 overall. Report claude/report-6077-r2 with the corrected PR title and body.
+
+## review-5184
+Short review of claude/5184-fix at 752d574aa (one commit, tests only), for #5184; PR text in claude/report-5184: can the tests hang, flake under load or in parallel, or fail on Windows and macOS; is the test-only root store override impossible in a release build; are the embedded keys acceptable to the repo's rules and secret scanners. Report claude/report-5184-review.
+
+## review-6852-r2
+Review claude/6852-r2 at 354adbd86 (one commit, process 38), for #6852; the review before is claude/report-6852-review, PR text in claude/report-6852-r2. Findings settled, nothing new: above all the merge rule (hue, neighbouring tones, looks that brighten, darken, or recolour), masks and grain in both finishes, CPU against GPU against bands, memory of a full-size export, and SDR and older processes byte-identical. Report claude/report-6852-r2-review.
+
+## review-6901-r2
+Review claude/6901-r2 at fb5009d51 (one commit), for #6901; the review before is claude/report-6901-review, PR text in claude/report-6901-r2. Findings settled, nothing new: above all restart loops, what each platform's exit does with unsaved work and the library lock, and the macOS-only code, which was never compiled: read it line by line for compile errors (type-check for an Apple target if the toolchain allows). Report claude/report-6901-r2-review.
