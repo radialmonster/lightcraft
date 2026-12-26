@@ -115,6 +115,12 @@
   Both now change nothing and say why, and a new album, folder or smart album from the filter asked for inside a folder
   closes with the library it was asked in.
 
+### Dark photos keep their own shadows where the camera's curve takes over
+- A camera profile with a pooled tone curve carries a dark photo's curve on past what the camera's JPEG showed. When
+  the JPEG was much darker than that curve where it ended, the join was so steep that evening it out lifted the brightest
+  tones the JPEG did show by up to 18 levels out of 255. Those tones now stay as the JPEG showed them, and the
+  curve rises onto the camera's more gently instead (issue #6262).
+
 ### No more pink skin and neon greens from a photo with few colours
 - LightCraft learns a raw's starting colour from the JPEG the camera stored in it. An indoor flash photo that is mostly
   skin could teach it a colour that fitted the skin but turned blown skin pink and leaves neon green. Such a colour is

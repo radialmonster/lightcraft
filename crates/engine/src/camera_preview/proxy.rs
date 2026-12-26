@@ -727,9 +727,21 @@ pub(crate) fn fit_profile_tone(samples: &[([f64; 3], f64)], matrix: &Mat3) -> Op
 /// ([`CameraTone::apply`]) whose rate comes from the photo's last two knots. A dark photo's curve ends in the shadows,
 /// and that shoulder rendered it, pushed back up, 4-7 L* darker than a properly exposed photo of the same scene.
 /// `photo` unchanged when the pooled curve doesn't reach on past it.
+///
+/// The render smooths every look's curve with no pairs to weigh ([`smoothed_tone`](super::colour::smoothed_tone)), and a
+/// window around a steep segment past the photo's end can reach down into the knots its JPEG taught (issue #6262: a
+/// photo several times darker than the pooled curve at its end, faded up over 1 EV, had its last knots moved by up to
+/// 18 8-bit codes). Smoothed, the joined curve keeps the photo's own where smoothing the photo's curve alone puts it,
+/// within [`THIN_TOLERANCE`]: when the 1 EV fade does not, the shortest longer one that does, up to one that adds at
+/// most `EXTEND_FADE_ELASTICITY` to the pooled curve's log-log slope, is taken; when none does, `photo` is returned
+/// unchanged.
 pub(super) fn extend_tone(photo: &CameraTone, pooled: &CameraTone) -> CameraTone {
     /// EV over which the extension moves from the photo's level onto the pooled curve.
     const EXTEND_FADE_EV: f32 = 1.0;
+    /// Largest log-log slope the longer fade up from a photo darker than the pooled curve adds to the pooled curve's
+    /// own: under the render's bound on a camera curve (`tone::MAX_TONE_ELASTICITY`, 4) and not a narrow spike either
+    /// (`colour::MAX_SPIKE_ELASTICITY`, 1 above its neighbours).
+    const EXTEND_FADE_ELASTICITY: f32 = 1.0;
     /// Knots per EV of the extension.
     const EXTEND_KNOTS_PER_EV: f32 = 3.0;
     let (own, camera) = (photo.knots(), pooled.knots());
@@ -748,30 +760,50 @@ pub(super) fn extend_tone(photo: &CameraTone, pooled: &CameraTone) -> CameraTone
         }
         return *photo;
     };
-    if lightcraft_pipeline::profiling() {
-        eprintln!("[profile] camera look: pooled tone curve joined with {extra} knots past the photo's");
-    }
     let at_end = pooled.apply(end[0]);
     let ratio = if at_end > 0.0 && end[1] > 0.0 { end[1] / at_end } else { 1.0 };
-    let mut knots = [[0.0f32; 2]; 32];
-    let kept = 32 - extra;
-    for (knot, own) in knots.iter_mut().zip(&own) {
-        *knot = *own;
+    let joined = |fade: f32| {
+        let mut knots = [[0.0f32; 2]; 32];
+        let kept = 32 - extra;
+        for (knot, own) in knots.iter_mut().zip(&own) {
+            *knot = *own;
+        }
+        for k in 1..=extra {
+            let ev = span * k as f32 / extra as f32;
+            let x = end[0] * ev.exp2();
+            let t = (ev / fade).clamp(0.0, 1.0);
+            let w = t * t * (3.0 - 2.0 * t);
+            knots[kept + k - 1] = [x, pooled.apply(x) * ratio.powf(1.0 - w)];
+        }
+        // monotone and below white whatever the two curves do
+        let mut floor = 0.0f32;
+        for knot in &mut knots {
+            knot[1] = knot[1].max(floor).min(0.999);
+            floor = knot[1];
+        }
+        CameraTone::new(knots).and_then(|tone| tone.with_chroma(*photo.chroma()))
+    };
+    let encoded = |v: f32| v.max(0.0).powf(1.0 / 2.2);
+    let alone = super::colour::smoothed_tone(photo);
+    let keeps_own = |tone: &CameraTone| {
+        let smoothed = super::colour::smoothed_tone(tone);
+        photo.knots().iter().all(|[x, _]| (encoded(smoothed.apply(*x)) - encoded(alone.apply(*x))).abs() <= THIN_TOLERANCE)
+    };
+    // the smoothstep's steepest rate is 1.5 times its mean: rising by 1 / `ratio` over `fade` EV adds at most
+    // 1.5 log2(1 / ratio) / fade to the log-log slope
+    let longest = if ratio < 1.0 { (1.5 * (1.0 / ratio).log2() / EXTEND_FADE_ELASTICITY).max(EXTEND_FADE_EV) } else { EXTEND_FADE_EV };
+    // the shortest that keeps the photo's curve, a quarter longer at a time
+    let mut fades = (0..16).map(|k| EXTEND_FADE_EV * 1.25f32.powi(k)).take_while(|fade| *fade < longest).chain([longest]);
+    let Some((fade, tone)) = fades.find_map(|fade| joined(fade).filter(|tone| keeps_own(tone)).map(|tone| (fade, tone))) else {
+        if lightcraft_pipeline::profiling() {
+            eprintln!("[profile] camera look: smoothing the pooled join would move the photo's curve, kept as fitted");
+        }
+        return *photo;
+    };
+    if lightcraft_pipeline::profiling() {
+        eprintln!("[profile] camera look: pooled tone curve joined with {extra} knots past the photo's, over {fade:.1} EV");
     }
-    for k in 1..=extra {
-        let ev = span * k as f32 / extra as f32;
-        let x = end[0] * ev.exp2();
-        let t = (ev / EXTEND_FADE_EV).clamp(0.0, 1.0);
-        let w = t * t * (3.0 - 2.0 * t);
-        knots[kept + k - 1] = [x, pooled.apply(x) * ratio.powf(1.0 - w)];
-    }
-    // monotone and below white whatever the two curves do
-    let mut floor = 0.0f32;
-    for knot in &mut knots {
-        knot[1] = knot[1].max(floor).min(0.999);
-        floor = knot[1];
-    }
-    CameraTone::new(knots).and_then(|tone| tone.with_chroma(*photo.chroma())).unwrap_or(*photo)
+    tone
 }
 
 /// Largest change, in gamma-encoded display values (1/2.2), that thinning a photo's curve for [`extend_tone`] may make

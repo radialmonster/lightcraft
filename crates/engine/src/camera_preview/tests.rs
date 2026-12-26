@@ -5761,3 +5761,36 @@ fn unprofiled_partial_look_checks_the_subject_colour_after_fitting_chroma() {
         }
     }
 }
+
+#[test]
+fn smoothing_a_pooled_join_keeps_the_photos_own_curve() {
+    let encoded = |v: f32| v.max(0.0).powf(1.0 / 2.2);
+    // a pooled curve with a steep rise from 0.045 to 0.06 (issue #6262), and a smooth one
+    let steep = |x: f32| {
+        let (a, b, k) = (0.045f32, 0.06f32, 4.7f32);
+        camera_curve(x)
+            * if x <= a {
+                (a / b).powf(k)
+            } else if x < b {
+                (x / b).powf(k)
+            } else {
+                1.0
+            }
+    };
+    let cases = [(steep as fn(f32) -> f32, 0.04f32, [0.2f32, 0.1]), (camera_curve, 0.1, [0.3, 0.1])];
+    for (curve, end, ratios) in cases {
+        let pooled = sampled(curve, 0.0005, 0.9);
+        // a dark photo whose JPEG is several times darker than the camera's pooled curve where it ends
+        for ratio in ratios {
+            let photo = sampled(|x| ratio * curve(x), 0.0005, end);
+            let tone = extend_tone(&photo, &pooled);
+            let (smoothed, alone) = (colour::smoothed_tone(&tone), colour::smoothed_tone(&photo));
+            for [x, _] in photo.knots() {
+                let change = (encoded(smoothed.apply(*x)) - encoded(alone.apply(*x))).abs();
+                assert!(change <= THIN_TOLERANCE + 1e-5, "{ratio} {x}: {} vs {} ({change})", smoothed.apply(*x), alone.apply(*x));
+            }
+            // and still goes on up toward the pooled curve
+            assert!(smoothed.apply(0.6) > alone.apply(0.6) + 0.05, "{ratio}: {} vs {}", smoothed.apply(0.6), alone.apply(0.6));
+        }
+    }
+}
