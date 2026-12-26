@@ -659,3 +659,6 @@ claude/6077-r2 (6501a7207) got a review: claude/report-6077-r2-review, one mediu
 
 ## 5837-r3
 claude/5837-r2 (4ab29ff4e) got a review: claude/report-5837-r2-review, two findings with their fixes (hidden active photo; the stop scrolls into view when it gains the focus) and two nits. New branch claude/5837-r3: 4ab29ff4e plus ONE commit doing exactly that with a test for each. Run only the photo_focus and scroll tests. Exception to the header: report claude/report-5837-r3 with the full corrected PR title and body (Fixes #5713, part of #5837), pushed by 12:46 UTC at the latest; unfinished: push what there is and say what is missing.
+
+## review-6866-r3
+Review claude/6866-r3 at 5e85957ae (one commit on upstream/main) for #6866 BY READING ONLY, no build, no tests: claude/report-6866-r3 (PR text), the review before is claude/report-6866-review. Each earlier finding settled; no waiting mask left for good, none filled with another photo's or mask's result, saved format unchanged, never crashes. Exception to the header: report claude/report-6866-r3-review, verdict by 12:48 UTC, no later; then stop.
