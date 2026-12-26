@@ -2,27 +2,11 @@
 
 ## Unreleased
 
-### Import from cameras that don't show up as a drive (Windows)
-- Cameras and phones that connect over USB without appearing as a drive (they talk PTP or MTP: a Fujifilm X100T,
-  a Leica M11, most phones) are listed in File ▸ Import from Device next to memory cards (issue #1005). Choosing
-  one copies the photos the library doesn't have yet off the camera, with progress and ✕ in the activity stack,
-  then opens the import review with **Move** checked. Photos already imported (same file name, size and capture
-  time) are not read again, and a cancelled copy carries on where it stopped. Nothing on the camera is changed.
-  Agents use `library.fetchCamera` with the command line or a headless MCP server.
-- A camera with two card slots: a backup copy of a shot is taken once, and two different photos of one name are
-  both copied, each keeping its name.
-- A camera's photos wait in the temporary folder, which the system clears, so the review offers **Copy** and
-  **Move** for them, not **Add in place**.
-- After ✕, a new camera read can start once the camera has answered the cancelled one.
-
-### Import from cameras that don't show up as a drive, on macOS too
-- On macOS, cameras and phones that talk PTP over USB (a Leica M11, most cameras in their default USB mode) are now
-  listed in File ▸ Import from Device as well, read through ImageCaptureCore, the framework Image Capture and Photos
-  use. The system keeps the connection, so Image Capture and other apps can stay open. Same flow as on Windows:
-  only new photos are copied, with progress and ✕, then the import review opens with **Move** checked (issue #1005).
-  Checked with a Leica M11-P over USB 2.0: 352 photos (12.7 GB) listed in under 0.1 s once the camera has built
-  its catalog, DNGs copied at about 24 MB/s, byte-identical, with the camera's capture times. iPhones work the same
-  way: unlock the phone (and tap Trust the first time); LightCraft waits up to 30 s for it.
+### A library this LightCraft already has open says so
+- When a library can't be opened because this same window or program already has it open, the message now says
+  that, instead of naming another LightCraft with this window's own process number (#2683). This is told from the
+  locks the program holds, so it holds also when the library's owner note is missing. When no one can tell who has
+  the library open, the message says the program can't be identified instead of calling it another LightCraft.
 
 ### Move Files to Trash in the app
 - On macOS and other Unix systems, choose **Photo ▸ Move Files to Trash…** or use a photo's grid menu. The app asks
@@ -108,11 +92,6 @@
   restores its deleted DNG, and if the library has no record of the raw that DNG was made from, the restore has to record
   it. While such a library can't be upgraded, that import is refused too and adds nothing to the library (issue #6822).
 
-### A replaced monitor profile is noticed (Windows)
-- When a monitor's colour profile was replaced by one of the same size with the same date, for example by a tool that
-  keeps the file's dates, previews kept the old profile until LightCraft was restarted. They follow the new one now
-  (issue #6596).
-
 ### lightcraft-cli render refuses export options it can't use
 - `lightcraft-cli render --opt preset=…` wrote the file without the export preset and said nothing. The options for
   the file's name and folder (`naming`, `conflict`, `dir` and the like) were left out the same way. `render` now stops
@@ -124,11 +103,6 @@
 - When `lightcraft-cli calibrate` wrote a new profile for a camera while the app was running, raws already open kept
   their old colours, and editing one could keep the old colours for good, even after a restart. Now they are read
   again with the new profile (issue #6670).
-
-### A release over a floating panel no longer changes the map underneath
-- In the Map view, letting go of a photo, a pin or a saved location's handle over a floating panel used the map
-  position hidden behind the panel, and a photo let go over a panel covering the Saved Locations list went to the
-  location behind it. Now nothing changes there, as over the map's toolbar.
 
 ## 0.24.0 (2026-12-24)
 
