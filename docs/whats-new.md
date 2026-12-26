@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### AI masks on Intel Macs and older macOS
+- Describe, Object and the other AI masks no longer close the app on an Intel Mac or on macOS before 15 (#2251). There the
+  model runs as on Linux and Windows: the image encoder on the graphics card, the rest on the processor. Settings ▸
+  Performance ▸ AI masks shows where it runs. Apple silicon Macs with macOS 15 or later keep running it all on Metal.
+
 ### Move Files to Trash in the app
 - On macOS and other Unix systems, choose **Photo ▸ Move Files to Trash…** or use a photo's grid menu. The app asks
   first, then moves the files and their unshared XMP sidecars in the background. ✕ on the activity row stops after
