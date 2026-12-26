@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### A library refused by LightCraft itself says so
+- When a library can't be opened because this same LightCraft already holds it, the message now says so instead
+  of naming another LightCraft with this window's own process number (#2683). An owner note left over from an earlier
+  session that had the same process number no longer names that process either: who has the library open is then
+  unknown. The log file lists the libraries this LightCraft holds and where each was opened, to find the cause.
+
 ### Move Files to Trash in the app
 - On macOS and other Unix systems, choose **Photo ▸ Move Files to Trash…** or use a photo's grid menu. The app asks
   first, then moves the files and their unshared XMP sidecars in the background. ✕ on the activity row stops after

@@ -112,3 +112,15 @@ fn write_png(path: &std::path::Path, [w, h]: [usize; 2], pixel: impl Fn(usize, u
     let png = lightcraft_codecs::encode_png(&lightcraft_codecs::EncodeImage::rgba8(&img), &lightcraft_codecs::EncodeMeta::default()).unwrap();
     std::fs::write(path, png).unwrap();
 }
+
+/// The lock on the library at `dir`, as if another process held it: its owner note names another
+/// process, so a refused open names that one (an open refused by a note of this process's own
+/// says this process has it, issue #2683).
+pub(crate) fn lock_as_another_process(dir: &std::path::Path, program: &str) -> lightcraft_catalog::LibraryLock {
+    let lock = lightcraft_catalog::LibraryLock::acquire(dir, program).unwrap();
+    let note = dir.join(lightcraft_catalog::lock::OWNER);
+    let mut owner: lightcraft_catalog::LockOwner = serde_json::from_slice(&std::fs::read(&note).unwrap()).unwrap();
+    owner.pid = owner.pid.wrapping_add(1);
+    std::fs::write(&note, serde_json::to_vec(&owner).unwrap()).unwrap();
+    lock
+}

@@ -32,11 +32,11 @@ fn second_opener_is_refused_until_the_first_lets_go() {
     let owner: LockOwner = serde_json::from_slice(&std::fs::read(dir.join(OWNER)).unwrap()).unwrap();
     assert_eq!((owner.pid, owner.program.as_str()), (std::process::id(), "LightCraft"));
 
+    // this very process holds it: refused, and said so, never blamed on another LightCraft (#2683)
     let e = LibraryLock::acquire(&dir, "lightcraft-cli").unwrap_err();
-    let LockError::InUse(Some(who)) = &e else { panic!("{e:?}") };
-    assert_eq!(who.pid, std::process::id());
+    assert!(matches!(e, LockError::InThisProcess(pid) if pid == std::process::id()), "{e:?}");
     let msg = e.to_string();
-    assert!(msg.contains("already open in LightCraft") && msg.contains(&format!("process {}", std::process::id())), "{msg}");
+    assert!(msg.contains("this LightCraft") && !msg.contains("another") && !msg.contains("Close it there"), "{msg}");
 
     drop(first);
     assert!(!dir.join(OWNER).exists(), "the owner note goes with the lock");
@@ -150,6 +150,47 @@ fn lock_held_by_another_process_is_released_when_it_dies() {
     assert!(l.held());
     drop(l);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Issue #2683: an owner note left by an earlier session whose process id this process has been
+/// given again names this process, but no lock of this process wrote it. While another process
+/// holds the library, the refusal names neither this process nor the earlier one.
+#[test]
+fn a_leftover_note_with_this_process_id_does_not_name_this_process() {
+    let _serial = serial();
+    let dir = temp_dir("reused-pid");
+    let mut child = spawn_holder(&dir);
+    let earlier = LockOwner { pid: std::process::id(), ..LockOwner::this_process("LightCraft") };
+    std::fs::write(dir.join(OWNER), serde_json::to_vec(&earlier).unwrap()).unwrap();
+    let e = LibraryLock::acquire(&dir, "LightCraft").unwrap_err();
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(matches!(e, LockError::InUse(None)), "who holds it is unknown: {e:?}");
+    assert!(!e.to_string().contains(&format!("process {}", std::process::id())), "{e}");
+    // still refused while held, and free once the holder is gone
+    let l = LibraryLock::acquire(&dir, "LightCraft").expect("the OS released the holder's lock");
+    assert!(l.held());
+    drop(l);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A child process (see [`lock_holder_child`]) that holds the lock on `dir` once this returns.
+fn spawn_holder(dir: &std::path::Path) -> std::process::Child {
+    let exe = std::env::current_exe().unwrap();
+    let mut child = std::process::Command::new(exe)
+        .args(["--exact", "tests_lock::lock_holder_child", "--ignored", "--test-threads=1"])
+        .env("LC_LOCK_CHILD_DIR", dir)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while !dir.join("child-locked").exists() {
+        assert!(child.try_wait().unwrap().is_none(), "child exited before locking");
+        assert!(std::time::Instant::now() < deadline, "child never locked");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    child
 }
 
 /// Run by [`lock_held_by_another_process_is_released_when_it_dies`] in a child process: take the
