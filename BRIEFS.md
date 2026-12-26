@@ -97,3 +97,12 @@ Paste, Paste from Previous and Sync that bring a negative conversion measure eve
 
 ## 5116
 Counting photos on a worker clones the whole catalog map on the UI thread, over 100 ms at a million photos (crates/ui-egui/src/caches.rs about 335, crates/catalog/src/lib.rs about 341). Measure first with a made-up catalog of 100k and 1M photos. Look for the smallest honest way to make that copy cheap (shared storage with copy on write) and check what the first edit after a copy then costs, since moving the 100 ms from the count to the next slider move is no fix. If every small way does that, stop and report the numbers and the options.
+
+## review-6901
+Review claude/6901-fix at 29806cf95 (one commit), for #6901; PR text in claude/report-6901. Above all: can this close a window that works today (false losses, minimised or hidden windows that never paint, a second window, a driver reset the app now survives), can it loop, what a person with unsaved text loses, and macOS: does a loss there get worse than on main, where the app quits without a restart. Read the wgpu and egui-wgpu sources the claims rest on. Report claude/report-6901-review.
+
+## 6077
+An HDR render folds colours into the output gamut before the profile's Clip colour table looks them up, so a table wider than the output can't recover them (crates/pipeline/src/finish.rs about 1091 and 1136, crates/gpu/src/wgsl/finish.wgsl about 1469-1482). Decide the right order for the Clip table and mapping, on the CPU and the GPU, and leave SDR and .cube order alone. Rendered pixels of saved edits change, so work out what AGENTS.md and docs/process-versions.md ask (32 to 36 are taken by open work; use the next free number and say so). First measure how far a render moves with a made-up wide table: if nobody could see it, stop and report.
+
+## 6954
+Whether a history step edits masks in place is decided by its label text, and develop.merge lets the caller choose the label (crates/ui-egui/src/panels/masking.rs about 2404-2422, crates/engine/src/cmd/develop.rs about 2237, UndoEntry in crates/engine/src/lib.rs about 733). Decide it from what the step is, not what it is called. Note the open branch claude/6866-fix also touches undo entries (waiting Subject requests); keep this small so both can land.
