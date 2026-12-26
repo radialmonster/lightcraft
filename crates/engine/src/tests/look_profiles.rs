@@ -1838,6 +1838,57 @@ fn an_unresolved_profile_reference_is_written_everywhere_and_found_when_imported
     let _ = std::fs::remove_dir_all(&lib);
 }
 
+/// Issue #5771 review: a save over a sidecar that names one profile this library doesn't have, of a photo since given
+/// another such profile (by sync, paste, Auto Sync or a preset), replaces the file's reference with the photo's: name,
+/// group, UUID and amount, and reading the sidecar again keeps the photo on the new profile. Before, the save counted
+/// every such profile as unknown and kept the file's old reference beside the new settings, and the next read put the
+/// photo back on the old profile. Settings with such an id but no reference (from before references were kept) still
+/// leave the file's reference as it is: it is all that names their profile.
+#[test]
+fn a_save_over_a_sidecar_replaces_another_unresolved_reference() {
+    use lightcraft_develop::ProfileReference;
+    let src = temp_dir("overref");
+    let lib = temp_dir("overref-lib");
+    super::xmp::write_jpeg(&src.join("photo.jpg"), None);
+    let mut s = Session::new().with_fs();
+    s.open_library(&lib, false).unwrap();
+    s.execute("library.import", &json!({"paths": [src.join("photo.jpg").to_string_lossy()]})).unwrap();
+    let photo = s.catalog.photos().next().unwrap().id;
+    let mut theirs_photo = (**s.catalog.photo(photo).unwrap()).clone();
+    let mut d = (*theirs_photo.develop).clone();
+    d.profile.id = "lut:their-pack-their-profile".into();
+    theirs_photo.develop = std::sync::Arc::new(d);
+    let a = json!({"name": "Profile A", "group": "Pack A", "uuid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "amount": 100.0});
+    let packet = crate::sidecar::with_look(crate::sidecar::sidecar_packet(&theirs_photo, &s.catalog), Some(&a));
+    let lightcraft_catalog::Source::File { path } = &s.catalog.photo(photo).unwrap().source else { panic!("not a file") };
+    std::fs::write(crate::sidecar::sidecar_path(path, crate::sidecar::SidecarNaming::Stem), packet).unwrap();
+    s.execute("photo.readMetadataFromFile", &json!({"ids": [photo.0]})).unwrap();
+    let reference = |s: &Session| s.develop_of(photo).unwrap().profile.unresolved().cloned();
+    assert_eq!(reference(&s).map(|r| r.name), Some("Profile A".to_string()), "the photo names A first");
+    // given B, a profile this library doesn't have either, at another amount; then saved over the sidecar naming A
+    let b = ProfileReference { name: "Profile B".into(), group: Some("Pack B".into()), uuid: Some("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into()) };
+    s.execute("library.select", &json!({"ids": [photo.0]})).unwrap();
+    s.execute("develop.merge", &json!({"settings": {"profile": {"id": b.id(), "reference": b, "amount": 40.0}}})).unwrap();
+    s.save_sidecar(photo).unwrap();
+    let look = sidecar_look_on_disk(&s, photo).unwrap_or_default();
+    assert_eq!(
+        (look["name"].clone(), look["group"].clone(), look["uuid"].as_str().map(str::to_ascii_lowercase), look["amount"].as_f64()),
+        (json!("Profile B"), json!("Pack B"), b.uuid.clone(), Some(40.0)),
+        "the file names B: {look}"
+    );
+    s.execute("photo.readMetadataFromFile", &json!({"ids": [photo.0]})).unwrap();
+    assert_eq!(reference(&s), Some(b.clone()), "read again, the photo stays on B");
+    assert_eq!(s.develop_of(photo).unwrap().profile.amount, 40.0);
+    // settings with such an id and no reference: the file's reference is all that names the profile, and stays
+    s.execute("develop.merge", &json!({"settings": {"profile": {"id": "lut:~legacy"}}})).unwrap();
+    assert_eq!((s.develop_of(photo).unwrap().profile.id.as_str(), reference(&s)), ("lut:~legacy", None));
+    s.save_sidecar(photo).unwrap();
+    let kept = sidecar_look_on_disk(&s, photo).unwrap_or_default();
+    assert_eq!(kept["name"], json!("Profile B"), "the file's reference is kept: {kept}");
+    let _ = std::fs::remove_dir_all(&src);
+    let _ = std::fs::remove_dir_all(&lib);
+}
+
 /// Issue #5771: syncing between two photos that each name a profile this library doesn't have gives the target the
 /// source's reference whole. Before, the two were merged key by key: the source's name kept the target's group and
 /// UUID, a reference to neither profile, so the target named no profile in any packet written after.

@@ -1169,8 +1169,10 @@ pub const CAPTURED_OWNED: &[&str] = &["exif:DateTimeOriginal", "photoshop:DateCr
 /// What a sidecar save knows of the photo's profile, to tell whether the profile reference (`crs:Look`) in the existing
 /// sidecar still stands ([`sidecar_contents`], [`look_reference_replaced`]).
 pub(crate) struct ProfileAtSave<'a> {
-    /// The photo's profile is one this library knows ([`Session::profile_reference_known`]), so the reference beside
-    /// develop settings of ours ([`DEVELOP_OWNED`]) is replaced as they are; otherwise the existing reference is kept.
+    /// The photo's profile is one this library knows, or one it doesn't whose reference the settings keep
+    /// ([`Session::profile_reference_known`]), so the reference beside develop settings of ours ([`DEVELOP_OWNED`]) is
+    /// replaced as they are; otherwise (a profile this library doesn't have, named by no kept reference) the existing
+    /// reference is kept.
     pub known: bool,
     /// The profile the photo had when another app's sidecar (one without develop settings of ours) was last read into
     /// it, as recorded then ([`lightcraft_catalog::Photo::sidecar_read_profile`], [`merge_into`]): our read never
@@ -1885,13 +1887,14 @@ impl Session {
     }
 
     /// Whether a sidecar save of settings `d` knows what to say of the profile reference (`crs:Look`) beside them: their
-    /// profile is ours, a camera profile or a profile imported in this library. An imported profile's id this library
-    /// doesn't have (a sidecar read before its profile was imported, or after it was deleted) is the one case where the
-    /// existing reference is all that names the profile: it is kept, and replaced once the profile resolves or the
-    /// photo is given another profile.
+    /// profile is ours, a camera profile, a profile imported in this library, or one this library doesn't have whose
+    /// reference the settings keep (issue #5771: the fresh packet names it, and replaces the existing reference). An
+    /// imported profile's id this library doesn't have with no reference kept (settings from before references were
+    /// kept) is the one case where the existing reference is all that names the profile: it is kept, and replaced once
+    /// the profile resolves or the photo is given another profile.
     pub fn profile_reference_known(&self, d: &lightcraft_develop::DevelopSettings) -> bool {
         let id = d.profile.id.as_str();
-        !id.starts_with("lut:") || self.lut_profiles.iter().any(|p| p.id == id)
+        !id.starts_with("lut:") || d.profile.unresolved().is_some() || self.lut_profiles.iter().any(|p| p.id == id)
     }
 
     /// The sidecar packet of photo `p`, with its profile's reference ([`with_look`]) when it uses a profile read

@@ -595,8 +595,9 @@ import find the profile again. The reference stands beside LightCraft's develop 
 LightCraft's whenever a save writes them: written when the photo's profile has one, removed when it hasn't (a photo
 switched to another profile leaves no stale reference behind, also none another app wrote); only a packet without
 LightCraft's develop settings leaves another app's `crs:Look` as it is, and so does a save of a photo whose profile is
-an imported one this library doesn't have (the reference is then all that names it: it stays until the profile is
-imported or the photo is given another profile). Read back (import, Read Metadata from File,
+an imported one this library doesn't have and whose settings keep no reference to it (settings from before references
+were kept: the existing reference is then all that names it, and it stays until the profile is imported or the photo
+is given another profile). Settings that keep the reference write it, replacing the one in the file. Read back (import, Read Metadata from File,
 Synchronize Folder), the reference is resolved against this library's imported profiles by UUID first, then name and
 group, like a preset's (a reference naming a UUID never binds by name to a profile with another UUID), and wins over
 the imported-profile id in `lc:settings`, which is only unique within the library that wrote it. A reference that finds

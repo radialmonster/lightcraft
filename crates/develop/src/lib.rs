@@ -150,13 +150,15 @@ impl DevelopSettings {
             enhance.insert("denoise_model".into(), model.clone());
         }
         // A profile reference is one imported profile's, never a mix of two (issue #5771): a partial that names a profile
-        // (its id or its reference) brings its own reference whole, or none, and the photo's own goes.
+        // (its id or its reference) brings its own reference whole, or none, and the photo's own goes. A partial that
+        // names the photo's own profile by id alone (a preset made before references were kept) leaves its reference.
         if let Some(p) = partial.get("profile").and_then(Value::as_object)
             && (p.contains_key("id") || p.contains_key("reference"))
             && let Some(profile) = v.get_mut("profile").and_then(Value::as_object_mut)
         {
             match p.get("reference") {
                 Some(r) => profile.insert("reference".into(), r.clone()),
+                None if p.get("id").and_then(Value::as_str) == Some(self.profile.id.as_str()) => None,
                 None => profile.remove("reference"),
             };
         }
@@ -853,6 +855,26 @@ mod tests {
             let amount_only = target.merged(&serde_json::json!({"profile": {"amount": 50.0}})).unwrap();
             assert_eq!(amount_only.profile.unresolved(), Some(&own), "an amount alone keeps the photo's reference");
         }
+    }
+
+    /// Issue #5771 review: a partial that names the photo's own profile by id alone (a preset made before references
+    /// were kept) leaves the photo's reference; one that names another id without a reference drops it.
+    #[test]
+    fn an_id_only_partial_for_the_same_profile_keeps_its_reference() {
+        let own = ProfileReference { name: "Warm".into(), group: Some("Pack T".into()), uuid: Some("aa11".into()) };
+        let mut target = DevelopSettings::default();
+        target.profile.set_unresolved(own.clone());
+        let same = serde_json::json!({"profile": {"id": own.id(), "amount": 50.0}});
+        let merged = target.merged(&same).unwrap();
+        assert_eq!((merged.profile.unresolved(), merged.profile.amount), (Some(&own), 50.0), "merged");
+        for amount in [1.0, 0.7, 0.3] {
+            assert_eq!(presets::apply_partial(&target, &same, amount).profile.unresolved(), Some(&own), "a preset at {amount}");
+        }
+        let other = serde_json::json!({"profile": {"id": "lut:~other"}});
+        let switched = target.merged(&other).unwrap();
+        assert_eq!(switched.profile.unresolved(), None, "another id without a reference");
+        assert_eq!(switched.merged(&same).unwrap().profile.unresolved(), None, "and none comes back with the old id");
+        assert_eq!(presets::apply_partial(&target, &other, 0.7).profile.unresolved(), None);
     }
 
     #[test]

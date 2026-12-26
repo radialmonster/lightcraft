@@ -411,9 +411,11 @@ fn interpolate_object(base: Option<&Map<String, Value>>, patch: &Map<String, Val
         }
     }
     // A profile's reference goes with its id, from the side whose profile is chosen (the preset's from half amount up,
-    // the base's below): a mix of the two would name neither (issue #5771)
+    // the base's below): a mix of the two would name neither (issue #5771). A preset naming the base's own profile by id
+    // alone (made before references were kept) leaves the base's reference.
     if path == "profile" && (patch.contains_key("id") || patch.contains_key("reference")) {
-        match (if t >= 0.5 { Some(patch) } else { base }).and_then(|o| o.get("reference")) {
+        let same_id = || !patch.contains_key("reference") && patch.get("id").is_some_and(|id| base.and_then(|b| b.get("id")) == Some(id));
+        match (if t >= 0.5 && !same_id() { Some(patch) } else { base }).and_then(|o| o.get("reference")) {
             Some(r) => out.insert("reference".into(), r.clone()),
             None => out.remove("reference"),
         };
