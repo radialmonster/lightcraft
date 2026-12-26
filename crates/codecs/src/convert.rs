@@ -100,6 +100,52 @@ pub(crate) fn check_size(format: Format, w: u64, h: u64, opts: &DecodeOptions) -
     Ok(())
 }
 
+/// The size [`finish`] fits a decoded `width × height` picture to (and the filter), when `opts`
+/// asks for one smaller.
+fn fit_target(format: Format, width: usize, height: usize, source_dims: (u32, u32), opts: &DecodeOptions) -> Option<(usize, usize, Filter)> {
+    opts.max_size.and_then(|(mw, mh)| {
+        if mw == 0 || mh == 0 || (width <= mw as usize && height <= mh as usize) {
+            return None;
+        }
+        let factor = (width as f64 / mw as f64).max(height as f64 / mh as f64);
+        // Keep detail near the output resolution and avoid aliasing finer detail.
+        let filter = if factor >= 2.0 { Filter::Lanczos3 } else { Filter::Mitchell };
+        // Reduced JPEGs round each side up separately. Fit the original
+        // aspect so odd dimensions give the same result at every scale.
+        let (w, h) = if format == Format::Jpeg { (source_dims.0 as usize, source_dims.1 as usize) } else { (width, height) };
+        let (tw, th) = fit_size(w, h, mw as usize, mh as usize);
+        Some((tw.min(width), th.min(height), filter))
+    })
+}
+
+/// Whether [`finish`] linearises the samples straight to a picture `target_width` wide (a JPEG
+/// preview at most half the decoded width), instead of a full-size one it then resizes.
+fn linearized_fitted(format: Format, alpha: bool, target_width: usize, width: usize) -> bool {
+    format == Format::Jpeg && !alpha && target_width <= width / 2
+}
+
+/// The float picture [`finish`] holds at the least (bytes) for decoded samples of `width × height`
+/// in `model` with the ICC profile `icc`: the full-size one, unless the samples are linearised
+/// straight to the fitted size ([`linearized_fitted`]; not for CMYK or a profile that needs a
+/// colour management conversion, which convert at full size).
+pub(crate) fn picture_floor(
+    format: Format,
+    model: Model,
+    width: usize,
+    height: usize,
+    source_dims: (u32, u32),
+    icc: Option<&[u8]>,
+    opts: &DecodeOptions,
+) -> u64 {
+    const PIXEL: u64 = 12;
+    let px = |w: usize, h: usize| (w as u64).saturating_mul(h as u64).saturating_mul(PIXEL);
+    let cms = icc.and_then(icc::parse).is_some_and(|i| matches!(i.kind, IccKind::NeedsCms));
+    match fit_target(format, width, height, source_dims, opts) {
+        Some((tw, th, _)) if model != Model::Cmyk && !cms && linearized_fitted(format, false, tw, width) => px(tw, th),
+        _ => px(width, height),
+    }
+}
+
 pub(crate) fn finish(format: Format, raw: Raw, meta: Meta, source_dims: (u32, u32), opts: &DecodeOptions) -> Result<Decoded> {
     let ch = raw.model.channels() + raw.alpha as usize;
     let buf_len =
@@ -118,26 +164,14 @@ pub(crate) fn finish(format: Format, raw: Raw, meta: Meta, source_dims: (u32, u3
         a
     });
 
-    let target = opts.max_size.and_then(|(mw, mh)| {
-        if mw == 0 || mh == 0 || (raw.width <= mw as usize && raw.height <= mh as usize) {
-            return None;
-        }
-        let factor = (raw.width as f64 / mw as f64).max(raw.height as f64 / mh as f64);
-        // Keep detail near the output resolution and avoid aliasing finer detail.
-        let filter = if factor >= 2.0 { Filter::Lanczos3 } else { Filter::Mitchell };
-        // Reduced JPEGs round each side up separately. Fit the original
-        // aspect so odd dimensions give the same result at every scale.
-        let (w, h) = if format == Format::Jpeg { (source_dims.0 as usize, source_dims.1 as usize) } else { (raw.width, raw.height) };
-        let (tw, th) = fit_size(w, h, mw as usize, mh as usize);
-        Some((tw.min(raw.width), th.min(raw.height), filter))
-    });
+    let target = fit_target(format, raw.width, raw.height, source_dims, opts);
     let parsed_icc = meta.icc.as_deref().and_then(icc::parse);
     let (image, space) = if let Some(space) = meta.already_linear.clone() {
         (to_rgb_passthrough(&raw, ch), space)
     } else if raw.model == Model::Cmyk {
         cmyk(&raw, ch, meta.icc.as_deref(), parsed_icc.as_ref(), meta.icc_invalid)
     } else {
-        let preview = target.filter(|&(tw, _, _)| format == Format::Jpeg && !raw.alpha && tw <= raw.width / 2);
+        let preview = target.filter(|&(tw, _, _)| linearized_fitted(format, raw.alpha, tw, raw.width));
         rgb_or_gray(&raw, ch, &meta, parsed_icc.as_ref(), float, preview)
     };
 

@@ -140,12 +140,6 @@ fn jpeg_cmyk_converts() {
     let ic_img = craft_image_codecs::Image::from_u8(16, 48, craft_image_codecs::ChannelLayout::Cmyk, img).unwrap();
     let ic_opts = craft_image_codecs::EncodeOptions { jpeg_quality: 95, ..Default::default() };
     let out = craft_image_codecs::encode(&ic_img, craft_image_codecs::Format::Jpeg, &ic_opts).unwrap();
-    // its header says so before a decode (a CMYK JPEG is converted at full size: #4790)
-    assert_eq!(lightcraft_codecs::jpeg_components(&out), Some(4));
-    let rgb = craft_image_codecs::Image::from_u8(16, 48, craft_image_codecs::ChannelLayout::Rgb, vec![128; 16 * 48 * 3]).unwrap();
-    let rgb = craft_image_codecs::encode(&rgb, craft_image_codecs::Format::Jpeg, &ic_opts).unwrap();
-    assert_eq!(lightcraft_codecs::jpeg_components(&rgb), Some(3));
-    assert_eq!(lightcraft_codecs::jpeg_components(b"\x89PNG\r\n\x1a\n"), None);
     let d = decode(&out, DecodeOptions::default()).unwrap();
     assert!(d.cmyk);
     assert_eq!(d.space.origin, SpaceOrigin::Naive);
@@ -155,6 +149,33 @@ fn jpeg_cmyk_converts() {
     assert!(white.iter().all(|&v| v > 0.9), "{white:?}");
     assert!(cyan[0] < 0.05 && cyan[1] > 0.8 && cyan[2] > 0.8, "{cyan:?}");
     assert!(black.iter().all(|&v| v < 0.02), "{black:?}");
+}
+
+/// Issue #4790: a JPEG preview fitted while it is converted still decodes every sample at full
+/// size first. Its floor counts those samples beside the fitted picture, and a decode given
+/// memory between the fitted picture and that floor is refused before any pixel is decoded,
+/// with what it needs; given the floor, it decodes. A CMYK JPEG converts at full size, so its
+/// preview needs a full-size picture.
+#[test]
+fn a_jpeg_preview_counts_the_samples_it_decodes() {
+    let (w, h) = (400u32, 300u32);
+    let rgb = craft_image_codecs::Image::from_u8(w, h, craft_image_codecs::ChannelLayout::Rgb, vec![128; (w * h * 3) as usize]).unwrap();
+    let ic_opts = craft_image_codecs::EncodeOptions { jpeg_quality: 90, ..Default::default() };
+    let jpeg = craft_image_codecs::encode(&rgb, craft_image_codecs::Format::Jpeg, &ic_opts).unwrap();
+    let preview = DecodeOptions::fit(100, 100);
+    let floor = decode_floor(&jpeg, preview).unwrap();
+    let fitted = decode(&jpeg, preview).unwrap();
+    let picture = u64::from(fitted.width) * u64::from(fitted.height) * 12;
+    assert!(floor >= picture + u64::from(w * h) * 3, "the full-size samples beside the fitted picture: {floor}");
+    assert!(floor < decode_floor(&jpeg, DecodeOptions::default()).unwrap(), "less than the full-size picture");
+    let refused = decode_within(&jpeg, preview, floor - 1);
+    assert!(matches!(refused, Err(Error::OutOfMemory { width: 400, height: 300, need }) if need == floor), "{refused:?}");
+    assert!(decode_within(&jpeg, preview, picture * 2).is_err(), "more than the fitted picture alone");
+    assert_eq!(decode_within(&jpeg, preview, floor).map(|d| (d.width, d.height)).unwrap(), (fitted.width, fitted.height));
+
+    let cmyk = craft_image_codecs::Image::from_u8(w, h, craft_image_codecs::ChannelLayout::Cmyk, vec![0; (w * h * 4) as usize]).unwrap();
+    let cmyk = craft_image_codecs::encode(&cmyk, craft_image_codecs::Format::Jpeg, &ic_opts).unwrap();
+    assert!(decode_floor(&cmyk, preview).unwrap() >= u64::from(w * h) * 12, "converted at full size");
 }
 
 #[test]

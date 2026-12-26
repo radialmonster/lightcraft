@@ -25,7 +25,7 @@ const F: Format = Format::Heif;
 pub(crate) const NOT_IN_BUILD: &str = "HEIC/HEIF support isn't included in this build of LightCraft";
 
 #[cfg(not(feature = "heif"))]
-pub(crate) fn decode(_bytes: &[u8], _opts: &DecodeOptions) -> Result<Decoded> {
+pub(crate) fn decode(_bytes: &[u8], _opts: &DecodeOptions, _memory: u64) -> Result<Decoded> {
     Err(Error::Unsupported(F, NOT_IN_BUILD))
 }
 
@@ -50,20 +50,30 @@ pub(crate) fn header(bytes: &[u8]) -> Result<(u32, u32, u16)> {
     Ok((info.width, info.height, 1))
 }
 
+/// Bytes a decoded pixel takes at the least: its 16-bit RGB samples beside the float picture
+/// [`finish`] makes of them.
 #[cfg(feature = "heif")]
-pub(crate) fn decode(bytes: &[u8], opts: &DecodeOptions) -> Result<Decoded> {
+const PIXEL_FLOOR: u64 = 6 + 12;
+
+/// `memory`: the most the decode may hold ([`crate::decode_within`]). The thumbnail is decoded
+/// only if its pixels fit in it; the primary image is checked against it before it is decoded.
+#[cfg(feature = "heif")]
+pub(crate) fn decode(bytes: &[u8], opts: &DecodeOptions, memory: u64) -> Result<Decoded> {
     // The container alone: the declared size is checked before any pixel is decoded.
     let info = craft_heif::probe(bytes).map_err(err)?;
-    if (info.width as u64).saturating_mul(info.height as u64) > opts.max_pixels {
+    let px = (info.width as u64).saturating_mul(info.height as u64);
+    if px > opts.max_pixels {
         return Err(Error::TooLarge(info.width as u64, info.height as u64));
     }
     let options = craft_heif::Options { max_pixels: opts.max_pixels, apply_transforms: true, ..Default::default() };
     // A small decode (a thumbnail or a cataloguing probe) uses the file's own thumbnail image when
     // it is at least as large as asked: iPhones store one of 320 × 240, and decoding it is a
-    // hundredth of the work of the 12 MP photo.
+    // hundredth of the work of the 12 MP photo. Its size is known only once the decoder has chosen
+    // it: one larger than `memory` holds is refused by the decoder's own pixel limit, before decoding.
+    let thumbnail_options = craft_heif::Options { max_pixels: options.max_pixels.min(memory / PIXEL_FLOOR), ..options };
     let thumb = match opts.max_size {
         Some((mw, mh)) if mw > 0 && mh > 0 && mw.max(mh) < info.width.max(info.height) => {
-            craft_heif::decode_thumbnail(bytes, mw.max(mh), &options).ok().flatten().filter(|t| {
+            craft_heif::decode_thumbnail(bytes, mw.max(mh), &thumbnail_options).ok().flatten().filter(|t| {
                 // Only a thumbnail of the same picture: same orientation and aspect within 1 %.
                 let aspect = |w: u32, h: u32| w as f64 / h.max(1) as f64;
                 (aspect(t.width, t.height) / aspect(info.width, info.height) - 1.0).abs() < 0.01
@@ -73,6 +83,9 @@ pub(crate) fn decode(bytes: &[u8], opts: &DecodeOptions) -> Result<Decoded> {
     };
     let mut decoded = match thumb {
         Some(t) => t,
+        None if px.saturating_mul(PIXEL_FLOOR) > memory => {
+            return Err(Error::OutOfMemory { width: info.width.into(), height: info.height.into(), need: px.saturating_mul(PIXEL_FLOOR) });
+        }
         None => craft_heif::decode(bytes, &options).map_err(err)?,
     };
     let c = decoded.colour;

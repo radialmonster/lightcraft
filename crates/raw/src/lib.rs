@@ -118,7 +118,13 @@ pub fn decode(bytes: &[u8]) -> Result<RawImage> {
 /// px ones) decodes the smallest that covers it. The image has the full one's levels, colour and metadata; its
 /// active area and crop are scaled to its size. `Ok(None)` when the file keeps no such copy: decode it whole.
 pub fn decode_reduced(bytes: &[u8], min_long: usize) -> Result<Option<RawImage>> {
-    convert::decode_reduced(bytes, min_long)
+    convert::decode_reduced(bytes, min_long, usize::MAX)
+}
+
+/// [`decode_reduced`] of a copy of at most `max_samples` samples: a larger one is an error before
+/// any of it is read (as a file declaring more than the decoder's limits).
+pub fn decode_reduced_within(bytes: &[u8], min_long: usize, max_samples: usize) -> Result<Option<RawImage>> {
+    convert::decode_reduced(bytes, min_long, max_samples)
 }
 
 /// Everything [`decode`] learns about a raw file except its samples: geometry, orientation, CFA,
@@ -141,7 +147,14 @@ pub fn probe_info(bytes: &[u8]) -> Result<RawInfo> {
 /// are not decoded in full for a white balance here (`wb_multipliers` is `None` unless the file records one);
 /// their samples are still unpacked once to measure the white level.
 pub fn probe_geometry(bytes: &[u8]) -> Result<RawInfo> {
-    decode_with(bytes, Mode::Geometry).map(RawImage::into_info)
+    probe_geometry_image(bytes).map(RawImage::into_info)
+}
+
+/// What [`probe_geometry`] reads, as the image a decode would give but without its samples: for
+/// the questions asked of a decoded image's geometry alone (can its mosaic be binned), before
+/// deciding to decode it. Its samples and measured levels are placeholders.
+pub fn probe_geometry_image(bytes: &[u8]) -> Result<RawImage> {
+    decode_with(bytes, Mode::Geometry)
 }
 
 /// How much of a file a decoder reads.

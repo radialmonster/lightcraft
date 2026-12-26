@@ -38,10 +38,12 @@ pub(crate) fn clipped_white(model: &lightcraft_color::Mat3) -> [f32; 3] {
     if lo > 0.0 && hi.is_finite() && hi - lo <= 1e-3 * hi { white } else { CAMERA }
 }
 
-/// The long side a binned picture keeps at least for a long edge of `max_edge` px ([`bin_factor`], save the
-/// X-Trans `k = 3` that is allowed a little less, and is never binned where `k = 2` could not be).
-pub(crate) fn bin_need(max_edge: usize) -> usize {
-    (max_edge.saturating_mul(9) / 10).max(1)
+/// The block size the loader bins `raw`'s mosaic by for a source of at most `max_edge` pixels: [`bin_factor`], where
+/// no opcode defined at full size is left once lens corrections are taken out (the loader takes them out; binning
+/// refuses any other). Asked of a decoded raw and of its header's geometry alike
+/// ([`lightcraft_raw::probe_geometry_image`]), so a decode is priced as it is developed.
+pub(crate) fn binned_by(raw: &lightcraft_raw::RawImage, max_edge: usize) -> Option<usize> {
+    bin_factor(raw, max_edge).filter(|_| raw.opcodes.list3.iter().all(|op| op.is_lens_correction()))
 }
 
 /// The largest block size to bin a raw's mosaic by for a source of at most `max_edge` pixels:
@@ -53,7 +55,7 @@ pub(crate) fn bin_need(max_edge: usize) -> usize {
 pub fn bin_factor(raw: &lightcraft_raw::RawImage, max_edge: usize) -> Option<usize> {
     let c = raw.crop.clipped(raw.active_area.width, raw.active_area.height);
     let long = if c.width > 1 && c.height > 1 { c.width.max(c.height) } else { raw.active_area.width.max(raw.active_area.height) };
-    let need = bin_need(max_edge);
+    let need = (max_edge.saturating_mul(9) / 10).max(1);
     let need3 = (max_edge.saturating_mul(3) / 4).max(1);
     [8usize, 6, 4, 3, 2].into_iter().find(|&k| raw.can_bin(k) && (long / k >= need || (k == 3 && !raw.can_bin(2) && long / k >= need3)))
 }

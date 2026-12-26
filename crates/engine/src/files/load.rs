@@ -1,9 +1,9 @@
-use super::colour::bin_factor;
+use super::colour::binned_by;
 use super::preview::{fit_box, load_embedded_preview};
 use super::probe::preview_reason;
 use super::{Arc, CameraColourModel, DcpProfile, DenoiseSpec, Filter, HIGHLIGHT_CLIP, Orientation, Rgb32f, SourceInfo, fit, xy_to_temp_tint};
 use crate::media::RawDecode;
-use crate::memory::admission::Ceiling;
+use crate::memory::admission::{self, Ceiling};
 
 /// Decode a file into a linear Rec.2020 image no larger than `max_edge`, oriented.
 ///
@@ -101,18 +101,16 @@ fn load_bytes_now(
     // a thumbnail (`allow_reduced`, never an export) of a DNG that keeps smaller copies of its raw image
     // (merges) develops the smallest that covers it; a denoised photo's twin needs the full mosaic
     let may_reduce = allow_reduced && denoise.is_none() && max_edge < usize::MAX;
-    // a picture this computer could never hold is refused before any of it is decoded (#4790)
-    crate::memory::admission::admit_file(&bytes, max_edge, may_reduce, ceiling)?;
+    // A picture this computer could never hold is refused before any of it is decoded, each step priced as it
+    // is taken (#4790, `memory::admission`): a smaller copy only if it fits, else the whole raw.
     if lightcraft_raw::probe(&bytes).is_some() {
-        let reduced = may_reduce.then(|| lightcraft_raw::decode_reduced(&bytes, max_edge).ok().flatten()).flatten();
+        let reduced =
+            may_reduce.then(|| lightcraft_raw::decode_reduced_within(&bytes, max_edge, admission::copy_samples(ceiling)).ok().flatten()).flatten();
         let used_reduced = reduced.is_some();
         let decoded = match reduced {
             Some(r) => Ok(r),
             None => {
-                // no smaller copy after all: the whole mosaic is decoded, so it is admitted as that
-                if may_reduce {
-                    crate::memory::admission::admit_file(&bytes, max_edge, false, ceiling)?;
-                }
+                admission::admit_raw(&bytes, max_edge, ceiling)?;
                 lightcraft_raw::decode(&bytes)
             }
         };
@@ -201,7 +199,7 @@ fn load_bytes_now(
         // Previews and thumbnails bin the mosaic straight to (about) the size they need; only
         // larger levels (exports, 1:1) demosaic the whole sensor.
         let t0 = web_time::Instant::now();
-        let bin = bin_factor(&raw, max_edge);
+        let bin = binned_by(&raw, max_edge);
         // (binned: block means, and which colours had a clipped sample in each block)
         let binned = match bin {
             Some(k) => raw.develop_binned_masked(k, HIGHLIGHT_CLIP).map_err(|e| e.to_string())?,
@@ -324,7 +322,7 @@ fn load_bytes_now(
             used_reduced,
         ));
     }
-    let d = lightcraft_codecs::decode(&bytes, fit_box(max_edge)).map_err(|e| e.to_string())?;
+    let d = admission::decode_image(&bytes, fit_box(max_edge), ceiling)?;
     drop(bytes);
     let orientation = Orientation::from_exif(d.orientation);
     let (img, alpha) = d.into_working_with_alpha();

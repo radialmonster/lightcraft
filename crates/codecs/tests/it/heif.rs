@@ -48,6 +48,25 @@ fn an_iphone_like_heic_decodes_upright_in_display_p3() {
     assert_eq!((h.format, h.width, h.height, h.orientation), (Format::Heif, 64, 96, 1));
 }
 
+/// Issue #4790: a small decode within little memory still uses the file's own thumbnail when
+/// that fits, though the primary image would not; when no thumbnail covers the request (or the
+/// file has none), the primary image is refused before it is decoded. (60 000 bytes: room for
+/// the 48 × 32 thumbnail at up to 39 bytes a pixel, none for the 96 × 64 photo at 10 or more.)
+#[test]
+fn a_thumbnail_that_fits_is_decoded_where_the_photo_would_not() {
+    const MEMORY: u64 = 60_000;
+    let bytes = iphone_like();
+    let d = decode_within(&bytes, DecodeOptions::fit(32, 32), MEMORY).unwrap();
+    let flat = d.to_srgb8();
+    assert!(flat.data.iter().all(|p| *p == flat.data[0]), "the flat thumbnail, not the photo");
+    let r = decode_within(&bytes, DecodeOptions::fit(60, 60), MEMORY);
+    assert!(matches!(r, Err(Error::OutOfMemory { width: 64, height: 96, .. })), "no thumbnail covers 60 px: {r:?}");
+    let plain = build(&Spec::new(96, 64, &grey));
+    let r = decode_within(&plain, DecodeOptions::fit(32, 32), MEMORY);
+    assert!(matches!(r, Err(Error::OutOfMemory { .. })), "no thumbnail: {r:?}");
+    assert!(decode_within(&plain, DecodeOptions::fit(32, 32), 1 << 30).is_ok());
+}
+
 #[test]
 fn a_small_decode_uses_the_embedded_thumbnail() {
     let bytes = iphone_like();

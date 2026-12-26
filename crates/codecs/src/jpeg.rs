@@ -13,11 +13,6 @@ pub(crate) fn parse_markers(bytes: &[u8]) -> Option<Markers> {
     craft_metadata::inspect_jpeg(bytes)
 }
 
-/// The colour components of the frame (1, 3 or 4 as the file states them): `None` when its markers can't be read.
-pub(crate) fn components(bytes: &[u8]) -> Option<u8> {
-    parse_markers(&without_sef_trailer(bytes)).map(|m| m.components).filter(|&c| c > 0)
-}
-
 pub(crate) fn decode(bytes: &[u8], opts: &DecodeOptions) -> Result<Decoded> {
     decode_with_fallback(bytes, opts, None)
 }
@@ -112,15 +107,7 @@ pub(crate) fn decode_with_fallback(bytes: &[u8], opts: &DecodeOptions, fallback:
 /// decoder for small previews costs time and memory. The 12-bit path already
 /// buffers those coefficients, so it only has the reduced output to gain.
 fn decode_for_fit(bytes: &[u8], m: &Markers, budget: &DecodeOptions) -> Result<Raw> {
-    let Some((mw, mh)) = budget.max_size else { return decode_via_craft_codecs(bytes, budget) };
-    if mw == 0 || mh == 0 || !matches!(m.sof, 0xC1 | 0xC2) || m.precision != 12 || !matches!(m.components, 1 | 3) {
-        return decode_via_craft_codecs(bytes, budget);
-    }
-    let ratio = (m.width / mw).min(m.height / mh);
-    if ratio < 2 {
-        return decode_via_craft_codecs(bytes, budget);
-    }
-    let shrink = (ratio.ilog2() as u8).min(craft_jpeg::MAX_SHRINK);
+    let Some(shrink) = dct_shrink(m, budget) else { return decode_via_craft_codecs(bytes, budget) };
     if m.first_scan_components == 0 || !reaches_eoi(bytes) {
         return Err(Error::Malformed(F, "truncated: the image data doesn't end with an end-of-image marker".into()));
     }
@@ -153,6 +140,38 @@ fn decode_for_fit(bytes: &[u8], m: &Markers, budget: &DecodeOptions) -> Result<R
         buf: Buf::U16(samples),
         bit_depth: 16,
     })
+}
+
+/// The DCT reduction ([`decode_for_fit`]) a decode with `opts` reads the frame `m` at (`1 << shrink`):
+/// a 12-bit grey or RGB JPEG at least twice the box on both sides; `None` decodes it at full size.
+fn dct_shrink(m: &Markers, opts: &DecodeOptions) -> Option<u8> {
+    let (mw, mh) = opts.max_size?;
+    if mw == 0 || mh == 0 || !matches!(m.sof, 0xC1 | 0xC2) || m.precision != 12 || !matches!(m.components, 1 | 3) {
+        return None;
+    }
+    let ratio = (m.width / mw).min(m.height / mh);
+    (ratio >= 2).then(|| (ratio.ilog2() as u8).min(craft_jpeg::MAX_SHRINK))
+}
+
+/// What [`decode`] with `opts` holds at once at the least (bytes), from the markers: the samples it
+/// decodes (reduced while they are read where [`dct_shrink`] says so; 8-bit or 16-bit) beside the
+/// float picture [`finish`] makes of them ([`crate::convert::picture_floor`]). `None` when the
+/// markers can't be read.
+pub(crate) fn floor(bytes: &[u8], opts: &DecodeOptions) -> Option<u64> {
+    let bytes = &*without_sef_trailer(bytes);
+    let m = parse_markers(bytes).filter(|m| m.components > 0)?;
+    let (w, h, depth) = match dct_shrink(&m, opts) {
+        Some(shrink) => (m.width.div_ceil(1 << shrink), m.height.div_ceil(1 << shrink), 2u64),
+        None => (m.width, m.height, if m.precision > 8 { 2 } else { 1 }),
+    };
+    let model = match m.components {
+        1 => Model::Gray,
+        4 => Model::Cmyk,
+        _ => Model::Rgb,
+    };
+    let samples = u64::from(w).saturating_mul(u64::from(h)).saturating_mul(u64::from(m.components)).saturating_mul(depth);
+    let picture = crate::convert::picture_floor(F, model, w as usize, h as usize, (m.width, m.height), m.icc.as_deref(), opts);
+    Some(samples.saturating_add(picture))
 }
 
 fn decode_via_craft_codecs(bytes: &[u8], budget: &DecodeOptions) -> Result<Raw> {

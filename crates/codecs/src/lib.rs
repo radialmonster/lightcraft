@@ -64,6 +64,10 @@ pub enum Error {
     Malformed(Format, String),
     #[error("image too large: {0}×{1}")]
     TooLarge(u64, u64),
+    /// The decode of a `width × height` image would hold at least `need` bytes at once, more than
+    /// the memory [`decode_within`] was given.
+    #[error("not enough memory to decode a {width}×{height} image: it needs at least {need} bytes")]
+    OutOfMemory { width: u64, height: u64, need: u64 },
     #[error("encode error: {0}")]
     Encode(String),
 }
@@ -177,8 +181,41 @@ pub(crate) fn mat_apply(m: &[[f32; 3]; 3], p: [f32; 3]) -> [f32; 3] {
 /// Malformed input yields an error, never a panic: on unwinding targets a panic inside a third-party
 /// decoder is caught and reported as [`Error::Malformed`].
 pub fn decode(bytes: &[u8], opts: DecodeOptions) -> Result<Decoded> {
+    decode_within(bytes, opts, u64::MAX)
+}
+
+/// [`decode`] by a process that can never hold more than `memory` bytes: a decode whose
+/// [`decode_floor`] is more is refused with [`Error::OutOfMemory`] before any pixel is decoded. A
+/// HEIF file's own thumbnail is decoded only within `memory` (its size is known once it is
+/// chosen); the primary image it falls back to is checked in its turn.
+pub fn decode_within(bytes: &[u8], opts: DecodeOptions, memory: u64) -> Result<Decoded> {
     let format = sniff(bytes).ok_or(Error::UnknownFormat)?;
-    std::panic::catch_unwind(|| decode_unguarded(bytes, format, &opts)).unwrap_or_else(|_| Err(Error::Malformed(format, "decoder panicked".into())))
+    std::panic::catch_unwind(|| {
+        // (no headers read twice when nothing limits the memory)
+        if let Some(need) = (memory < u64::MAX).then(|| decode_floor(bytes, opts)).flatten().filter(|&need| need > memory) {
+            let (width, height) = read_size_unguarded(bytes, format)?;
+            return Err(Error::OutOfMemory { width: width.into(), height: height.into(), need });
+        }
+        decode_unguarded_within(bytes, format, &opts, memory)
+    })
+    .unwrap_or_else(|_| Err(Error::Malformed(format, "decoder panicked".into())))
+}
+
+/// What [`decode`] with `opts` holds at once at the least (bytes), read from the file's headers by
+/// the choices the decoder itself makes: a JPEG's decoded samples (reduced while they are read
+/// where its decoder reduces them) beside the float picture it makes of them, fitted where the
+/// conversion fits it; any other format's full-size float picture. `None` when the headers can't
+/// be read (the decode reports why), and for HEIF, whose decode picks its own thumbnail first
+/// ([`decode_within`] checks what it picks).
+pub fn decode_floor(bytes: &[u8], opts: DecodeOptions) -> Option<u64> {
+    let format = sniff(bytes)?;
+    std::panic::catch_unwind(|| match format {
+        Format::Jpeg => jpeg::floor(bytes, &opts),
+        Format::Heif => None,
+        _ => read_size_unguarded(bytes, format).ok().map(|(w, h)| u64::from(w).saturating_mul(u64::from(h)).saturating_mul(12)),
+    })
+    .ok()
+    .flatten()
 }
 
 /// A JPEG for display, fast: fitted within `max_w × max_h` (never enlarged) as 8-bit sRGB with its
@@ -235,16 +272,6 @@ pub fn read_size(bytes: &[u8]) -> Result<(u32, u32)> {
     std::panic::catch_unwind(|| read_size_unguarded(bytes, format)).unwrap_or_else(|_| Err(Error::Malformed(format, "header reader panicked".into())))
 }
 
-/// The colour components of a JPEG's frame (1 grey, 3 colour, 4 CMYK), read from its markers without
-/// decoding pixels; `None` for any other format or when they can't be read. A CMYK JPEG is always
-/// converted at full size, even for a small preview.
-pub fn jpeg_components(bytes: &[u8]) -> Option<u8> {
-    if sniff(bytes) != Some(Format::Jpeg) {
-        return None;
-    }
-    std::panic::catch_unwind(|| jpeg::components(bytes)).ok().flatten()
-}
-
 /// [`read_size`] without the panic guard (for fuzzing our own code paths).
 #[doc(hidden)]
 pub fn read_size_unguarded(bytes: &[u8], format: Format) -> Result<(u32, u32)> {
@@ -288,6 +315,10 @@ pub fn decode_jpeg_with_fallback(bytes: &[u8], opts: DecodeOptions, fallback: Na
 /// [`decode`] without the panic guard (for fuzzing our own code paths).
 #[doc(hidden)]
 pub fn decode_unguarded(bytes: &[u8], format: Format, opts: &DecodeOptions) -> Result<Decoded> {
+    decode_unguarded_within(bytes, format, opts, u64::MAX)
+}
+
+fn decode_unguarded_within(bytes: &[u8], format: Format, opts: &DecodeOptions, memory: u64) -> Result<Decoded> {
     let opts = *opts;
     // The reason a format can't be decoded lives in one place, `Format::not_decodable`.
     let unsupported = || Err(Error::Unsupported(format, format.not_decodable().unwrap_or("not decodable in this build")));
@@ -302,7 +333,7 @@ pub fn decode_unguarded(bytes: &[u8], format: Format, opts: &DecodeOptions) -> R
         Format::Jxl => jxl::decode(bytes, &opts),
         #[cfg(not(feature = "jxl"))]
         Format::Jxl => unsupported(),
-        Format::Heif => heif::decode(bytes, &opts),
+        Format::Heif => heif::decode(bytes, &opts, memory),
         Format::Avif => avif_decode::decode(bytes, &opts),
         Format::RawTiffLike | Format::RawOther => unsupported(),
     }?;

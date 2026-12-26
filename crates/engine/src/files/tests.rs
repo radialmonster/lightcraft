@@ -1913,6 +1913,12 @@ fn exports_never_develop_a_dngs_reduced_copy() {
     assert!(super::load::load_vec_reduced_within(bytes.clone(), 512, small).is_ok_and(|(_, _, used)| used));
     let why = super::load::load_vec_reduced_within(bytes.clone(), 1024, small).map(|_| ()).unwrap_err();
     assert!(why.contains("memory"), "{why}");
+    // The copy chosen can be much larger than the thumbnail asked for (600 px for 256): it is admitted at
+    // its own size (1.1 MB of samples beside a 2.2 MB picture), not the thumbnail's (0.4 MB). With 2 MB
+    // it is not decoded, and neither is the whole image it falls back to.
+    let tiny = crate::memory::admission::Ceiling { ram: Some(1_000_000), ..Default::default() };
+    let why = super::load::load_vec_reduced_within(bytes.clone(), 256, tiny).map(|_| ()).unwrap_err();
+    assert!(why.contains("memory"), "{why}");
 
     let dir = std::env::temp_dir().join(format!("lc-reduced-export-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
