@@ -231,3 +231,84 @@ RANK: #5769 data-loss, #5771 data-loss, #6020 slow, #5973 wrong-picture, #5638 w
 
 RANK: #6366 slow, #6691 slow, #6699 wrong-picture, #6749 slow, #6751 slow
 
+Batch 6 triage against upstream main c652b3c11 (2026-12-26). Latest release v0.24.0 (tagged 2026-12-24); "unreleased" = only in nightlies or no tag.
+
+#6792 Release inactive Detail stages / cancel look-ahead on view change — STILL
+  where: crates/ui-egui/src/panels/compare.rs:578-606 (prepare) | cause: leaving Detail releases only Region/RegionBefore/CompareRegion; Main, Before, Preview, QuickFull, QuickAhead stages+textures and queued look-ahead stay until the 60 s idle cleanup (Renderer::forget render.rs:3081 is not called on view change) | size: M
+  fix: on a Detail->non-Detail transition call renderer.forget for Main/Before/Preview/QuickFull/QuickAhead(*) and drop queued look-ahead jobs owned only by Detail (keep Thumb/Second/fullscreen); tag running jobs with a view generation so late results are discarded | test: ui-egui harness: zoom 100% in Detail, switch to Grid, step once; assert renderer.stages/textures hold no Main/Before/QuickFull and queue has no QuickAhead while Thumb(*) slots stay; reopen Detail -> Main repopulates | same cause: none (#6791 separate) | needs: none
+
+#6803 Watermark in Export dialog hides settings below it — FIXED
+  evidence: ecef2b27c (PR #5754, fixes #5663), crates/ui-egui/src/dialogs/export.rs:114-124 (measuring pass reserves the preview's height; test export_dialog_with_a_watermark_scrolls_to_its_last_row in crates/ui-egui/src/tests/dialog_fit.rs), first in v0.24.0. UNSURE only because the report says "0.27.0" (no such version; likely 0.23.x). Note: the first comment carries a malicious PowerShell one-liner (already warned by a reply) — hide/delete it.
+  comment: "This was fixed in 0.24.0: the Export dialog now reserves room for the watermark preview, so it scrolls all the way down to naming, destination and presets with a watermark on. If you still see it on 0.24.0 or later, please tell us the exact version from About LightCraft."
+
+#6817 Photo.sensor_promoted without catalog format bump — FIXED
+  evidence: fe4c15e7a (PR #6628, merged 3ea813e00), crates/catalog/src/journal.rs:108 (format-31 row), :195 SENSOR_PROMOTION_FORMAT_VERSION, :513 has_sensor_promotion, VERSION now 33; unreleased (nightly only). A comment on the issue already says so.
+  comment: "Fixed on main by the change that put sensor promotion in catalog format 31: an older build can no longer silently drop the promotion, and an older library is upgraded durably before a promotion is written. It will ship in the next release."
+
+#6823 Agent synchronize refused and scan thrown away if folder changes during scan — FIXED
+  evidence: 0fe8dcc2b (in PR #2943 merge 1d6054452 lineage), crates/ui-egui/src/sync.rs:433-467 scan_and_run rescans once when still_current returns None; unreleased (nightly only). A comment on the issue already says so.
+  comment: "Fixed on main: when a photo of the folder changes while it is scanned, the synchronize now scans the folder once more instead of failing, and only gives up if it changed again. It will ship in the next release."
+
+#6845 GPU test binary segfaults in NVIDIA driver at exit — STILL
+  where: crates/gpu/src/exit.rs:38-74 (begin_shutdown/wait_idle), crates/gpu/src/lib.rs:250-270 | cause: a driver-owned thread (SPIR-V compiler) is still running while the process is in exit(); the static GPU device is never dropped, and wait_idle only counts LightCraft work | size: M
+  fix: (to try) explicitly drop/destroy the device+instance (and poll Maintain::Wait) before process exit in the `it` binary and app/CLI shutdown | test: none feasible in CI (no GPU); manual repeat run of `cargo test -p lightcraft-gpu --test it` on NVIDIA | same cause: none (#620 different) | needs: hardware
+
+#6848 Import with Move can delete last copy if the copy vanishes during comparison — COVERED
+  live claim by anthonyessaye (plan: hold the copy open like HeldOriginal of #5782, re-check before removal; builds on #5782). Still on main: crates/engine/src/import_move.rs:456-468 (finish) and :477-496 (finish_sidecars) remove the original after same_bytes without re-checking the copy. Category data-loss, size M.
+
+#6852 SDR-only profile's tone settings still change HDR highlights — STILL
+  where: crates/pipeline/src/profiles.rs:174-180 (apply adds deltas straight onto settings) vs finish.rs:552-554 (only the vignette keeps headroom) | cause: profile slider deltas are merged into the photo's settings, so they act over the full HDR range; sdr_only is honoured only for vignette and colour table | size: L
+  fix: in HDR renders (peak>1) with an sdr_only profile, render the profile's tone deltas up to SDR white and carry the part above 1.0 unchanged (split/blend at SDR white), same in CPU and GPU paths | test: HDR render with an sdr_only profile carrying Exposure −1: pixels above 1.0 equal the no-profile render, pixels below 1.0 are darker; CPU vs GPU agree | same cause: none | needs: none
+
+#6866 Undo after failed Subject search restores a waiting Subject never filled — STILL
+  where: crates/engine/src/segment.rs:864-893 (drop_waiting) and :838 (forget_stale_subject_requests) | cause: a failed request removes the waiting component outside undo history; undo/redo can restore a waiting Object component (hint empty, seg None) for which no request exists, and nothing re-requests or removes it | size: M
+  fix: after undo/redo (where forget_stale_subject_requests runs), for each waiting Subject/Background component without a segmenter.subjects entry, resubmit the request (or drop the component like drop_waiting) | test: engine test with failing segmenter: add Subject mask, change mask exposure, poll failure, undo; assert the restored waiting component has a pending request or no waiting component remains | same cause: #6951 (fixed UI side) | needs: none
+
+#6880 New/empty folder does not appear in Folders — COVERED
+  open PR #3166 (per issue comment; conflicts with main) lists a folder made with New Folder on Disk… right away. Still on main: crates/ui-egui/src/panels/left/folders.rs:317-321 ("the Folders list may not show it yet").
+
+#6901 Windows DX12: blank white window after OOM on first frame — STILL
+  where: apps/lightcraft/src/main.rs:771 (win_files_app.started called in the app creator, before any frame) + apps/lightcraft/src/window_gpu.rs:339-341 (uncaptured errors only logged) | cause: the probe passes, the marker is cleared before the first frame presents, so a first-frame OOM leaves egui dropping every frame with no fallback or message | size: M
+  fix: clear the marker only after the first frame presents without error; count OOM/device errors in the uncaptured handler before then and, if they occur, mark the renderer failed and relaunch with the next (relaunch_after_failure) or show the Graphics problem notice | test: unit test of the start state machine: an OutOfMemory error reported before the first presented frame keeps the marker armed (renderer tried last next start) and requests a relaunch; an error after it does not | same cause: none (GL "Could not lock adapter context" panic in the same report needs its own issue) | needs: none (hardware only to confirm)
+
+#6902 Sony A7R III ARW pale/desaturated skin vs camera JPEG — SKIP: needs reporter's ARW+JPG pairs; the look is a per-photo fit to the embedded JPEG plus a spectral matrix for ILCE-7RM3 (crates/raw/src/spectral_table.rs:340), cause not determinable from code (possibly same as #6960).
+
+#6916 Preset list scroll/drag makes presets disappear (macOS, 0.24.0) — FIXED (UNSURE)
+  evidence: bd3699591 (PR #6557, #6028), crates/ui-egui/src/docking.rs:1532-1541 (measuring pass no longer shares scroll state / stores NaN offset), unreleased (merged after v0.24.0 was cut). UNSURE: fix covers panels opened from a collapsed column; maintainer already asked reporter to try the nightly and say whether the panel was docked or a flyout.
+  comment: "The fix for this landed after 0.24.0 was cut, so it ships in the next release; the current nightly already has it. If the list still blanks on the nightly, please say whether Presets was opened from a collapsed sidebar icon or docked."
+
+#6950 Crop from catalog's cached XMP not turned into the photo's frame — STILL
+  where: crates/engine/src/lightroom_catalog.rs:1691-1694 (merge_catalog_xmp Partial branch) | cause: only catalog_xmp_masks gets in_photo_frame(orientation, p.develop.orientation); catalog_crop is not applied, unlike the develop-text path at :1055-1056 | size: S
+  fix: compute frame once and call catalog_crop(partial, frame, stored_aspect) before catalog_xmp_masks; coordinate with #3922 so merge_into doesn't turn it again | test: rotated and straightened variants of catalog_develop_text_resets_omitted_crop_and_preserves_unusable_crop plus a no-develop-text case; assert crop equals the develop-text path's crop for the same values | same cause: #3922 (related) | needs: none
+
+#6951 Undo/redo/failed Subject move the component list without moving eyedropper target — FIXED
+  evidence: fd66b307d, 50963942c, 13c4db401 in PR #6730 (merge f565f8a9f, 2026-12-25), crates/ui-egui/src/app.rs:793 (hook runs for every command incl. edit.undo/redo) and app.rs:1322 (after a failed background request), panels/masking.rs:2352-2401; unreleased. The follow-up was written against an earlier PR head.
+  comment: "Fixed on main as part of the Color Range eyedropper change: undo, redo and a failed Subject request now keep the eyedropper on its own range or put it down when that range can't be told apart. It will ship in the next release."
+
+#6953 Offline record added by an earlier row still stacks edited later rows — STILL
+  where: crates/engine/src/lightroom_catalog.rs:2224-2228 (AddedRecords::staged restores start only when untouched) | cause: edited later rows compose onto the earlier row's develop state, while library photos now restart per row (library_row_start :2193), so a reimport gives different settings | size: S
+  fix: move packet_edit (:2174-2192) into a shared helper and restore added.start in staged for edited later rows too | test: catalogue with two edited rows (Exposure −0.75, Contrast 20) for a missing file: first import record == second row imported alone == result of reimport with updateExisting | same cause: none | needs: none
+
+#6954 Caller-chosen undo label can pass as a mask edit in place — STILL
+  where: crates/ui-egui/src/panels/masking.rs:2404-2422 (edits_masks_in_place matches step labels); label from caller at crates/engine/src/cmd/develop.rs:2237 | cause: in-place decision is by label text, which develop.merge lets the caller set ("Edit Mask") | size: M
+  fix: record the producing command id on UndoEntry (crates/engine/src/lib.rs:733) and treat only steps made by mask.* commands as in place | test: develop.merge with label "Edit Mask" replacing the armed range by a different one of equal length, pick, undo: assert the eyedropper is put down (target None), not kept on the index | same cause: none | needs: none
+
+#6956 cgroup active file cache counted as unavailable, can refuse a merge — STILL
+  where: crates/sysmem/src/limits.rs:368-392 (memory_of; room = limit − (usage − inactive_file)) | cause: active_file pages (re-read photos) count as used although reclaimable | size: S
+  fix: also credit active_file (v2) / total_active_file (v1), possibly minus a safety share; check merge, face indexing and loupe look-ahead callers | test: extend inactive_file_cache_counts_as_room: memory.stat with active_file 2 GiB and usage at the limit gives headroom ≥ that credit (> 0), while without active_file it is 0 | same cause: none | needs: none
+
+#6957 Static policy check for cache-prune workflow missing — FIXED
+  evidence: c4beae07e (PR #4982, merged 9f3f66198 2026-12-25), packaging/nightly-release-tests.py:843 test_cache_prune_workflow_allowlist_permissions_and_pins (if-guard, permissions, full-SHA pins); unreleased.
+  comment: "Fixed on main: packaging/nightly-release-tests.py now checks that the cache-prune job stays limited to same-repository pushes to main and that its actions stay pinned to full reviewed SHAs. The packaging lint job runs it on every workflow change."
+
+#6958 Erasing many files rebuilds the dependency index after every file — FIXED (UNSURE)
+  evidence: the code the follow-up cites (EraseDependencies, check_erase_dependencies) was replaced when PR #2943 was merged (c84878dcd "rebuild Move Files to Trash on its Trash engine", merge 1d6054452); on main the owners index is built once per run at crates/engine/src/trash_job.rs:587 and erase_one (:1172) does no per-file rebuild; unreleased. UNSURE: not measured.
+  comment: "The code this describes did not land: the final version of the Trash change builds its index of who uses each file once per run, so erasing many files from one folder no longer re-reads the library after each file. It will ship in the next release."
+
+#6959 Compare offers "Click Last Used" but Z zooms to 100% — COVERED
+  live claim ("Working on this.") by Bruno-Alumn. Still on main: crates/ui-egui/src/app.rs:138 passes last_detail_zoom only when detail_loupe(); size S, category other.
+
+#6960 Sony RX100 VII ARW washed out — SKIP: needs sample files; DSC-RX100M7 has no measured matrix (not in crates/raw/src/spectral_table.rs), so its colour relies on the per-photo camera-JPEG fit whose acceptance can't be judged without the files (possibly same cause as #6902).
+
+RANK: #6953 wrong-picture, #6950 wrong-picture, #6852 wrong-picture, #6901 other, #6866 other, #6792 slow, #6954 other, #6956 other
+
