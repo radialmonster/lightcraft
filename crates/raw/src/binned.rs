@@ -117,10 +117,6 @@ impl RawImage {
     }
 }
 
-/// Colours of the `k × k` samples of a block whose corner sits at pattern position `(i, j)`
-/// (row-major) and the count of each colour.
-/// [`RawImage::can_bin`] of an image with this mosaic `cfa`, `cpp` samples per pixel and `pixel_aspect`
-/// (also asked of its header: [`crate::RawInfo::can_bin`]).
 /// The area binning by `k` reads, relative to the active area `active`, and the binned size: the default `crop`
 /// (relative to the active area, clipped to it), or the whole active area when a side of the crop is shorter than
 /// a block. `None` when a side of that area gives no block: the raw is then developed whole. Callers that price or
@@ -132,6 +128,8 @@ pub fn binned_area(crop: crate::Rect, active: crate::Rect, k: usize) -> Option<(
     (bw > 0 && bh > 0).then_some((c, bw, bh))
 }
 
+/// [`RawImage::can_bin`] of an image with this mosaic `cfa`, `cpp` samples per pixel and `pixel_aspect`
+/// (also asked of its header: [`crate::RawInfo::can_bin`]).
 pub(crate) fn can_bin(cfa: Option<&crate::Cfa>, cpp: usize, pixel_aspect: f32, k: usize) -> bool {
     let Some(cfa) = cfa else { return false };
     if k < 2 || cpp != 1 || (pixel_aspect - 1.0).abs() >= 0.01 || !crate::cfa_valid(cfa) || (cfa.is_bayer() && !k.is_multiple_of(2)) {
@@ -141,6 +139,8 @@ pub(crate) fn can_bin(cfa: Option<&crate::Cfa>, cpp: usize, pixel_aspect: f32, k
     (0..cfa.height).all(|j| (0..cfa.width).all(|i| block_layout(cfa, i, j, k).1.iter().all(|&n| n > 0)))
 }
 
+/// Colours of the `k × k` samples of a block whose corner sits at pattern position `(i, j)`
+/// (row-major) and the count of each colour.
 fn block_layout(cfa: &crate::Cfa, i: usize, j: usize, k: usize) -> (Vec<u8>, [u32; 3]) {
     let mut n = [0u32; 3];
     let l: Vec<u8> = (0..k * k)

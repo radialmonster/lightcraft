@@ -131,8 +131,10 @@ pub enum Reads {
     /// A JPEG, holding these buffers ([`lightcraft_codecs::jpeg_decode_buffers`]: a reduced decode, a picture
     /// fitted while it is converted, or the whole frame).
     Jpeg(lightcraft_codecs::DecodeBuffers),
-    /// A raw binned by this factor ([`crate::files::bin_factor`] of its header), or (`None`) developed whole.
-    Raw { binned_by: Option<usize> },
+    /// A raw binned into a picture of this many pixels (the area [`lightcraft_raw::binned_area`] reads for the factor
+    /// [`crate::files::bin_factor`] chooses from its header: its default crop, not its whole active area), or (`None`)
+    /// developed whole.
+    Raw { binned: Option<u64> },
 }
 
 /// What a photo's decode holds at once, at the least (bytes), its header read:
@@ -146,11 +148,8 @@ pub fn decode_floor(size: PhotoSize, reads: Reads) -> u64 {
     let mosaic = size.samples.saturating_mul(SAMPLE_BYTES);
     let active = size.active.max(px);
     match reads {
-        Reads::Raw { binned_by: None } => mosaic.saturating_add(active.saturating_mul(PICTURE_BYTES)),
-        Reads::Raw { binned_by: Some(k) } => {
-            let k = (k as u64).max(1);
-            mosaic.saturating_add((active / k.saturating_mul(k)).saturating_mul(BINNED_BYTES))
-        }
+        Reads::Raw { binned: None } => mosaic.saturating_add(active.saturating_mul(PICTURE_BYTES)),
+        Reads::Raw { binned: Some(binned) } => mosaic.saturating_add(binned.saturating_mul(BINNED_BYTES)),
         Reads::Jpeg(b) => b.samples.saturating_add(b.decoding.max(b.picture.saturating_mul(PICTURE_BYTES))),
         Reads::Whole => px.saturating_mul(PICTURE_BYTES),
     }
@@ -167,7 +166,7 @@ pub fn admit_decode(size: PhotoSize, reads: Reads, ceiling: Ceiling) -> Result<(
         (_, Some(limit)) if need > limit && reachable.is_none_or(|r| limit <= r) => {
             Err(format!("{what}, and LightCraft can use at most {:.1} GB here", gb(limit)))
         }
-        (Some(r), _) if need > r => Err(format!("{what}, more than this computer's memory and swap together ({:.1} GB)", gb(r))),
+        (Some(r), _) if need > r => Err(format!("{what}, more than LightCraft can ever get from this computer's memory and swap ({:.1} GB)", gb(r))),
         _ => Ok(()),
     }
 }
@@ -176,14 +175,42 @@ pub fn admit_decode(size: PhotoSize, reads: Reads, ceiling: Ceiling) -> Result<(
 /// decoding pixels; `None` when it can't be read.
 fn header(bytes: &[u8], edge: usize) -> Option<(PhotoSize, Reads)> {
     if lightcraft_raw::probe(bytes).is_some() {
-        let info = lightcraft_raw::probe_geometry(bytes).ok()?;
-        // binned as the loader bins it: the same selector, once lens corrections (applied later) are taken out
-        let binned_by = info.opcodes.list3.iter().all(|op| op.is_lens_correction()).then(|| crate::files::header_bin_factor(&info, edge)).flatten();
-        return Some((PhotoSize::of_raw(&info, bytes.len() as u64)?, Reads::Raw { binned_by }));
+        return raw_header(&lightcraft_raw::probe_geometry(bytes).ok()?, bytes.len() as u64, edge);
     }
     let size = PhotoSize::from_header(bytes)?;
     let reads = lightcraft_codecs::jpeg_decode_buffers(bytes, crate::files::fit_box(edge)).map_or(Reads::Whole, Reads::Jpeg);
     Some((size, reads))
+}
+
+/// [`header`] of a raw whose header `info` was read from a file of `file` bytes.
+fn raw_header(info: &lightcraft_raw::RawInfo, file: u64, edge: usize) -> Option<(PhotoSize, Reads)> {
+    // binned as the loader bins it: the same selector, once lens corrections (applied later) are taken out, over the
+    // area the binning reads (the selector only picks a factor that area gives blocks for)
+    let binned = info
+        .opcodes
+        .list3
+        .iter()
+        .all(|op| op.is_lens_correction())
+        .then(|| crate::files::header_bin_factor(info, edge))
+        .flatten()
+        .and_then(|k| lightcraft_raw::binned_area(info.crop, info.active_area, k))
+        .map(|(_, w, h)| (w as u64).saturating_mul(h as u64));
+    Some((PhotoSize::of_raw(info, file)?, Reads::Raw { binned }))
+}
+
+/// Whether reading the size of the raw file `bytes` unpacks its samples, as decoding it does (Epson ERF and Mamiya MEF:
+/// `lightcraft_raw::probe_geometry` measures their white level from them). The loader then decodes such a raw once
+/// and admits what it decoded ([`admit_raw`]) before developing it, rather than unpacking its samples twice: the
+/// mosaic is no less guarded than it was, as reading its size already held it.
+pub(crate) fn header_unpacks_samples(bytes: &[u8]) -> bool {
+    matches!(lightcraft_raw::probe(bytes), Some(lightcraft_raw::RawFormat::Erf | lightcraft_raw::RawFormat::Mef))
+}
+
+/// [`admit_file`] for a raw already decoded from a file of `file` bytes, from its decoded header `info`
+/// ([`lightcraft_raw::RawImage::info`], which equals what its header probe reads): for [`header_unpacks_samples`].
+pub(crate) fn admit_raw(info: &lightcraft_raw::RawInfo, file: u64, edge: usize, ceiling: Ceiling) -> Result<(), String> {
+    let Some((size, reads)) = raw_header(info, file, edge) else { return Ok(()) };
+    admit_decode(size, reads, ceiling)
 }
 
 /// [`admit_decode`] for the whole picture of the file `bytes` (not a smaller copy of it kept in the file:
@@ -201,7 +228,7 @@ mod tests {
 
     const GB: u64 = 1_000_000_000;
     const IMAGE: Reads = Reads::Whole;
-    const NO_BIN: Reads = Reads::Raw { binned_by: None };
+    const NO_BIN: Reads = Reads::Raw { binned: None };
 
     fn image(w: u32, h: u32) -> PhotoSize {
         PhotoSize::new(w, h, 1 << 20).unwrap()
@@ -231,7 +258,7 @@ mod tests {
         let (pano, cmyk) = (image(60_000, 8_000), image(12_000, 9_000));
         let cases = [
             ("200 MP raw", big, NO_BIN),
-            ("200 MP raw, binned", big, Reads::Raw { binned_by: Some(4) }),
+            ("200 MP raw, binned", big, Reads::Raw { binned: Some(big.active / 16) }),
             ("100 MP raw", medium, NO_BIN),
             ("400 MP panorama", image(40_000, 10_000), IMAGE),
             ("300 MP scan", image(20_000, 15_000), IMAGE),
@@ -251,6 +278,8 @@ mod tests {
         let huge = image(30_000, 30_000); // 900 MP: a 10.8 GB float picture
         let why = admit_decode(huge, IMAGE, ram(4)).unwrap_err();
         assert!(why.contains("memory") && why.contains("30000 × 30000") && why.contains("10.8 GB"), "{why}");
+        // the 8 GB is what LightCraft can get (twice a 4 GB memory with no swap), not memory and swap the computer has
+        assert!(why.contains("8.0 GB") && why.contains("LightCraft can ever get") && !why.contains("together"), "{why}");
         assert!(admit_decode(huge, IMAGE, ram(8)).is_ok(), "within twice the memory");
         assert!(admit_decode(huge, IMAGE, Ceiling { swap: Some(2 * GB), ..ram(4) }).is_err(), "a small swap");
         assert!(admit_decode(huge, IMAGE, Ceiling { swap: Some(8 * GB), ..ram(4) }).is_ok(), "a large swap");
@@ -285,7 +314,7 @@ mod tests {
     fn a_binned_raw_counts_its_binned_picture() {
         let r = raw(10_000, 6_000);
         let whole = decode_floor(r, NO_BIN);
-        let binned = decode_floor(r, Reads::Raw { binned_by: Some(4) });
+        let binned = decode_floor(r, Reads::Raw { binned: Some((10_000 / 4) * (6_000 / 4)) });
         assert!(binned < whole);
         assert!(binned <= r.samples * SAMPLE_BYTES + (10_000 / 4) * (6_000 / 4) * BINNED_BYTES);
         assert!(binned > r.samples * SAMPLE_BYTES, "the mosaic is held beside it");
@@ -330,6 +359,11 @@ mod tests {
 
     /// A `w` × `h` mosaic DNG of `cfa`, mid grey.
     fn mosaic_dng(w: usize, h: usize, cfa: lightcraft_raw::Cfa) -> Vec<u8> {
+        mosaic_dng_cropped(w, h, cfa, lightcraft_raw::Rect::new(0, 0, w, h))
+    }
+
+    /// [`mosaic_dng`] with the default crop `crop`.
+    fn mosaic_dng_cropped(w: usize, h: usize, cfa: lightcraft_raw::Cfa, crop: lightcraft_raw::Rect) -> Vec<u8> {
         use lightcraft_raw::*;
         let raw = RawImage {
             format: RawFormat::Dng,
@@ -342,7 +376,7 @@ mod tests {
             black: BlackLevel::uniform(256.0),
             white: vec![16000.0],
             active_area: Rect::new(0, 0, w, h),
-            crop: Rect::new(0, 0, w, h),
+            crop,
             orientation: Orientation::Normal,
             color: ColorData { as_shot_neutral: Some([0.5, 1.0, 0.7]), ..Default::default() },
             wb_multipliers: None,
@@ -372,6 +406,43 @@ mod tests {
         assert!(crate::files::load_vec_reduced_within(bayer, 100, between).is_ok());
         let why = crate::files::load_vec_reduced_within(xtrans, 100, between).map(|_| ()).unwrap_err();
         assert!(why.contains("memory"), "{why}");
+    }
+
+    /// A binned raw is priced from the area the binning reads, its default crop, not its whole active area: a
+    /// preview of a raw whose crop is a sixteenth of its sensor loads under a ceiling that holds that, and not the
+    /// sensor's area binned.
+    #[test]
+    fn a_binned_raw_is_priced_from_its_default_crop() {
+        let crop = lightcraft_raw::Rect::new(150, 110, 100, 75);
+        let bytes = mosaic_dng_cropped(400, 300, lightcraft_raw::Cfa::bayer("RGGB").unwrap(), crop);
+        let raw = lightcraft_raw::decode(&bytes).unwrap();
+        assert_eq!(raw.crop, crop, "the fixture keeps its crop");
+        assert_eq!(crate::files::bin_factor(&raw, 50), Some(2), "what the loader does");
+        let (mosaic, active) = (400 * 300 * SAMPLE_BYTES, 400 * 300);
+        // the 50 × 37 binned picture of the crop beside the mosaic, well under the active area binned
+        assert_eq!(floor_of(&bytes, 50), mosaic + 50 * 37 * BINNED_BYTES);
+        let from_active = mosaic + active / 4 * BINNED_BYTES;
+        assert!(floor_of(&bytes, 50) < from_active);
+        let between = holding((floor_of(&bytes, 50) + from_active) / 2);
+        assert!(admit_file(&bytes, 50, between).is_ok());
+        assert!(crate::files::load_vec_reduced_within(bytes, 50, between).is_ok(), "the binned preview loads");
+    }
+
+    /// A raw whose size is read from what was decoded (Epson ERF and Mamiya MEF, whose header read unpacks the
+    /// samples) is priced as its header read prices it; other raws are admitted from their header, before decoding.
+    #[test]
+    fn a_decoded_raw_is_priced_as_its_header() {
+        let crop = lightcraft_raw::Rect::new(150, 110, 100, 75);
+        let bytes = mosaic_dng_cropped(400, 300, lightcraft_raw::Cfa::bayer("RGGB").unwrap(), crop);
+        assert!(!header_unpacks_samples(&bytes), "a DNG's header is read without its samples");
+        let info = lightcraft_raw::decode(&bytes).unwrap().info();
+        for edge in [50, usize::MAX] {
+            let floor = floor_of(&bytes, edge);
+            let file = bytes.len() as u64;
+            assert_eq!(admit_raw(&info, file, edge, holding(floor + 1)), Ok(()), "{edge}");
+            assert_eq!(admit_raw(&info, file, edge, holding(floor - 2)), admit_file(&bytes, edge, holding(floor - 2)), "{edge}");
+            assert!(admit_raw(&info, file, edge, holding(floor - 2)).is_err(), "{edge}");
+        }
     }
 
     /// A JPEG is priced as its decoder reads it: its samples, beside a picture fitted while it is converted
@@ -498,6 +569,7 @@ mod tests {
     fn a_heic_thumbnail_is_admitted_on_its_own_size() {
         use craft_heif::testdata::{Spec, build};
         if !lightcraft_codecs::Format::Heif.can_decode() {
+            lightcraft_testkit::skip!(Feature, "HEIF decoding is off in this build");
             return; // no decoder in this build: `heic_imports_as_a_normal_photo_or_says_why_not` checks the error
         }
         let photo = |x: u32, y: u32| [((x * 7 + y * 13) % 200 + 30) as u16, 110, 150];
