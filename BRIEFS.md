@@ -584,3 +584,9 @@ Draft PR #6980 (threads/6980.md). claude/6980-r2 (4280429ff; report-6980-r2) got
 
 ## review-5563-c1
 Review claude/5563-c1 at d033197fb: the merge 40a832fd2 and the fix commit, on PR #5563's head 7435624fa; claude/report-5563-c1, threads/5563.md. Above all: every process before 40 renders byte-identical to main, CPU and GPU agree (llvmpipe with LIGHTCRAFT_GPU_ALLOW_SOFTWARE=1), nothing of main lost in the merge, what new photos and the web get. Report claude/report-5563-c1-review, done by 11:30 UTC.
+
+## pr-7015
+See "PR round" above; PR #7015 (branch claude/7015-c1, report claude/report-7015-c1), five threads. Settle them together as one state machine (loss before the first pass, during it, later; panic before the check; quit retained or unread; too soon or not), the same rule on every system; the earlier reviews are claude/report-6901-r2-review and claude/report-6901-r3-review. Check the macOS code as they did. Push by 11:40 UTC.
+
+## 6693-r4
+claude/6693-r3 (97ed7213e) got a review: REPORT.md on claude/report-6693-r3-review, NOT CLEAN: the grain level depends on the crop and the zoomed window, and black borders switch the fix off. New branch claude/6693-r4: 97ed7213e plus ONE commit: the level is measured once on the photo in photo coordinates as the review says, windows without signal left out, passed into every frame, window and band, CPU and GPU alike, and its cost bounded and cached. The review's scenes are the tests. Report claude/report-6693-r4 with the PR title and full body. Push what you have by 11:40 UTC and say what is missing.
