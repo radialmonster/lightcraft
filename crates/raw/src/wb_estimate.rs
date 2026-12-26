@@ -119,7 +119,14 @@ fn monochrome(px: &[u8]) -> bool {
     };
     let (mr, mb) = (mr as i16 - 255, mb as i16 - 255);
     let shared = px.iter().map(chroma).filter(|&(dr, db)| (dr - mr).abs() <= MONO_SPREAD && (db - mb).abs() <= MONO_SPREAD).count();
-    shared.saturating_mul(1000) >= px.len().saturating_mul(MONO_SHARE)
+    mostly(shared, px.len())
+}
+
+/// Whether `shared` of `all` pixels is at least [`MONO_SHARE`] per thousand, compared exactly: in `u128`, which holds
+/// either count times a thousand whatever the width of `usize` (on a 32-bit target a 12 MP preview's do not fit, and a
+/// saturated product would call a share of 58 % enough).
+fn mostly(shared: usize, all: usize) -> bool {
+    (shared as u128) * 1000 >= (all as u128) * (MONO_SHARE as u128)
 }
 
 /// A cell covers the same fractional rectangle in both images. Test the
@@ -238,6 +245,20 @@ fn grey_world(f: &Frame) -> Option<[f32; 3]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Review of #5558: the monochrome share holds for counts whose products overflow `usize` (a 12 MP preview's on
+    /// a 32-bit target; here, counts near the top of this target's `usize`).
+    #[test]
+    fn the_monochrome_share_is_exact_for_large_counts() {
+        for all in [12_000_000usize, usize::MAX / 1000 + 1, usize::MAX / 2, usize::MAX] {
+            let at = |per_mille: usize| (all / 1000).saturating_mul(per_mille) + (all % 1000) * per_mille / 1000;
+            assert!(!mostly(at(580), all), "{all}: 58 % is no monochrome preview");
+            assert!(!mostly(at(MONO_SHARE - 1), all), "{all}: just under the share");
+            assert!(mostly(at(MONO_SHARE) + 1, all), "{all}: at the share");
+            assert!(mostly(all, all), "{all}: all of them");
+        }
+        assert!(!mostly(7_000_000, 12_000_000));
+    }
 
     #[test]
     fn grey_world_balances_a_tinted_flat_frame() {

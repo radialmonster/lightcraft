@@ -86,6 +86,7 @@ impl Default for MediaCache {
             file_bytes: None,
             smart_dir: None,
             smart_folder_epoch: Default::default(),
+            smart_unread_scans: Default::default(),
             availability: Default::default(),
             smart_availability: Default::default(),
             scenes: Vec::new(),

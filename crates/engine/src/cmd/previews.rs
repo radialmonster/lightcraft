@@ -1220,7 +1220,7 @@ struct Ages {
 /// says how to read the original: the first bytes of a Canon's, the TIFF structure of an Epson's or Mamiya's (or of a
 /// raw with no camera recorded), nothing of another maker's. Only proxies stamped below this build's version
 /// are checked, and each original is read at most once a pass: [`Ages::checked`] keeps what it found as
-/// [`Sniff::Read`].
+/// [`Sniff::Read`], or [`Sniff::Unread`] when the original could not be read.
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Sniff {
@@ -1229,7 +1229,14 @@ enum Sniff {
     Structure,
     /// Already read this pass: the decode version the original's container needs, `None` when it could not tell.
     Read(Option<u32>),
+    /// Already tried this pass, but the original could not be read (offline, unreadable, no memory for the read): its
+    /// container is unknown, so the folder's opening scan is not finished ([`refresh_stale`]).
+    Unread,
 }
+
+/// A read of an original's container that failed: the file is offline or unreadable now, and may not be later.
+#[cfg(not(target_arch = "wasm32"))]
+struct Unread;
 
 /// The test hook of [`Sniff::container`]: per original path, how many times it was read and how many bytes in all.
 #[cfg(test)]
@@ -1258,7 +1265,7 @@ pub(crate) fn take_sniff_reads(path: &str) -> (usize, u64) {
 /// [`Sniff::container`] for the tests that pin it to the decoder's own dispatch.
 #[cfg(test)]
 pub(crate) fn sniffed_container(path: &str, structure: bool) -> Option<lightcraft_raw::RawFormat> {
-    Sniff::container(path, structure)
+    Sniff::container(path, structure).ok().flatten()
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -1291,15 +1298,16 @@ impl Sniff {
         }
     }
 
-    /// The decode version the original at `path` needs by its container; `None` when it can't be read or is no
-    /// raw this read can tell.
-    fn version(self, path: &str) -> Option<u32> {
-        let format = match self {
-            Sniff::No => return None,
-            Sniff::Read(v) => return v,
-            Sniff::Start | Sniff::Structure => Self::container(path, self == Sniff::Structure),
-        }?;
-        Some(crate::smart::source_version_for(&format!("{format:?}")))
+    /// What a read of the original at `path` finds: the decode version its container needs ([`Sniff::Read`], `None`
+    /// for no raw this read can tell), or [`Sniff::Unread`] when it can't be read. One already read stays as it is.
+    fn read(self, path: &str) -> Sniff {
+        match self {
+            Sniff::No | Sniff::Read(_) | Sniff::Unread => self,
+            Sniff::Start | Sniff::Structure => match Self::container(path, self == Sniff::Structure) {
+                Ok(format) => Sniff::Read(format.map(|f| crate::smart::source_version_for(&format!("{f:?}")))),
+                Err(Unread) => Sniff::Unread,
+            },
+        }
     }
 
     /// What [`lightcraft_raw::probe`] says the original at `path` is, from bounded reads: its first
@@ -1307,18 +1315,20 @@ impl Sniff {
     /// TIFF structure without its sample data) in a zero buffer of the file's length, which is what the decoder's
     /// dispatch looks at to tell an ERF or MEF. The length comes from the file's metadata, never from a read; past
     /// [`Self::MAX_STRUCTURE_FILE`] only the first bytes are read. The buffer is taken fallibly, all of it: a
-    /// length memory can't hold is a container not told (the proxy is kept), never an abort.
-    fn container(path: &str, structure: bool) -> Option<lightcraft_raw::RawFormat> {
+    /// length memory can't hold is a container not told (the proxy is kept), never an abort. `Err` when the file
+    /// can't be read (or the buffer taken) now, as opposed to a file read whose container this can't tell (`Ok(None)`).
+    fn container(path: &str, structure: bool) -> std::result::Result<Option<lightcraft_raw::RawFormat>, Unread> {
         use std::io::{Read, Seek, SeekFrom};
         // (never waits on a FIFO without a writer, which a catalogued original may have become)
-        let mut file = crate::read_file::open_regular(path).ok()?;
-        let len = file.metadata().ok()?.len();
+        let mut file = crate::read_file::open_regular(path).map_err(|_| Unread)?;
+        let len = file.metadata().map_err(|_| Unread)?.len();
         let mut read = 0u64;
         let scratch;
         let format = if structure && len <= Self::MAX_STRUCTURE_FILE {
             // (filled here, not left to the allocator's untouched pages: a zeroed allocation can't fail softly)
-            let mut buf = crate::read_file::buffer_for(len).ok()?;
-            buf.resize(usize::try_from(len).ok()?, 0);
+            let mut buf = crate::read_file::buffer_for(len).map_err(|_| Unread)?;
+            let Ok(size) = usize::try_from(len) else { return Ok(None) };
+            buf.resize(size, 0);
             scratch = buf.len();
             let mut loaded = lightcraft_raw::sparse::Ranges::new();
             let mut need = lightcraft_raw::sparse::Ranges::new();
@@ -1326,14 +1336,14 @@ impl Sniff {
             let mut rounds = 0;
             loop {
                 if read.saturating_add(need.total()) > Self::MAX_STRUCTURE_READ || rounds >= Self::MAX_STRUCTURE_ROUNDS {
-                    return None;
+                    return Ok(None);
                 }
                 rounds += 1;
                 for &(start, end) in need.spans() {
-                    let (Ok(a), Ok(b)) = (usize::try_from(start), usize::try_from(end)) else { return None };
-                    let dst = buf.get_mut(a..b)?;
-                    file.seek(SeekFrom::Start(start)).ok()?;
-                    file.read_exact(dst).ok()?;
+                    let (Ok(a), Ok(b)) = (usize::try_from(start), usize::try_from(end)) else { return Ok(None) };
+                    let Some(dst) = buf.get_mut(a..b) else { return Ok(None) };
+                    file.seek(SeekFrom::Start(start)).map_err(|_| Unread)?;
+                    file.read_exact(dst).map_err(|_| Unread)?;
                     read = read.saturating_add(end - start);
                     loaded.insert(start, end);
                 }
@@ -1353,7 +1363,7 @@ impl Sniff {
             format
         } else {
             let mut head = Vec::new();
-            (&mut file).take(Self::START).read_to_end(&mut head).ok()?;
+            (&mut file).take(Self::START).read_to_end(&mut head).map_err(|_| Unread)?;
             read = head.len() as u64;
             scratch = head.len();
             lightcraft_raw::probe(&head)
@@ -1376,7 +1386,7 @@ impl Sniff {
         }
         #[cfg(not(test))]
         let _ = (read, scratch);
-        format
+        Ok(format)
     }
 }
 
@@ -1401,13 +1411,18 @@ impl Ages {
         if self.sniff == Sniff::No || !crate::smart::source_stale(path) {
             return (false, self);
         }
-        let version = match (self.sniff, original) {
-            (Sniff::Read(v), _) => v,
-            (_, Some(crate::media::SourceRef::File { path: original, .. })) => self.sniff.version(original),
-            _ => None,
+        self.sniff = match (self.sniff, original) {
+            (sniff, Some(crate::media::SourceRef::File { path: original, .. })) => sniff.read(original),
+            (Sniff::Start | Sniff::Structure, _) => Sniff::Read(None),
+            (sniff, _) => sniff,
         };
-        self.sniff = Sniff::Read(version);
-        (version.is_some_and(|v| crate::smart::source_stale_below(path, v)), self)
+        let Sniff::Read(Some(version)) = self.sniff else { return (false, self) };
+        (crate::smart::source_stale_below(path, version), self)
+    }
+
+    /// Whether [`Self::checked`] could not read the original it needed to: the proxy may still be stale.
+    fn unread(&self) -> bool {
+        self.sniff == Sniff::Unread
     }
 }
 
@@ -2046,11 +2061,15 @@ fn pending_discard_retains_the_proxy_an_unselected_photo_regains_on_undo() {
 /// Every file photo can need an encoding refresh. Vendor raws and DNGs can need a look refresh,
 /// and photos developed from sensor data can need a raw-source refresh. A worker checks the
 /// versions and reads available originals. Offline originals keep their existing proxies.
-/// The folder is never created and no missing proxy is built.
+/// The folder is never created and no missing proxy is built. A scan that could not read an original whose
+/// container decides its proxy's raw decode leaves the folder unchecked for that, so a later run reads it; this
+/// run doesn't scan the folder for it again ([`crate::media::MediaCache::smart_unread_scans`]).
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn refresh_stale_smart_previews(s: &mut Session) -> Option<std::thread::JoinHandle<()>> {
     let dir = s.media.smart_dir.clone()?;
-    if !dir.is_dir() || (crate::smart::look_checked(&dir) && crate::smart::source_checked(&dir)) {
+    let unread = s.media.smart_unread_scans.clone();
+    let scanned = || unread.lock().unwrap_or_else(PoisonError::into_inner).contains(&dir);
+    if !dir.is_dir() || (crate::smart::look_checked(&dir) && (crate::smart::source_checked(&dir) || scanned())) {
         return None;
     }
     let max_edge = crate::media::SourceLevel::Preview.max_edge();
@@ -2072,7 +2091,7 @@ pub(crate) fn refresh_stale_smart_previews(s: &mut Session) -> Option<std::threa
         .name("lc-smart-look".into())
         .spawn(move || {
             let _task = task;
-            refresh_stale(&dir, jobs, &folder);
+            refresh_stale(&dir, jobs, &folder, &unread);
         })
         .map_err(|e| log::warn!("smart previews: could not start the look refresh: {e}"))
         .ok()
@@ -2080,12 +2099,14 @@ pub(crate) fn refresh_stale_smart_previews(s: &mut Session) -> Option<std::threa
 
 /// The body of [`refresh_stale_smart_previews`]: rebuild the stale proxies among `jobs`.
 #[cfg(not(target_arch = "wasm32"))]
-fn refresh_stale(dir: &Path, jobs: Vec<SmartJob>, folder: &FolderEpoch) {
+fn refresh_stale(dir: &Path, jobs: Vec<SmartJob>, folder: &FolderEpoch, unread_scans: &Mutex<Vec<PathBuf>>) {
     // Capture the LensDB identity that this scan must still match before marking it checked.
     let (generation, lens_key) = {
         let _one = SMART_WRITE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         (crate::lens_profiles::generation(), crate::lens_profiles::cache_key())
     };
+    // an original that could not be read leaves its proxy's raw decode unchecked
+    let mut unread = false;
     let stale: Vec<SmartJob> = jobs
         .into_iter()
         .filter_map(|mut job| {
@@ -2097,6 +2118,7 @@ fn refresh_stale(dir: &Path, jobs: Vec<SmartJob>, folder: &FolderEpoch) {
                 stale
             });
             job.ages = ages;
+            unread |= ages.unread();
             stale.then_some(job)
         })
         .collect();
@@ -2123,7 +2145,18 @@ fn refresh_stale(dir: &Path, jobs: Vec<SmartJob>, folder: &FolderEpoch) {
     if folder.check().is_err() || crate::lens_profiles::generation() != generation {
         return;
     }
-    if let Err(e) = crate::smart::mark_look_checked_with_lens_key(dir, lens_key).and_then(|()| crate::smart::mark_source_checked(dir)) {
+    let marked = crate::smart::mark_look_checked_with_lens_key(dir, lens_key);
+    let marked = if unread {
+        log::info!("smart previews: some originals could not be read; their proxies are checked again at a later opening");
+        let mut scans = unread_scans.lock().unwrap_or_else(PoisonError::into_inner);
+        if !scans.iter().any(|d| d == dir) {
+            scans.push(dir.to_path_buf());
+        }
+        marked
+    } else {
+        marked.and_then(|()| crate::smart::mark_source_checked(dir))
+    };
+    if let Err(e) = marked {
         log::warn!("smart previews: {e}");
     }
 }
@@ -2840,7 +2873,7 @@ mod smart_provenance_tests {
                 crate::lens_profiles::reload();
                 std::fs::write(&target, &old).unwrap();
                 let source = session.media.origin_ref_of(&photo, SourceLevel::Preview.max_edge());
-                super::refresh_stale(&dir, vec![job(&dir, &photo, source, ages)], &super::FolderEpoch::default());
+                super::refresh_stale(&dir, vec![job(&dir, &photo, source, ages)], &super::FolderEpoch::default(), &std::sync::Mutex::default());
                 assert_eq!(std::fs::read(&target).unwrap(), old);
                 assert!(!crate::smart::look_checked(&dir));
 
@@ -2848,7 +2881,7 @@ mod smart_provenance_tests {
                 let pixels = image.clone();
                 session.media.file_loader = Some(Arc::new(move |_, _, _| Ok((pixels.clone(), Default::default()))));
                 let source = session.media.origin_ref_of(&photo, SourceLevel::Preview.max_edge());
-                super::refresh_stale(&dir, vec![job(&dir, &photo, source, ages)], &super::FolderEpoch::default());
+                super::refresh_stale(&dir, vec![job(&dir, &photo, source, ages)], &super::FolderEpoch::default(), &std::sync::Mutex::default());
                 assert!(!crate::smart::is_stale_for(&target, true));
                 assert!(crate::smart::look_checked(&dir));
                 // Reset the marker before the next race attempt.
@@ -2884,6 +2917,7 @@ mod smart_provenance_tests {
             &dir,
             vec![job(&dir, &first_photo, first_source, ages), job(&dir, &second_photo, second_source.clone(), ages)],
             &super::FolderEpoch::default(),
+            &std::sync::Mutex::default(),
         );
         assert_eq!(std::fs::read(&first).unwrap(), older, "a reload during decode preserves the first proxy");
         assert_ne!(crate::lens_profiles::cache_key(), key_a);
@@ -2894,7 +2928,7 @@ mod smart_provenance_tests {
         assert_eq!(crate::lens_profiles::cache_key(), key_a);
         assert!(crate::smart::is_stale_for(&second, true));
         assert!(!crate::smart::look_checked(&dir), "the aborted scan must invalidate A's old folder marker");
-        super::refresh_stale(&dir, vec![job(&dir, &second_photo, second_source, ages)], &super::FolderEpoch::default());
+        super::refresh_stale(&dir, vec![job(&dir, &second_photo, second_source, ages)], &super::FolderEpoch::default(), &std::sync::Mutex::default());
         assert!(!crate::smart::is_stale_for(&second, true));
         assert!(crate::smart::look_checked(&dir), "a stable scan makes the folder current again");
     }
@@ -3009,7 +3043,7 @@ mod smart_provenance_tests {
         build_entered.recv_timeout(WAIT).expect("the build is decoding");
         let scan = {
             let (dir, job) = (dir.clone(), job(&dir, &photo, scan_source, ages));
-            std::thread::spawn(move || super::refresh_stale(&dir, vec![job], &super::FolderEpoch::default()))
+            std::thread::spawn(move || super::refresh_stale(&dir, vec![job], &super::FolderEpoch::default(), &std::sync::Mutex::default()))
         };
         scan_entered.recv_timeout(WAIT).expect("the scan is decoding the same proxy");
 
@@ -3034,7 +3068,7 @@ mod smart_provenance_tests {
         let scan_source = session.media.origin_ref_of(&photo, SourceLevel::Preview.max_edge());
         let scan = {
             let (dir, job) = (dir.clone(), job(&dir, &photo, scan_source, ages));
-            std::thread::spawn(move || super::refresh_stale(&dir, vec![job], &super::FolderEpoch::default()))
+            std::thread::spawn(move || super::refresh_stale(&dir, vec![job], &super::FolderEpoch::default(), &std::sync::Mutex::default()))
         };
         scan_entered.recv_timeout(WAIT).expect("the scan is decoding");
         let build = {

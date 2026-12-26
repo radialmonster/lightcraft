@@ -7558,6 +7558,39 @@ fn rearm_opening_scan(s: &mut Session, stamp: &[&PathBuf], ids: &[PhotoId]) {
     }
 }
 
+/// Review of #5558: an opening scan that can't read an original whose container decides its proxy's raw decode (a CRW
+/// saved as `.raw`, offline) doesn't count the folder as checked. That run doesn't scan it again; the next one, with
+/// the original back, rebuilds the proxy.
+#[test]
+fn an_opening_scan_that_cannot_read_an_original_checks_it_again_at_the_next_opening() {
+    use std::sync::atomic::Ordering;
+    let crw = ([b"II\x1a\0\0\0HEAPCCDR".as_slice(), &[0; 32]].concat(), 44);
+    let (mut s, src, lib, photos, calls) = smart_container_library("smartsource-offline-crw", &[("c.raw", crw, "Canon")]);
+    let (id, file, path) = &photos[0];
+    let dir = s.media.smart_dir.clone().unwrap();
+    rearm_opening_scan(&mut s, &[file], &[*id]);
+    let away = src.join("c.away");
+    std::fs::rename(path, &away).unwrap();
+    crate::cmd::previews::refresh_stale_smart_previews(&mut s).unwrap().join().unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert_eq!(smart_header(file)["source_version"], json!(2), "kept while its original is offline");
+    assert!(crate::smart::look_checked(&dir));
+    assert!(!crate::smart::source_checked(&dir), "an unread original leaves the raw decode unchecked");
+    assert!(crate::cmd::previews::refresh_stale_smart_previews(&mut s).is_none(), "not scanned again in the same run");
+
+    // the next run (an empty record of unread scans), with the original back
+    std::fs::rename(&away, path).unwrap();
+    s.media.smart_unread_scans.lock().unwrap().clear();
+    s.media.forget(*id);
+    crate::cmd::previews::refresh_stale_smart_previews(&mut s).unwrap().join().unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 1, "the CRW is decoded");
+    assert_eq!(smart_header(file)["source_version"], json!(crate::smart::SOURCE_VERSION));
+    assert!(crate::smart::source_checked(&dir));
+    assert!(crate::cmd::previews::refresh_stale_smart_previews(&mut s).is_none());
+    let _ = std::fs::remove_dir_all(&src);
+    let _ = std::fs::remove_dir_all(&lib);
+}
+
 /// Review of #1273: an ERF or MEF saved under another raw extension decodes as one, so its version-2 smart preview is
 /// rebuilt by Build Smart Previews and by the opening scan. The decoder tells those by the TIFF structure and the
 /// file's length, so that is all the refresh reads: well under a megabyte of originals of more than three.
