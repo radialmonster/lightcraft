@@ -1141,6 +1141,17 @@ fn cell(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId, r: Rect, view: 
     if let Some(resp) = &resp {
         crate::widgets::register_response(format!("thumb:{}", id.0), r, resp);
         super::second::thumbnail(app, id, resp);
+        // the stop gained the focus from the keyboard (Tab, Shift+Tab), not a click
+        let by_key = resp.gained_focus() && !ui.ctx().input(|i| i.pointer.any_pressed() || i.pointer.any_released());
+        if by_key && app.session.active() != Some(id) {
+            // the stop fell back to the first photo because the active one is filtered out of the grid: the selection
+            // follows the focus, so the photo keys act on the photo that is announced, not on a hidden one
+            let _ = app.run("library.select", serde_json::json!({"ids": [id.0], "active": id.0}));
+        }
+        if by_key && !ui.clip_rect().contains_rect(r) {
+            // Tab came to a photo scrolled out of view: bring it into view, as an arrow move does
+            ui.scroll_to_rect(r, None);
+        }
         follow_focus(ui.ctx(), resp, id, app.session.active());
     }
     let hovered = resp.as_ref().is_some_and(|resp| resp.hovered());

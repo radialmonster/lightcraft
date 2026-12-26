@@ -229,3 +229,60 @@ fn tab_reaches_the_detail_photo_which_shows_its_focus_and_moves_between_photos_b
     assert_eq!(panels(&h), shown, "Shift+Tab from the focused photo hides no panel");
     assert!(!ring(&h), "the ring goes with the focus");
 }
+
+fn rating(h: &Headless, id: lightcraft_catalog::PhotoId) -> u8 {
+    h.app.session.catalog.photo(id).expect("the photo").rating
+}
+
+/// With the active photo filtered out of the grid, Tab enters on a photo that is shown, and that photo becomes the
+/// active one: the photo keys act on the photo the focus is on, never on a hidden one.
+#[test]
+fn tab_into_a_grid_that_hides_the_active_photo_makes_the_focused_photo_the_active_one() {
+    let mut h = demo("view.photoGrid");
+    let order = visible(&mut h);
+    // the first photo has five stars and the third, made active, one
+    activate(&mut h, 0);
+    key(&mut h, "5", false);
+    activate(&mut h, 2);
+    key(&mut h, "1", false);
+    let hidden = order[2];
+    assert_eq!(rating(&h, hidden), 1);
+    assert!(h.app.run("library.filter", json!({"rating": 5})).is_ok());
+    h.settle(SETTLE);
+    let shown = visible(&mut h);
+    assert!(!shown.contains(&hidden) && !shown.is_empty(), "the filter hides the active photo and shows others");
+    assert_eq!(h.app.session.active(), Some(hidden), "the hidden photo is still the active one");
+    assert!(tab_until(&mut h, false, on_a_thumbnail), "Tab never reached a photo of the grid");
+    let focused = focused_name(&h);
+    let on = shown.iter().copied().find(|id| thumb(*id) == focused).expect("the focus is on a photo the grid shows");
+    assert_eq!(h.app.session.active(), Some(on), "the focused photo is the active one");
+    let before = rating(&h, on);
+    let stars = if before == 2 { "3" } else { "2" };
+    key(&mut h, stars, false);
+    assert_ne!(rating(&h, on), before, "the rating key rates the focused photo");
+    assert_eq!(rating(&h, hidden), 1, "the hidden photo keeps its rating");
+}
+
+/// Tab into the grid with the active photo's row scrolled away brings that photo into view, so its focus ring shows
+/// and the photo the keys act on can be seen.
+#[test]
+fn tab_into_the_grid_scrolls_the_active_photo_into_view() {
+    let mut h = demo("view.photoGrid");
+    h.app.ui.thumb_size = crate::state::THUMB_SIZE_MAX;
+    h.settle(SETTLE);
+    let order = visible(&mut h);
+    activate(&mut h, 0);
+    for _ in 0..3 {
+        key(&mut h, "PageDown", false);
+    }
+    h.settle(SETTLE);
+    assert_eq!(h.app.session.active(), Some(order[0]), "the page keys scroll and leave the active photo");
+    let viewport = |h: &Headless| h.app.widgets.iter().find(|(w, _)| w == "grid:scroll").map(|(_, r)| *r).expect("the grid");
+    let shows = |h: &Headless| h.app.widgets.iter().any(|(w, r)| Some(w.clone()) == thumb(order[0]) && r.intersects(viewport(h)));
+    assert!(!shows(&h), "the active photo's row has scrolled away");
+    assert!(tab_until(&mut h, false, on_a_thumbnail), "Tab never reached a photo of the grid");
+    assert_eq!(focused_name(&h), thumb(order[0]), "Tab enters on the active photo");
+    h.settle(SETTLE);
+    assert!(shows(&h), "the focused photo is scrolled into view");
+    assert_eq!(focused_name(&h), thumb(order[0]), "and keeps the focus");
+}
