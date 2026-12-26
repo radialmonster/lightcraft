@@ -656,3 +656,6 @@ Review claude/6077-r2 at 6501a7207 (one commit on upstream/main, process 39) for
 
 ## 6077-r3
 claude/6077-r2 (6501a7207) got a review: claude/report-6077-r2-review, one medium finding with its fix (fit to the top that hold clamps to, the table's white, on CPU and GPU, plus the test it names) and nits. New branch claude/6077-r3: 6501a7207 plus ONE commit doing exactly that. If a luminance above that top makes gamut_map_to go wrong, say what you did instead and why. Run the color_table tests and the one GPU test (LIGHTCRAFT_GPU_ALLOW_SOFTWARE=1) only. Exception to the header: report claude/report-6077-r3 with the measured numbers against V31 for the reviewer's colours and the full PR title and body, pushed by 12:42 UTC at the latest; unfinished: push what there is and say what is missing.
+
+## 5837-r3
+claude/5837-r2 (4ab29ff4e) got a review: claude/report-5837-r2-review, two findings with their fixes (hidden active photo; the stop scrolls into view when it gains the focus) and two nits. New branch claude/5837-r3: 4ab29ff4e plus ONE commit doing exactly that with a test for each. Run only the photo_focus and scroll tests. Exception to the header: report claude/report-5837-r3 with the full corrected PR title and body (Fixes #5713, part of #5837), pushed by 12:46 UTC at the latest; unfinished: push what there is and say what is missing.
