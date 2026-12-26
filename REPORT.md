@@ -18,7 +18,7 @@ Ran: cargo fmt --all --check (ok); cargo clippy -p lightcraft-engine --all-targe
 Not run: cargo xtask ci (full or --quick), the ui-egui, mcp and cli suites, and the engine integration tests.
 
 ## Follow-up (not in this change)
-crates/engine/src/lightroom_catalog.rs, offline_row_look / offline_import_defaults: a later *untouched* row of the same offline record also gets the preset picked again, from the metadata the rows have composed. With the same A/B setup, untouched row 1 (packet names the camera) and then untouched row 2 give B, while row 2 imported alone gives A. This happens on main too and was there before the PR. That row's look then becomes the remembered one.
+crates/engine/src/lightroom_catalog.rs, offline_row_look / offline_import_defaults: a later *untouched* row of the same offline record also gets the preset picked again, from the metadata the rows have composed. With the same A/B setup, untouched row 1 (packet names the camera) and then untouched row 2 give B, while row 2 imported alone gives A. This comes from reading the code only, not from a test. The same path is on main, so it predates the PR. That row's look then becomes the remembered one.
 
 ## Reply for the thread (under 80 words)
 Confirmed: the edited row picked the default preset again from metadata the earlier row's packet had already composed (its lc:scanCamera), so a camera preset could replace the global look. 5247b539e records the look an untouched row actually gave the record (settings, import look, kept profile) and puts that same look back for an edited later row. A test covers a packet edit and a settings-text edit, and fails without the change.
