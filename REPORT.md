@@ -55,7 +55,9 @@ Out-of-scope follow-ups
 
 Checks run
 - cargo fmt --all --check: clean.
-- Code reading of the paths above (findings 1-3 are from the code; a probe test for finding 1 was still compiling
-  when this was pushed, see any later commit on this branch).
-Not run here: clippy, the two new tests and their revert (the release build of lightcraft-ui-egui did not finish in
-time), the wasm check, the app on any platform, GPU.
+- cargo test -p lightcraft-ui-egui --lib --release -- leaving_: 15 passed, including both new tests.
+- Probe for finding 1 (not pushed; in_the_loupe, Side by Side, exposure edit, settle, ui.set photoGrid, step,
+  ui.set detail, step): fails on the branch with Before texture absent and a Before render pending
+  ("before_tex=false before_pending=true"). The same probe was not run on main (no time for a second release build).
+- Findings 2 and 3 are from reading the code, not run.
+Not run here: clippy, the revert run of the two new tests, the wasm check, the app on any platform, GPU.
