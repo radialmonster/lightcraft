@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### A window whose graphics memory runs out no longer stays blank
+- On Windows with DX12, a graphics card with little free memory could fail on LightCraft's first frame and leave a
+  blank white window. LightCraft now closes such a window, keeping text being typed, and starts again with the
+  next renderer. If the GPU fails later, LightCraft restarts and renders photos on the CPU, as after other GPU
+  failures. This works the same on macOS, Linux and Windows (#6901).
+
 ### Move Files to Trash in the app
 - On macOS and other Unix systems, choose **Photo ▸ Move Files to Trash…** or use a photo's grid menu. The app asks
   first, then moves the files and their unshared XMP sidecars in the background. ✕ on the activity row stops after
