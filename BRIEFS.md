@@ -471,3 +471,9 @@ Pull request #1425, next step, as FIX.md says (neighbour list and half-right-fix
 Then a regression pass over this pull request's WHOLE diff against its merge base: for every condition, filter, default or message it changes in code main already has, list the inputs whose result differs (each deleted choice, Move/Copy/Add, ticks by click, range, Check All, live/trashed/browsed/twin files) and fix each difference the pull request doesn't intend. The list goes in the report.
 Run the import, import_move, merge, reload tests of the engine, the import dialog tests of ui-egui, fmt, clippy -D warnings, the wasm check.
 Report: a reply line for each of the four threads, one REVIEW line, exact sentences for the PR body where it changes, checks run and not run.
+
+## regress-6942-d5
+Regression pass only (REVIEW.md) over the whole diff of pull request #6942 at claude/6942-d5 (6384dcbb0) against its merge base with upstream main: which photos, sizes, formats or computers did main open, import, merge or export that this pull request now refuses, shrinks or falls back on? An earlier review of the newest commits was CLEAN (claude/report-6942-d5-review); don't repeat it. Report: branch claude/report-6942-d5r-review (orphan, REPORT.md only), first two lines as REVIEW.md gives them, the list, findings.
+
+## regress-6963-7002
+Regression pass only (REVIEW.md), for two pull requests, each over its whole diff against its merge base with upstream main: #6963 at claude/6963-d5 (98b56099c) and #7002 at claude/7002-d5 (a60493b3f). Earlier reviews of their newest commits were CLEAN (claude/report-6963-d5-review, claude/report-7002-d5-review); don't repeat them. Report: two branches, claude/report-6963-d5r-review and claude/report-7002-d5r-review (orphan, REPORT.md only), first two lines each as REVIEW.md gives them, the list, findings.
