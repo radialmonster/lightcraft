@@ -88,3 +88,12 @@ Review claude/6852-fix at 3b8c4ccc7 (one commit), for #6852; PR text in claude/r
 
 ## review-6950-6953
 Two separate changes in crates/engine/src/lightroom_catalog.rs: claude/6950-fix at 54ecf7c03 (PR text in claude/report-6950) and claude/6953-fix at ca1dbc975 (claude/report-6953). Review each on its own, then say whether they merge together cleanly in either order and whether their tests pass on the merged tree. One report with a verdict for each: claude/report-6950-review.
+
+## 6020-6021
+Two issues about the face cache's memory check (crates/engine/src/faces_index.rs, memory.rs, crates/sysmem). #6021: Windows has no RAM reading there, so caches over about 4 GiB never load and every face is embedded again on each start. #6020: a cache refused for low free memory leaves no entries, so the scan embeds every face into the memory that was already short, and saving is refused. Fix the root of both: a real reading on Windows (crates/sysmem already has a cfg(windows) module and the SAFETY-comment style), and a refused cache whose faces are known not to need embedding (or a scan that waits), with a retry that can succeed. One commit if one change settles both, else two branches claude/6020-fix and claude/6021-fix. Check the Windows code with `cargo check --target x86_64-pc-windows-msvc` or -gnu for the crates that allow it, and say if it was only type-checked.
+
+## 6209
+Paste, Paste from Previous and Sync that bring a negative conversion measure every unmeasured target scan on the UI thread (crates/engine/src/cmd/develop.rs paste_items, cmd/negative.rs measure_unmeasured and measure_each). develop.negative and negativeRoll already run on a worker with an activity row (crates/ui-egui/src/menus/run.rs about 619). Reuse that path; settle what undo, cancel, and a second paste before the first is done do, and what CLI and MCP callers get (they may stay synchronous). A photo must never be left converted without its measurement.
+
+## 5116
+Counting photos on a worker clones the whole catalog map on the UI thread, over 100 ms at a million photos (crates/ui-egui/src/caches.rs about 335, crates/catalog/src/lib.rs about 341). Measure first with a made-up catalog of 100k and 1M photos. Look for the smallest honest way to make that copy cheap (shared storage with copy on write) and check what the first edit after a copy then costs, since moving the 100 ms from the count to the next slider move is no fix. If every small way does that, stop and report the numbers and the options.
