@@ -257,3 +257,6 @@ Check first that main still has it. Fix on claude/6208-fix, one commit; report c
 > - `crates/ui-egui/src/theme.rs:732`: The group name now goes through crate::i18n::tr("the craft-fonts families") instead of being a fixed English string.
 > - `crates/ui-egui/locales/de-formats.json:91`: The surrounding Fonts sentence is translated here, but the file has no entry for the group-name key.
 
+
+## review-6977-r1
+Short review of the ONE commit abbe8f200..ad280bd57 on claude/6977-r1, a round of corrections on our open draft PR #6977 (#5769); report of the round: claude/report-6977-r1. Files are deleted here: look above all for any order of failed saves, reimports, deletions, undo, library changes and a second process that removes a copy still named by the saved preferences or by a profile in the session. Report claude/report-6977-r1-review.
