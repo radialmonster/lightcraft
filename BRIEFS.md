@@ -349,3 +349,18 @@ claude/6117-fix (a47c08a9d) got a review: REPORT.md on claude/report-6117-review
 
 ## review-6980-r1
 Short review of the ONE commit bbd5c8202..5247b539e on claude/6980-r1, a round of corrections on our open draft PR #6980; report of the round: claude/report-6980-r1. Report claude/report-6980-r1-review.
+
+## 2683-r3
+claude/2683-r2 (0f46f3c8f) got a review: REPORT.md on claude/report-2683-r2-review, one finding and nits. New branch claude/2683-r3, ONE commit on current upstream/main, settling them: "held by this process" is decided from the lock (the held folders), the note only names another process, and a holder nobody can name is not called another LightCraft. Report claude/report-2683-r3 with the PR title and body (`Part of #2683`) and the diff against 0f46f3c8f.
+
+## 5184-r2
+claude/5184-fix (752d574aa) got a CLEAN review with nits: REPORT.md on claude/report-5184-review. New branch claude/5184-r2: the same, ONE commit on current upstream/main, with the nits settled: the read loop is bounded, the root store override resets itself, the certificates are backdated, no tool's name in the comments, and no PEM private key block in the source that a secret scanner would report (for example DER bytes in base64, clearly named as test data; do not try to hide a real secret, there is none). Small job. Report claude/report-5184-r2 with the PR title and body and the diff against 752d574aa.
+
+## 6977-r2
+claude/6977-r1 (ad280bd57) got a review: REPORT.md on claude/report-6977-r1-review, one low finding and two nits. New branch claude/6977-r2: ad280bd57 plus ONE commit settling them (pending copies are removed only while this library holds its lock; test as the review proposes). Small job. Report claude/report-6977-r2: the diff, short replies for the two CodeRabbit threads (as in claude/report-6977-r1, on preset_files.rs: replaced copies after a failed save; on look_profiles.rs: a copy two profiles name; under 60 words each), and the whole PR body, corrected.
+
+## review-3064-r2
+Short review of claude/3064-r2 at 8c72d011c (one commit), for #3064; the review before is claude/report-3064-review, PR text in claude/report-3064-r2. Findings settled, nothing new; run the changed tests under load (nice 19 with all cores busy) and in parallel. Report claude/report-3064-r2-review.
+
+## review-6693-r2
+Review claude/6693-r2 at 3439c9a80 (one commit, process 36), for #6693; the review before is claude/report-6693-review, PR text in claude/report-6693-r2. Findings settled, nothing new: also textures (foliage, fabric, water), gradients, small selected areas, images smaller than the windows, tiles, bands and zoomed windows against the export, and processes before 36 byte-identical. Report claude/report-6693-r2-review.
