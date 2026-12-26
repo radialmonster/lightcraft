@@ -490,7 +490,7 @@ impl RedundantCopy {
         &mut self,
         owner: Option<(String, String)>,
         check: Option<&RestoreCheck>,
-        current: &std::sync::Weak<std::sync::Mutex<()>>,
+        current: &std::sync::Weak<std::sync::Mutex<bool>>,
         still_unused: impl FnOnce(PhotoId) -> Result<bool, String>,
     ) -> Result<(), String> {
         let Some((path, hash)) = owner else {
@@ -504,7 +504,11 @@ impl RedundantCopy {
             return Err("the retained source changed; the redundant output was kept".into());
         }
         let token = current.upgrade().ok_or("the library closed; the duplicate output was kept")?;
-        let _claim = token.lock().map_err(|_| "the catalog could not be checked; the duplicate output was kept")?;
+        // (the claim guards no data but the retired mark: one a caught panic poisoned still serializes)
+        let claim = token.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if *claim {
+            return Err("another library was opened; the duplicate output was kept".into());
+        }
         if !still_unused(self.owner)? {
             return Ok(());
         }
@@ -978,7 +982,7 @@ pub fn commit_prepared(s: &mut Session, opts: &ImportOptions, now: &str, prepare
     let mut cleanup = ImportCleanup::default();
     let mut report = commit_batch(s, opts, now, prepared, &mut cleanup)?;
     if let Some(moves) = cleanup.take_moves() {
-        let done = moves.run(&std::sync::atomic::AtomicBool::new(false));
+        let done = moves.run(&|| false);
         report.moved.extend(done.moved);
         report.kept.extend(done.kept);
     }
@@ -1373,8 +1377,42 @@ fn finish_moves(s: &mut Session, placed: Vec<MovePlaced>, log0: usize, report: &
         s.move_changes.push(send);
         MoveFiles { placed: Vec::new(), library: std::sync::Arc::downgrade(&s.cleanup_identity), changes }
     });
+    // (a change that takes one of these photos away, or gives any photo one of these files, waits for the claim)
+    for m in &placed {
+        s.move_waiting.photos.insert(m.id);
+        s.move_waiting.originals.insert(move_key(&m.placed.src.to_string_lossy()));
+    }
     moves.placed.extend(placed);
 }
+
+/// The photos and originals (as named) of a Move's removals still to come, while any [`MoveFiles`] lives: a catalog
+/// change that takes one of these photos away or points a photo at one of these files waits for the claim
+/// ([`Session::move_claim`]). Any other change, like the import's own later batches, does not.
+#[derive(Debug, Default)]
+pub(crate) struct MoveWaiting {
+    pub(crate) photos: std::collections::HashSet<PhotoId>,
+    pub(crate) originals: std::collections::HashSet<String>,
+}
+
+impl MoveWaiting {
+    pub(crate) fn clear(&mut self) {
+        self.photos.clear();
+        self.originals.clear();
+    }
+
+    /// Does a photo with the file `path` refer to a waiting original (as named, whatever the case)?
+    pub(crate) fn names(&self, path: &str) -> bool {
+        self.originals.contains(&move_key(path))
+    }
+}
+
+/// How [`MoveWaiting`] compares names: an alias the worker resolves ([`MoveFiles::run`]) is not caught here.
+fn move_key(path: &str) -> String {
+    normalize_import_path(path).to_lowercase()
+}
+
+/// At most this many rounds of resolving newly relinked paths before an original is kept (the library kept changing).
+const MOVE_RESOLVE_ROUNDS: usize = 64;
 
 /// Move: the originals of committed and saved batches, to remove once each copy (and its backup) is
 /// compared again with them, while its photo is still in the same open library with the same file.
@@ -1383,8 +1421,8 @@ fn finish_moves(s: &mut Session, placed: Vec<MovePlaced>, log0: usize, report: &
 #[derive(Debug)]
 pub struct MoveFiles {
     placed: Vec<MovePlaced>,
-    /// The session's claim: gone once the library is closed or another is opened.
-    library: std::sync::Weak<std::sync::Mutex<()>>,
+    /// The session's claim: gone once the library is closed; marked retired once another is opened.
+    library: std::sync::Weak<std::sync::Mutex<bool>>,
     /// The photos that left the library or their file since the commit, with the file each has now.
     changes: std::sync::mpsc::Receiver<(PhotoId, Option<String>)>,
 }
@@ -1407,14 +1445,13 @@ impl MoveFiles {
     }
 
     /// Remove each original whose copy, and backup when it has one, still holds the same bytes, and whose photo is
-    /// still in the library that imported it, with the same file. Once `stop` is set no further original is removed:
-    /// the rest stay and are listed as kept.
-    pub fn run(self, stop: &std::sync::atomic::AtomicBool) -> MovesDone {
+    /// still in the library that imported it, with the same file. Once `stopped` says so no further original is
+    /// removed: the rest stay and are listed as kept.
+    pub fn run(self, stopped: &dyn Fn() -> bool) -> MovesDone {
         let MoveFiles { placed, library, changes } = self;
-        let stopped = || stop.load(std::sync::atomic::Ordering::Relaxed);
         let mut done = MovesDone::default();
         let mut changed = std::collections::HashSet::new();
-        // the files photos were relinked or renamed to since the commit, as named and resolved
+        // the files photos were given (relinked, renamed, added, restored) since the commit, as named and resolved
         let mut linked = std::collections::HashSet::new();
         // sidecars go once every photo is finished: a pair sharing one would keep it for each other
         let mut gone = Vec::new();
@@ -1427,34 +1464,60 @@ impl MoveFiles {
                 }
                 // a card is never wiped while the photo has one copy only: the backup is looked at again now,
                 // as the destination is (a backup drive can be unplugged while the library is saved)
-                match &backup {
+                let mut compared = match &backup {
                     Some(Err(why)) => return Err(stays(&format!("it has no backup copy ({why})"))),
-                    Some(Ok(to)) => crate::import_move::backup_intact(&p, to).map_err(|why| stays(&format!("it has no backup copy ({why})")))?,
-                    None => {}
-                }
-                crate::import_move::verify_copy(&p)?;
-                // the catalog's changes wait while the photo is checked and the original removed
+                    Some(Ok(to)) => crate::import_move::backup_compared(&p, to).map_err(|why| stays(&format!("it has no backup copy ({why})")))?,
+                    None => crate::import_move::Compared::default(),
+                };
+                compared.extend(crate::import_move::verify_copy(&p)?);
+                // (resolved before the claim: the catalog's changes don't wait for this drive)
+                let names: Vec<String> = [Some(p.src.clone()), std::fs::canonicalize(&p.src).ok()]
+                    .into_iter()
+                    .flatten()
+                    .map(|n| normalize_import_path(&n.to_string_lossy()))
+                    .collect();
                 let claim = library.upgrade().ok_or_else(|| stays("the library was closed or another one opened"))?;
-                // (it guards no data: a panic caught while another removal held it changes nothing)
-                let _claim = claim.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                for (photo, path) in changes.try_iter() {
-                    changed.insert(photo);
-                    if let Some(path) = path {
-                        linked.extend(std::fs::canonicalize(&path).ok().map(|p| normalize_import_path(&p.to_string_lossy())));
-                        linked.insert(normalize_import_path(&path));
+                // the catalog's changes wait while the photo is checked and the original removed; the paths they name
+                // are resolved with the claim let go, so they wait for no drive but the removal itself
+                let mut rounds = 0;
+                let held = loop {
+                    // (it guards no data but the retired mark: one a caught panic poisoned still serializes)
+                    let held = claim.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if *held {
+                        return Err(stays("another library was opened"));
                     }
-                }
+                    let mut fresh = Vec::new();
+                    for (photo, path) in changes.try_iter() {
+                        changed.insert(photo);
+                        if let Some(path) = path {
+                            linked.insert(normalize_import_path(&path));
+                            fresh.push(path);
+                        }
+                    }
+                    if fresh.is_empty() {
+                        break held;
+                    }
+                    drop(held);
+                    rounds += 1;
+                    if rounds > MOVE_RESOLVE_ROUNDS {
+                        return Err(stays("the library kept changing while the original was checked"));
+                    }
+                    linked.extend(
+                        fresh.iter().filter_map(|path| std::fs::canonicalize(path).ok()).map(|p| normalize_import_path(&p.to_string_lossy())),
+                    );
+                };
                 if changed.contains(&id) {
                     return Err(stays("the photo was undone, removed or relinked in the library"));
                 }
-                let names = [Some(p.src.clone()), std::fs::canonicalize(&p.src).ok()];
-                if names.iter().flatten().any(|name| linked.contains(&normalize_import_path(&name.to_string_lossy()))) {
-                    return Err(stays("another photo in the library was relinked to it"));
+                if names.iter().any(|name| linked.contains(name)) {
+                    return Err(stays("another photo in the library uses it now"));
                 }
                 if stopped() {
                     return Err(stays("the import was stopped before the original was removed"));
                 }
-                crate::import_move::remove_source(&p)
+                let removed = crate::import_move::remove_source(&p, &compared);
+                drop(held);
+                removed
             });
             match removed {
                 Ok(Ok(())) => {

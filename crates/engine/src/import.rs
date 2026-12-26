@@ -52,6 +52,7 @@ pub(crate) use auto_read::read_pool as auto_read_pool;
 pub use watch::WatchBatch;
 pub(crate) use watch::WatchedCopies;
 
+pub(crate) use commit::MoveWaiting;
 pub(crate) use commit::start_from_file;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use commit::workers;

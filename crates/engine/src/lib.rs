@@ -941,12 +941,15 @@ pub struct Session {
     /// File probes from the last import review (`library.importPreview`), reused by the import.
     pub import_probes: std::collections::HashMap<String, media::ProbeInfo>,
     /// Serialize duplicate claims with ownership changes. Workers resolve any new paths off the UI thread.
-    cleanup_identity: Arc<std::sync::Mutex<()>>,
+    /// `true` inside: retired, as another library was opened ([`Session::open_library`] marks it under the claim).
+    cleanup_identity: Arc<std::sync::Mutex<bool>>,
     cleanup_changes: Vec<std::sync::mpsc::Sender<(PhotoId, Option<String>)>>,
     /// A Move's originals waiting for removal ([`import::MoveFiles`]): the photos that left the
     /// library or their file (undo, removal, relink), with the file each now has, sent under the
     /// `cleanup_identity` claim.
     move_changes: Vec<std::sync::mpsc::Sender<(PhotoId, Option<String>)>>,
+    /// The photos and originals those removals wait on: only a change to them waits for the claim.
+    move_waiting: import::MoveWaiting,
     /// The last Synchronize Folder scan, which `folder.synchronize` acts on while it is current
     /// (see [`Session::take_folder_changes`]).
     pub folder_changes: Option<sync::FolderChanges>,
@@ -1169,6 +1172,7 @@ impl Session {
             cleanup_identity: Arc::default(),
             cleanup_changes: Vec::new(),
             move_changes: Vec::new(),
+            move_waiting: Default::default(),
             folder_changes: None,
             folder_scans: Default::default(),
             detector_region_edits: Default::default(),
@@ -1563,20 +1567,43 @@ impl Session {
         self.apply_through(op, Catalog::apply, true, None)
     }
 
-    /// Track paths that can gain or lose an owner during duplicate cleanup.
-    /// (`true` beside the id: the photo leaves the library or its file, which a Move's waiting
-    /// original must know. A Move's own later batches, which only add photos, take no claim.)
-    fn track_cleanup_ownership(&self, op: &Op, ownership: &mut Vec<(PhotoId, bool)>) {
-        let (id, leaves) = match op {
+    /// Track paths that can gain or lose an owner during duplicate cleanup, and the changes a Move's waiting
+    /// originals must know (`true` beside the id: tell the Move workers, which resolve the photo's file). `move_claim`
+    /// is set when the change takes a waiting photo away or points a photo at a waiting original by name: that one
+    /// waits for the claim. Any other, like the import's own later batches (additions, restores, promotions), takes
+    /// no claim for the Move.
+    fn track_cleanup_ownership(&self, op: &Op, ownership: &mut Vec<(PhotoId, bool)>, move_claim: &mut bool) {
+        let names = |source: &lightcraft_catalog::Source| match source {
+            lightcraft_catalog::Source::File { path } => self.move_waiting.names(path),
+            _ => false,
+        };
+        let waiting = |id: &PhotoId| self.move_waiting.photos.contains(id);
+        let (id, moves) = match op {
             Op::SetContent { id, .. } => (*id, false),
-            Op::Relink { id, .. } | Op::SetFile { id, .. } | Op::RemovePhoto { id } | Op::SetLocal { id, .. } | Op::SetDeleted { id, .. } => {
+            // it leaves the library (or becomes browsed only)
+            Op::RemovePhoto { id } | Op::SetDeleted { id, deleted: true } | Op::SetLocal { id, local: true } => {
+                *move_claim |= waiting(id);
+                (*id, waiting(id))
+            }
+            // it changes its file
+            Op::Relink { id, source, .. } | Op::SetFile { id, source, .. } => {
+                *move_claim |= waiting(id) || names(source);
                 (*id, true)
             }
-            Op::AddPhoto { photo } => (photo.id, false),
+            // it comes back with its file, or arrives with one
+            Op::SetDeleted { id, deleted: false } | Op::SetLocal { id, local: false } => {
+                *move_claim |= self.catalog.photo(*id).is_some_and(|p| names(&p.source));
+                (*id, true)
+            }
+            Op::AddPhoto { photo } => {
+                *move_claim |= names(&photo.source);
+                (photo.id, true)
+            }
             _ => return,
         };
-        if !self.cleanup_changes.is_empty() || (leaves && !self.move_changes.is_empty()) {
-            ownership.push((id, leaves));
+        let moves = moves && !self.move_changes.is_empty();
+        if !self.cleanup_changes.is_empty() || moves {
+            ownership.push((id, moves));
         }
     }
 
@@ -1617,9 +1644,11 @@ impl Session {
         // import batch here would clone every photo, although commit already keeps the journal copy.
         let mut invalidated = Vec::new();
         let mut ownership = Vec::new();
+        let mut move_claim = false;
         if (!self.cleanup_changes.is_empty() || !self.move_changes.is_empty()) && Arc::weak_count(&self.cleanup_identity) == 0 {
             self.cleanup_changes.clear();
             self.move_changes.clear();
+            self.move_waiting.clear();
         }
         let mut denoise_changed = Vec::new();
         // photos whose Convert Negative goes on or off (the eye, Undo, a paste)
@@ -1637,7 +1666,7 @@ impl Session {
         let mut detector_regions_changed = Vec::new();
         let mut pending = vec![&op];
         while let Some(op) = pending.pop() {
-            self.track_cleanup_ownership(op, &mut ownership);
+            self.track_cleanup_ownership(op, &mut ownership, &mut move_claim);
             // A rename keeps the content hash but invalidates a queued decoder's path.
             #[cfg(not(target_arch = "wasm32"))]
             if let Op::SetFile { id, .. } | Op::Relink { id, .. } | Op::SetDeleted { id, .. } | Op::SetLocal { id, .. } | Op::RemovePhoto { id } = op
@@ -1709,7 +1738,7 @@ impl Session {
         }
         // Never block the command thread on a worker doing file I/O. Only publish
         // new references after the operation has actually changed the catalog.
-        let claim = if ownership.is_empty() {
+        let claim = if !move_claim && (self.cleanup_changes.is_empty() || ownership.is_empty()) {
             None
         } else {
             // (the claim guards no data: one a worker's caught panic poisoned still serializes)
@@ -3833,17 +3862,17 @@ pub(crate) fn orientation_change(from: lightcraft_geom::Orientation, to: lightcr
     })
 }
 
-/// Tell the cleanup workers which photos an applied change touched (`true`: it left the library or its file); called
-/// under their claim.
+/// Tell the cleanup workers which photos an applied change touched, with the file each has now (`true`: the Move
+/// workers too); called under their claim when the change needed it.
 fn publish_cleanup_ownership(
     catalog: &Catalog,
     cleanup: &mut Vec<std::sync::mpsc::Sender<(PhotoId, Option<String>)>>,
     moves: &mut Vec<std::sync::mpsc::Sender<(PhotoId, Option<String>)>>,
     ownership: Vec<(PhotoId, bool)>,
 ) {
-    for (id, leaves) in ownership {
-        let leaves = leaves && !moves.is_empty();
-        if cleanup.is_empty() && !leaves {
+    for (id, to_moves) in ownership {
+        let to_moves = to_moves && !moves.is_empty();
+        if cleanup.is_empty() && !to_moves {
             continue;
         }
         let path = catalog.photo(id).and_then(|p| match &p.source {
@@ -3853,8 +3882,8 @@ fn publish_cleanup_ownership(
         if !cleanup.is_empty() {
             cleanup.retain(|tx| tx.send((id, path.clone())).is_ok());
         }
-        // (the file it has now: a Move's original another photo was relinked to stays)
-        if leaves {
+        // (the file it has now: a Move's original another photo was given stays)
+        if to_moves {
             moves.retain(|tx| tx.send((id, path.clone())).is_ok());
         }
     }

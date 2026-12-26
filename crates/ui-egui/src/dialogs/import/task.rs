@@ -136,6 +136,11 @@ impl AutoRetries {
     }
 }
 
+/// Whether the Move worker stops before its next original: the task was dropped, or the import cancelled.
+fn stopped(stop: &std::sync::atomic::AtomicBool, cancel: Option<&std::sync::atomic::AtomicBool>) -> bool {
+    stop.load(Ordering::Relaxed) || cancel.is_some_and(|c| c.load(Ordering::Relaxed))
+}
+
 /// A batch back from the Move worker; `Err(n)`: its `n` originals were left in place, unchecked.
 type MovesBack = Result<lightcraft_engine::import::MovesDone, usize>;
 
@@ -148,7 +153,10 @@ struct Moves {
     worker: Option<MoveWorker>,
     /// Batches handed over and not reported back, by their number of photos.
     pending: std::collections::VecDeque<usize>,
+    /// Set when the task is dropped.
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// The import's own cancel flag (its ✕, `activity.cancel`): the worker reads it before each original.
+    cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -167,22 +175,32 @@ impl Drop for Moves {
 impl Moves {
     /// Hand a committed batch's originals to the worker (started with the first). One that can't
     /// start removes nothing: the originals stay, counted as kept.
-    fn send(&mut self, files: lightcraft_engine::import::MoveFiles, ctx: &egui::Context, done: &mut Vec<MovesBack>) {
+    fn send(
+        &mut self,
+        files: lightcraft_engine::import::MoveFiles,
+        cancel: Option<&std::sync::Arc<std::sync::atomic::AtomicBool>>,
+        ctx: &egui::Context,
+        done: &mut Vec<MovesBack>,
+    ) {
         let n = files.len();
+        if self.cancel.is_none() {
+            self.cancel = cancel.cloned();
+        }
         #[cfg(target_arch = "wasm32")]
         {
             let _ = (n, ctx);
-            done.push(Ok(files.run(&self.stop)));
+            let (stop, cancel) = (self.stop.clone(), self.cancel.clone());
+            done.push(Ok(files.run(&move || stopped(&stop, cancel.as_deref()))));
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
             if self.worker.is_none() {
                 let (send, jobs) = std::sync::mpsc::channel::<lightcraft_engine::import::MoveFiles>();
                 let (report, results) = std::sync::mpsc::channel();
-                let (stop, ctx) = (self.stop.clone(), ctx.clone());
+                let (stop, cancel, ctx) = (self.stop.clone(), self.cancel.clone(), ctx.clone());
                 let work = move || {
                     for files in jobs {
-                        let r = lightcraft_engine::guard::catch("import move", || files.run(&stop)).ok();
+                        let r = lightcraft_engine::guard::catch("import move", || files.run(&|| stopped(&stop, cancel.as_deref()))).ok();
                         if report.send(r).is_err() {
                             break;
                         }
@@ -597,7 +615,8 @@ pub fn tick(app: &mut LightcraftApp, ctx: &egui::Context) {
     }
     let mut back = Vec::new();
     if let Some(files) = task.cleanup.take_moves() {
-        task.moves.send(files, ctx, &mut back);
+        let cancel = task.run.as_ref().map(|run| run.cancel.clone());
+        task.moves.send(files, cancel.as_ref(), ctx, &mut back);
     }
     let moves_done = task.moves.poll(&mut back);
     moves_back(&mut task, back);
@@ -608,11 +627,11 @@ pub fn tick(app: &mut LightcraftApp, ctx: &egui::Context) {
     }
     if let Some(guard) = &task.guard {
         guard.progress(task.done as u64, task.total as u64);
-        // ✕ in the stack (or `activity.cancel`): no further files are started, and no further
-        // moved original is removed (once every file is in, only the removals are stopped)
-        if guard.is_cancelled() && !task.moves.stop.load(Ordering::Relaxed) {
-            task.cancelled |= !finished;
-            task.moves.stop.store(true, Ordering::Relaxed);
+        // ✕ in the stack (or `activity.cancel`): no further files are started, and no further moved original is
+        // removed (the Move worker reads the same flag). Seen before this tick's end of the import was handled, even
+        // in the tick that sees the import end, it cancels the import; after that it stops only the removals.
+        if guard.is_cancelled() && !task.cleanup_started {
+            task.cancelled = true;
         }
         // (a Move's originals are compared and removed after the last file is in)
         if finished {
@@ -1203,5 +1222,101 @@ mod kept_profile_tests {
         let order =
             [at("2 photos not readable"), at("kept its own profile"), at("Import warnings"), at("no infrared in a DNG"), at("could not be measured")];
         assert!(order.is_sorted(), "the count, then the kept profile, the warnings, the DNG note and the scan note: {toast}");
+    }
+}
+
+#[cfg(test)]
+mod move_cancel_tests {
+    use super::*;
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+
+    fn scratch(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("lc-ui-move-cancel-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn write_png(path: &Path, seed: u8) {
+        let (w, h) = (24usize, 16usize);
+        let data: Vec<[u8; 4]> = (0..w * h).map(|i| [(i % w * 9) as u8, (i / w * 13) as u8, seed, 255]).collect();
+        let img = lightcraft_raster::Rgba8 { width: w, height: h, data };
+        let bytes = lightcraft_codecs::encode_png(&lightcraft_codecs::EncodeImage::rgba8(&img), &lightcraft_codecs::EncodeMeta::default()).unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, bytes).unwrap();
+    }
+
+    fn until(mut done: impl FnMut() -> bool, what: &str) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while !done() {
+            assert!(std::time::Instant::now() < deadline, "{what}");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    /// ✕ pressed once the photos are in: the Move worker reads the import's own cancel flag before each original, so
+    /// it removes none even before a tick passes the cancel on.
+    #[test]
+    fn the_move_worker_stops_on_the_imports_own_cancel() {
+        use lightcraft_engine::import::{ImportCleanup, ImportJob, ImportMode, ImportOptions, Organize, commit_batch};
+        let dir = scratch("worker");
+        let card = dir.join("card");
+        write_png(&card.join("a.png"), 1);
+        write_png(&card.join("b.png"), 2);
+        let mut s = lightcraft_engine::Session::new().with_fs();
+        let opts = ImportOptions {
+            mode: ImportMode::Move,
+            destination: Some(dir.join("out").to_string_lossy().to_string()),
+            organize: Organize::Flat,
+            ..Default::default()
+        };
+        let mut job = ImportJob::new(&mut s, opts).unwrap();
+        let prepared = job.prepare(&[card.to_string_lossy().to_string()], &AtomicBool::new(false));
+        let mut cleanup = ImportCleanup::default();
+        commit_batch(&mut s, &job.opts, job.now(), prepared, &mut cleanup).unwrap();
+        let files = cleanup.take_moves().expect("the originals wait for the worker");
+        let cancel = Arc::new(AtomicBool::new(true));
+        let mut moves = Moves::default();
+        let mut back = Vec::new();
+        moves.send(files, Some(&cancel), &egui::Context::default(), &mut back);
+        until(|| moves.poll(&mut back), "the worker reports back");
+        let done: Vec<_> = back.into_iter().map(|r| r.expect("the worker ran")).collect();
+        assert_eq!(done.iter().map(|d| d.moved.len()).sum::<usize>(), 0);
+        assert_eq!(done.iter().map(|d| d.kept.len()).sum::<usize>(), 2);
+        assert!(card.join("a.png").is_file() && card.join("b.png").is_file(), "the originals stay");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// ✕ seen in the very tick that sees the import end (its worker stopped at the cancel, with nothing left to send):
+    /// the import still ends as cancelled.
+    #[test]
+    fn a_cancel_seen_in_the_tick_the_import_ends_is_a_cancel() {
+        let dir = scratch("tick");
+        let empty = dir.join("empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        let mut app = LightcraftApp::new(lightcraft_engine::Session::new().with_fs(), crate::Services { png: None, ..Default::default() });
+        let ctx = egui::Context::default();
+        let queue = vec![empty.to_string_lossy().to_string()];
+        let mut task = ImportTask::new(queue.clone(), json!({"mode": "add"}), 0, false);
+        let job = lightcraft_engine::import::ImportJob::new(&mut app.session, Default::default()).unwrap();
+        let run = ImportRun::start(job, queue, None, None, &ctx).unwrap();
+        // ✕ before the first tick: the worker stops with nothing sent, so the next tick sees the import end
+        run.cancel.store(true, Ordering::Relaxed);
+        until(|| Arc::strong_count(&run.cancel) == 1, "the import's worker ends");
+        task.guard = Some(app.session.activity.start("import", "Importing", lightcraft_engine::activity::Cancel::Flag(run.cancel.clone())));
+        task.run = Some(run);
+        app.import = Some(task);
+        for _ in 0..1000 {
+            if app.import.is_none() {
+                break;
+            }
+            tick(&mut app, &ctx);
+        }
+        assert!(app.import.is_none(), "the import ended");
+        let toast = app.ui.toast.as_ref().map(|t| t.0.clone()).unwrap_or_default();
+        assert!(toast.contains("Import cancelled"), "{toast}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

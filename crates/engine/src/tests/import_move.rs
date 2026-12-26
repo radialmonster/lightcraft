@@ -1113,12 +1113,24 @@ fn a_rollback_leaves_a_file_that_replaced_the_placed_one() {
 /// and `card/b.png`, placed by copy (no hard link, so a copy can change apart from its original),
 /// with a backup in `bk` when `backup`. Issue #5353.
 fn committed_move(tag: &str, backup: bool) -> (PathBuf, Session, crate::import::ImportCleanup) {
-    use crate::import::{ImportCleanup, ImportJob, ImportMode, ImportOptions, Organize, commit_batch};
     let base = temp_dir(tag);
     let card = base.join("card");
     write_png(&card.join("a.png"), 21);
     write_png(&card.join("b.png"), 22);
     let mut s = session();
+    let read = crate::import_move::inputs_opened();
+    let (r, cleanup) = commit_move_batch(&mut s, &card, &base, backup).unwrap();
+    assert_eq!(crate::import_move::inputs_opened(), read, "the commit reads no file: {r}");
+    assert_eq!(len(&r, "imported"), 2, "{r}");
+    assert_eq!(len(&r, "moved") + len(&r, "kept"), 0, "the originals wait for the worker: {r}");
+    assert_eq!(files_under(&card), ["a.png", "b.png"]);
+    (base, s, cleanup)
+}
+
+/// Commit one Move batch of `folder` into `base/out` (backup in `base/bk` when `backup`), leaving its originals to the
+/// returned cleanup, as the desktop's import does with each batch.
+fn commit_move_batch(s: &mut Session, folder: &Path, base: &Path, backup: bool) -> crate::Result<(Value, crate::import::ImportCleanup)> {
+    use crate::import::{ImportCleanup, ImportJob, ImportMode, ImportOptions, Organize, commit_batch};
     let opts = ImportOptions {
         mode: ImportMode::Move,
         destination: Some(base.join("out").to_string_lossy().to_string()),
@@ -1127,23 +1139,47 @@ fn committed_move(tag: &str, backup: bool) -> (PathBuf, Session, crate::import::
         ..Default::default()
     };
     inject(Fault::NoLink);
-    let mut job = ImportJob::new(&mut s, opts).unwrap();
-    let prepared = job.prepare(&[card.to_string_lossy().to_string()], &std::sync::atomic::AtomicBool::new(false));
+    let mut job = ImportJob::new(s, opts).unwrap();
+    let prepared = job.prepare(&[folder.to_string_lossy().to_string()], &std::sync::atomic::AtomicBool::new(false));
     inject(Fault::None);
     let mut cleanup = ImportCleanup::default();
-    let read = crate::import_move::inputs_opened();
-    let r = serde_json::to_value(commit_batch(&mut s, &job.opts, job.now(), prepared, &mut cleanup).unwrap()).unwrap();
-    assert_eq!(crate::import_move::inputs_opened(), read, "the commit reads no file: {r}");
-    assert_eq!(len(&r, "imported"), 2, "{r}");
-    assert_eq!(len(&r, "moved") + len(&r, "kept"), 0, "the originals wait for the worker: {r}");
-    assert_eq!(files_under(&card), ["a.png", "b.png"]);
-    (base, s, cleanup)
+    let r = commit_batch(s, &job.opts, job.now(), prepared, &mut cleanup)?;
+    Ok((serde_json::to_value(r).unwrap(), cleanup))
+}
+
+/// Run a Move's removals on another thread while this one holds the library's claim: once the worker has compared
+/// the first original and waits for the claim, `meanwhile` runs, then the claim is let go. What the worker moved and
+/// kept (the reasons).
+fn run_moves_with_claim_held(s: &Session, cleanup: &mut crate::import::ImportCleanup, meanwhile: impl FnOnce()) -> (usize, Vec<String>) {
+    run_moves_holding(std::sync::Arc::clone(&s.cleanup_identity), cleanup, meanwhile)
+}
+
+/// [`run_moves_with_claim_held`], with the session's claim given (so `meanwhile` can change the session).
+fn run_moves_holding(
+    claim: std::sync::Arc<std::sync::Mutex<bool>>,
+    cleanup: &mut crate::import::ImportCleanup,
+    meanwhile: impl FnOnce(),
+) -> (usize, Vec<String>) {
+    let moves = cleanup.take_moves().expect("the batch left originals to remove");
+    let held = claim.lock().unwrap();
+    let before = std::sync::Arc::strong_count(&claim);
+    let worker = std::thread::spawn(move || moves.run(&|| false));
+    // (the worker takes its own hold on the claim once the first original is compared)
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while std::sync::Arc::strong_count(&claim) == before {
+        assert!(std::time::Instant::now() < deadline, "the worker never reached the claim");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    meanwhile();
+    drop(held);
+    let done = worker.join().unwrap();
+    (done.moved.len(), done.kept.into_iter().map(|k| k.reason).collect())
 }
 
 /// Run a Move's removals on another thread, as the desktop's import does.
 fn run_moves_elsewhere(cleanup: &mut crate::import::ImportCleanup, stop: bool) -> (usize, Vec<String>) {
     let moves = cleanup.take_moves().expect("the batch left originals to remove");
-    let done = std::thread::spawn(move || moves.run(&std::sync::atomic::AtomicBool::new(stop))).join().unwrap();
+    let done = std::thread::spawn(move || moves.run(&|| stop)).join().unwrap();
     assert!(cleanup.take_moves().is_none(), "taken once");
     (done.moved.len(), done.kept.into_iter().map(|k| k.reason).collect())
 }
@@ -1210,7 +1246,7 @@ fn a_move_worker_keeps_the_original_on_every_way_out() {
     let (base, s, mut cleanup) = committed_move("closed", false);
     let moves = cleanup.take_moves().unwrap();
     drop(s);
-    let done = moves.run(&std::sync::atomic::AtomicBool::new(false));
+    let done = moves.run(&|| false);
     assert_eq!((done.moved.len(), done.kept.len()), (0, 2), "{:?}", done.kept);
     assert_eq!(files_under(&base.join("card")), ["a.png", "b.png"]);
     let _ = std::fs::remove_dir_all(&base);
@@ -1287,7 +1323,7 @@ fn a_poisoned_claim_still_lets_the_library_and_the_move_worker_through() {
     assert!(s.cleanup_identity.is_poisoned());
     let a = photo_id(&s, "a.png");
     s.execute("photo.delete", &json!({"ids": [a]})).unwrap();
-    let done = std::thread::spawn(move || moves.run(&std::sync::atomic::AtomicBool::new(false))).join().unwrap();
+    let done = std::thread::spawn(move || moves.run(&|| false)).join().unwrap();
     assert_eq!((done.moved.len(), done.kept.len()), (1, 1), "{:?}", done.kept);
     assert_eq!(files_under(&base.join("card")), ["a.png"]);
     let _ = std::fs::remove_dir_all(&base);
@@ -1306,7 +1342,8 @@ fn another_library_opened_before_the_move_worker_keeps_the_originals() {
 }
 
 /// While the worker removes an original it holds the library's claim: a batch that only adds photos
-/// (as the import's next one does) still commits; an undo waits for the claim instead of slipping past the check.
+/// (as the import's next one does) still commits, and so does its undo; an undo of the photos whose originals wait
+/// waits for the claim instead of slipping past the check.
 #[test]
 fn a_move_worker_removing_an_original_does_not_block_the_next_batch() {
     let (base, mut s, _cleanup) = committed_move("claim", false);
@@ -1317,8 +1354,150 @@ fn a_move_worker_removing_an_original_does_not_block_the_next_batch() {
     // (a Copy: a Move would wait for the claim this thread holds)
     let r = import_move(&mut s, &[&card2], &base.join("out"), json!({"organize": "flat", "mode": "copy"}));
     assert_eq!(len(&r, "imported"), 1, "{r}");
-    assert!(s.execute("edit.undo", &json!({})).is_err(), "removing photos waits for the claim");
+    assert!(s.execute("edit.undo", &json!({})).is_ok(), "the added photo waits for no original");
+    assert!(s.execute("edit.undo", &json!({})).is_err(), "removing the photos whose originals wait waits for the claim");
     drop(held);
     assert!(s.execute("edit.undo", &json!({})).is_ok());
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// Each file the worker compared is looked at again, under the claim, right before the original goes: a copy removed
+/// or replaced, a backup removed, or an original replaced after the comparison keeps the original (and the file that
+/// replaced it). Here they change while the worker waits for the claim.
+#[test]
+fn files_that_change_after_the_comparison_keep_the_original() {
+    let after = |kept: &[String]| kept.iter().any(|k| k.contains("after it was compared"));
+
+    // the copies are removed (a drive's folder cleared): no original goes, or the photo would have no file at all
+    let (base, s, mut cleanup) = committed_move("recheck-gone", false);
+    let out = base.join("out");
+    let (moved, kept) = run_moves_with_claim_held(&s, &mut cleanup, || {
+        std::fs::remove_file(out.join("a.png")).unwrap();
+        std::fs::remove_file(out.join("b.png")).unwrap();
+    });
+    assert_eq!((moved, kept.len()), (0, 2), "{kept:?}");
+    assert!(after(&kept), "{kept:?}");
+    assert_eq!(files_under(&base.join("card")), ["a.png", "b.png"]);
+    let _ = std::fs::remove_dir_all(&base);
+
+    // the copies are replaced by other files with the same bytes: not the files compared, so the first original stays
+    let (base, s, mut cleanup) = committed_move("recheck-replaced", false);
+    let out = base.join("out");
+    let (moved, kept) = run_moves_with_claim_held(&s, &mut cleanup, || {
+        for name in ["a.png", "b.png"] {
+            let bytes = std::fs::read(out.join(name)).unwrap();
+            std::fs::remove_file(out.join(name)).unwrap();
+            std::fs::write(out.join(name), bytes).unwrap();
+        }
+    });
+    assert_eq!(moved + kept.len(), 2, "{kept:?}");
+    assert!(after(&kept), "{kept:?}");
+    assert!(!files_under(&base.join("card")).is_empty());
+    let _ = std::fs::remove_dir_all(&base);
+
+    // the requested backups are removed: the original is the photo's second copy, so it stays
+    let (base, s, mut cleanup) = committed_move("recheck-backup", true);
+    let bk = base.join("bk");
+    let (moved, kept) = run_moves_with_claim_held(&s, &mut cleanup, || {
+        for f in files_under(&bk).into_iter().filter(|f| f.ends_with(".png")) {
+            std::fs::remove_file(bk.join(f)).unwrap();
+        }
+    });
+    assert_eq!((moved, kept.len()), (0, 2), "{kept:?}");
+    assert!(after(&kept), "{kept:?}");
+    assert_eq!(files_under(&base.join("card")), ["a.png", "b.png"]);
+    let _ = std::fs::remove_dir_all(&base);
+
+    // the originals are replaced by other pictures: never compared with any copy, so they are not removed
+    let (base, s, mut cleanup) = committed_move("recheck-source", false);
+    let card = base.join("card");
+    let (moved, kept) = run_moves_with_claim_held(&s, &mut cleanup, || {
+        write_png(&card.join("a.png"), 31);
+        write_png(&card.join("b.png"), 32);
+    });
+    assert_eq!((moved, kept.len()), (0, 2), "{kept:?}");
+    assert!(after(&kept), "{kept:?}");
+    assert_eq!(files_under(&card), ["a.png", "b.png"]);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// While the Move worker holds the claim for an earlier batch's original, the import's own later batch restores a
+/// photo from Recently Deleted, and an import promotes a browsed photo: neither takes a waiting photo or original, so
+/// both commit without waiting for the claim, and the earlier batch's originals still go.
+#[test]
+fn a_later_batch_that_restores_or_promotes_commits_while_the_move_worker_holds_the_claim() {
+    let (base, mut s, mut cleanup) = committed_move("later-restore", false);
+    // a photo in Recently Deleted with the bytes the next batch brings
+    let elsewhere = base.join("elsewhere");
+    write_png(&elsewhere.join("c.png"), 23);
+    let copy = json!({"paths": [elsewhere.to_string_lossy()], "mode": "copy", "destination": base.join("lib").to_string_lossy(), "organize": "flat"});
+    let r = s.execute("library.import", &copy).unwrap();
+    let deleted = r["imported"][0].as_u64().unwrap();
+    s.execute("photo.delete", &json!({"ids": [deleted]})).unwrap();
+    // a browsed photo
+    let browsed = base.join("browsed").join("d.png");
+    write_png(&browsed, 24);
+    let r = s.execute("library.import", &json!({"paths": [browsed.to_string_lossy()], "local": true})).unwrap();
+    let local = r["imported"][0].as_u64().unwrap();
+    let card2 = base.join("card2");
+    write_png(&card2.join("c.png"), 23);
+    let photo = |s: &Session, id: u64| s.catalog.photo(lightcraft_catalog::PhotoId(id)).cloned().unwrap();
+    let claim = std::sync::Arc::clone(&s.cleanup_identity);
+    let mut later = None;
+    let mut promoted = None;
+    let (moved, kept) = run_moves_holding(claim, &mut cleanup, || {
+        later = Some(commit_move_batch(&mut s, &card2, &base, false).map(|(r, _)| r));
+        promoted = Some(s.execute("library.import", &json!({"paths": [browsed.to_string_lossy()]})));
+    });
+    let later = later.unwrap().expect("the later batch commits while the claim is held");
+    assert_eq!(len(&later, "restored"), 1, "{later}");
+    assert!(!photo(&s, deleted).deleted, "the photo is back from Recently Deleted");
+    promoted.unwrap().expect("the promotion commits while the claim is held");
+    assert!(!photo(&s, local).local, "the browsed photo is in the library now");
+    assert_eq!((moved, kept.len()), (2, 0), "the earlier batch's originals still go: {kept:?}");
+    assert!(files_under(&base.join("card")).is_empty());
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// Photos given a waiting original after the commit: a browsed record added for it (as a Local import does), or
+/// restored with it. While the worker holds the claim such a change waits ("try again"); once committed, the worker
+/// keeps that original, as the photo needs it, and the other one still goes.
+#[test]
+fn a_waiting_original_a_new_photo_refers_to_stays() {
+    let (base, mut s, mut cleanup) = committed_move("new-reference", false);
+    let original = base.join("card").join("a.png");
+    let browse = json!({"paths": [original.to_string_lossy()], "local": true});
+    let claim = std::sync::Arc::clone(&s.cleanup_identity);
+    let held = claim.lock().unwrap();
+    assert!(s.execute("library.import", &browse).is_err(), "adding a photo for a waiting original waits for the claim");
+    drop(held);
+    let r = s.execute("library.import", &browse).unwrap();
+    assert_eq!(len(&r, "imported"), 1, "{r}");
+    let (moved, kept) = run_moves_elsewhere(&mut cleanup, false);
+    assert_eq!((moved, kept.len()), (1, 1), "{kept:?}");
+    assert!(kept.iter().any(|k| k.contains("another photo")), "{kept:?}");
+    assert!(original.is_file(), "the browsed photo's file is still there");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// Another library opened while the worker holds the claim: the switch is refused (the library stays open) instead of
+/// waiting for the drive; once the worker let it go, the switch goes through, and a worker that took hold of the old
+/// library's claim just before keeps its originals.
+#[test]
+fn another_library_waits_for_a_held_claim_and_retires_it() {
+    let (base, mut s, mut cleanup) = committed_move("switch-held", false);
+    let claim = std::sync::Arc::clone(&s.cleanup_identity);
+    let held = claim.lock().unwrap();
+    assert!(s.open_library(base.join("other-library"), false).is_err(), "no switch while a removal holds the claim");
+    assert_eq!(s.catalog.photos().count(), 2, "the library stays open");
+    drop(held);
+    // (a worker that upgraded its claim just before the switch keeps it alive past it)
+    let moves = cleanup.take_moves().unwrap();
+    s.open_library(base.join("other-library"), false).unwrap();
+    let done = std::thread::spawn(move || moves.run(&|| false)).join().unwrap();
+    drop(claim);
+    assert_eq!((done.moved.len(), done.kept.len()), (0, 2), "{:?}", done.kept);
+    assert!(done.kept.iter().all(|k| k.reason.contains("another library")), "{:?}", done.kept);
+    assert_eq!(files_under(&base.join("card")), ["a.png", "b.png"]);
     let _ = std::fs::remove_dir_all(&base);
 }

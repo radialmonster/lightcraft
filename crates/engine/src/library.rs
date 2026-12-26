@@ -1168,6 +1168,19 @@ impl Session {
             Some(retention) => Some(crate::cmd::previews::DiscardRetention::for_edit(retention)?),
             None => None,
         };
+        // Likewise a worker removing files for the old library's photos (a Move's originals, an import's duplicate
+        // copies): while one holds the claim the library stays open, without waiting for its drive; once this holds
+        // it, the claim is marked retired, so a worker waiting for it keeps the files it still holds.
+        let retiring = Arc::clone(&self.cleanup_identity);
+        let mut retired = match retiring.try_lock() {
+            Ok(claim) => claim,
+            Err(std::sync::TryLockError::Poisoned(claim)) => claim.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                return Err(EngineError::Other(
+                    "An import is removing files it no longer needs, so the library stays open. Try again in a moment.".into(),
+                ));
+            }
+        };
         let sidecar_notice = self.finish_sidecar_retries()?;
         // Only now is the switch certain. Stop old view writes before saving
         // the size hint, while it still belongs to the old library.
@@ -1206,6 +1219,8 @@ impl Session {
         self.catalog = catalog;
         // nor do the claims of workers removing files for the old library's photos (a Move's originals, an import's
         // duplicate copies): they keep the files they still hold
+        *retired = true;
+        drop(retired);
         self.cleanup_identity = std::sync::Arc::default();
         // nor does a folder's metadata job (dropped here, after the steps that can fail: a library that stays open keeps its job)
         self.folder_metadata = None;

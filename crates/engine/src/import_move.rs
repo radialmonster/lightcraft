@@ -60,16 +60,79 @@ pub(crate) struct FileId {
 impl FileId {
     /// The identity of the file at `path`, as it is now (`None`: it can't be read).
     pub(crate) fn of(path: &Path) -> Option<FileId> {
-        let m = fs::symlink_metadata(path).ok()?;
+        fs::symlink_metadata(path).ok().map(|m| FileId::from_meta(&m))
+    }
+
+    fn from_meta(m: &fs::Metadata) -> FileId {
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
-            Some(FileId { inode: (m.dev(), m.ino()) })
+            FileId { inode: (m.dev(), m.ino()) }
         }
         #[cfg(not(unix))]
         {
-            Some(FileId { made: (m.len(), m.modified().ok()) })
+            FileId { made: (m.len(), m.modified().ok()) }
         }
+    }
+}
+
+/// A file as a comparison saw it: which file it is ([`FileId`]), its size and its modification time (and, on Unix,
+/// its status change time). A file replaced, rewritten or truncated at the same path since has another one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Stamp {
+    id: FileId,
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+    #[cfg(unix)]
+    changed: (i64, i64),
+}
+
+impl Stamp {
+    /// The file at `path` as it is now (`None`: it can't be read).
+    pub(crate) fn of(path: &Path) -> Option<Stamp> {
+        let m = fs::symlink_metadata(path).ok()?;
+        Some(Stamp {
+            id: FileId::from_meta(&m),
+            len: m.len(),
+            modified: m.modified().ok(),
+            #[cfg(unix)]
+            changed: {
+                use std::os::unix::fs::MetadataExt;
+                (m.ctime(), m.ctime_nsec())
+            },
+        })
+    }
+}
+
+/// The files a Move compared before removing an original (the original, its copy, its backup), each as it was
+/// throughout the comparison. [`remove_source`] looks at each again right before the original goes.
+#[derive(Debug, Default)]
+pub(crate) struct Compared {
+    files: Vec<(PathBuf, Stamp)>,
+}
+
+impl Compared {
+    /// Run `compare` on `paths`; each must be the same file, unchanged, before and after it.
+    fn around(paths: &[&Path], compare: impl FnOnce() -> Result<(), String>) -> Result<Compared, String> {
+        let before: Vec<Option<Stamp>> = paths.iter().map(|path| Stamp::of(path)).collect();
+        compare()?;
+        let mut files = Vec::with_capacity(paths.len());
+        for (path, before) in paths.iter().zip(before) {
+            match before {
+                Some(stamp) if Stamp::of(path).as_ref() == Some(&stamp) => files.push((path.to_path_buf(), stamp)),
+                _ => return Err(format!("{} changed while it was compared: the original is kept", path.display())),
+            }
+        }
+        Ok(Compared { files })
+    }
+
+    pub(crate) fn extend(&mut self, other: Compared) {
+        self.files.extend(other.files);
+    }
+
+    /// The first file that is not the one compared any more (replaced, changed or gone).
+    fn changed_since(&self) -> Option<&Path> {
+        self.files.iter().find(|(path, stamp)| Stamp::of(path).as_ref() != Some(stamp)).map(|(path, _)| path.as_path())
     }
 }
 
@@ -392,6 +455,11 @@ pub(crate) fn backup_intact(p: &Placed, backup: &Path) -> Result<(), String> {
     p.sidecars.iter().try_for_each(|sc| sidecar_backup_intact(sc, backup))
 }
 
+/// [`backup_intact`], with the photo's copy and its backup as they were compared, for [`remove_source`].
+pub(crate) fn backup_compared(p: &Placed, backup: &Path) -> Result<Compared, String> {
+    Compared::around(&[&p.dst, backup], || backup_intact(p, backup))
+}
+
 /// The backup of a placed sidecar, beside its photo's (`backup`), as [`backup_intact`] checks it.
 fn sidecar_backup_intact(sc: &PlacedSidecar, backup: &Path) -> Result<(), String> {
     let dir = backup.parent().unwrap_or(backup);
@@ -451,29 +519,34 @@ pub(crate) fn remove_written(files: &[Written]) {
 }
 
 /// Before a placed photo's source is removed (its catalog record is committed and saved): is the
-/// destination still there with the same bytes? `Err` = the source must be kept (why). Then
-/// [`remove_source`]; its sidecars go afterwards ([`finish_sidecars`]).
-pub(crate) fn verify_copy(p: &Placed) -> Result<(), String> {
+/// destination still there with the same bytes? `Err` = the source must be kept (why). `Ok`: the
+/// original and its copy as compared, for [`remove_source`]; its sidecars go afterwards ([`finish_sidecars`]).
+pub(crate) fn verify_copy(p: &Placed) -> Result<Compared, String> {
     // compare the bytes now: either file may have changed since the copy was verified
-    let same = match (fs::metadata(&p.src), fs::metadata(&p.dst)) {
-        (Ok(s), Ok(d)) => s.is_file() && d.is_file() && same_bytes(&p.src, &p.dst).unwrap_or(false),
-        _ => false,
+    let compare = || {
+        let same = match (fs::metadata(&p.src), fs::metadata(&p.dst)) {
+            (Ok(s), Ok(d)) => s.is_file() && d.is_file() && same_bytes(&p.src, &p.dst).unwrap_or(false),
+            _ => false,
+        };
+        if same { Ok(()) } else { Err(format!("{} is missing or changed: the original is kept", p.dst.display())) }
     };
-    if !same {
-        return Err(format!("{} is missing or changed: the original is kept", p.dst.display()));
-    }
-    Ok(())
+    Compared::around(&[&p.src, &p.dst], compare)
 }
 
 /// [`verify_copy`], then [`remove_source`] (tests).
 #[cfg(test)]
 pub(crate) fn finish(p: &Placed) -> Result<(), String> {
-    verify_copy(p)?;
-    remove_source(p)
+    let compared = verify_copy(p)?;
+    remove_source(p, &compared)
 }
 
-/// Remove a placed photo's source, once [`verify_copy`] passed. `Err` = it stays (why).
-pub(crate) fn remove_source(p: &Placed) -> Result<(), String> {
+/// Remove a placed photo's source, once [`verify_copy`] passed: only while every file it (and a backup check)
+/// compared is still the file compared, unchanged. `Err` = it stays (why). (Path-based: this narrows the window in
+/// which another program can swap a file, it cannot close it.)
+pub(crate) fn remove_source(p: &Placed, compared: &Compared) -> Result<(), String> {
+    if let Some(path) = compared.changed_since() {
+        return Err(format!("{} changed or went away after it was compared: the original is kept", path.display()));
+    }
     if injected(Fault::FailRemove) {
         return Err("could not remove the original (injected): it stays where it was".into());
     }
