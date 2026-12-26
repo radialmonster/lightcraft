@@ -506,3 +506,6 @@ Review claude/6942-r1 at e41627351 (one commit on PR #6942's head 5b580bdc6); cl
 
 ## pr-7009-review-6972
 Two steps. (1) Independent review of claude/6972-c1 (c4003c999, one commit on PR #6972's head 3577ca71c; claude/report-6972-c1, threads/6972.md): report claude/report-6972-c1-review with a verdict, push that first. (2) See "PR round" above; PR #7009, one thread. Also look at the follow-up in claude/report-3064-r2-review (endless_interim_responses_are_refused can hang under load): same kind of fault as #3064, fix it in the same commit if it is small.
+
+## review-1425-r1
+Review claude/1425-r1 at 954a7bb98 (one commit on PR #1425's head 3b868871d); claude/report-1425-r1, threads in threads/1425.md. Above all: no Move ever removes a file a record still uses, no import that worked before is refused, cost on large imports and network shares, Windows paths, keyboard focus in the review. Report claude/report-1425-r1-review.
