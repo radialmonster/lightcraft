@@ -1021,3 +1021,117 @@ fn a_rollback_leaves_a_file_that_replaced_the_placed_one() {
     assert!(src.join("b.png").exists(), "the source is never touched");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// A Move batch committed (and saved) with its originals not yet removed: the photos `card/a.png`
+/// and `card/b.png`, placed by copy (no hard link, so a copy can change apart from its original),
+/// with a backup in `bk` when `backup`. Issue #5353.
+fn committed_move(tag: &str, backup: bool) -> (PathBuf, Session, crate::import::ImportCleanup) {
+    use crate::import::{ImportCleanup, ImportJob, ImportMode, ImportOptions, Organize, commit_batch};
+    let base = temp_dir(tag);
+    let card = base.join("card");
+    write_png(&card.join("a.png"), 21);
+    write_png(&card.join("b.png"), 22);
+    let mut s = session();
+    let opts = ImportOptions {
+        mode: ImportMode::Move,
+        destination: Some(base.join("out").to_string_lossy().to_string()),
+        backup: backup.then(|| base.join("bk").to_string_lossy().to_string()),
+        organize: Organize::Flat,
+        ..Default::default()
+    };
+    inject(Fault::NoLink);
+    let mut job = ImportJob::new(&mut s, opts).unwrap();
+    let prepared = job.prepare(&[card.to_string_lossy().to_string()], &std::sync::atomic::AtomicBool::new(false));
+    inject(Fault::None);
+    let mut cleanup = ImportCleanup::default();
+    let read = crate::import_move::inputs_opened();
+    let r = serde_json::to_value(commit_batch(&mut s, &job.opts, job.now(), prepared, &mut cleanup).unwrap()).unwrap();
+    assert_eq!(crate::import_move::inputs_opened(), read, "the commit reads no file: {r}");
+    assert_eq!(len(&r, "imported"), 2, "{r}");
+    assert_eq!(len(&r, "moved") + len(&r, "kept"), 0, "the originals wait for the worker: {r}");
+    assert_eq!(files_under(&card), ["a.png", "b.png"]);
+    (base, s, cleanup)
+}
+
+/// Run a Move's removals on another thread, as the desktop's import does; back here for the report.
+fn run_moves_elsewhere(s: &mut Session, cleanup: &mut crate::import::ImportCleanup, stop: bool) -> (usize, Vec<String>) {
+    let moves = cleanup.take_moves().expect("the batch left originals to remove");
+    let done = std::thread::spawn(move || moves.run(&std::sync::atomic::AtomicBool::new(stop))).join().unwrap();
+    let (moved, kept) = done.finish(s);
+    assert!(cleanup.take_moves().is_none(), "taken once");
+    (moved.len(), kept.into_iter().map(|k| k.reason).collect())
+}
+
+/// Issue #5353: the commit on the UI thread compares nothing; the worker removes each original only
+/// after its copy and backup compare equal.
+#[test]
+fn a_move_compares_its_originals_off_the_committing_thread() {
+    let (base, mut s, mut cleanup) = committed_move("off-thread", true);
+    let read = crate::import_move::inputs_opened();
+    let (moved, kept) = run_moves_elsewhere(&mut s, &mut cleanup, false);
+    assert_eq!(crate::import_move::inputs_opened(), read, "the comparisons ran on the worker");
+    assert_eq!((moved, kept.len()), (2, 0), "{kept:?}");
+    assert!(files_under(&base.join("card")).is_empty());
+    assert_eq!(files_under(&base.join("out")), ["a.png", "b.png"]);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// Each way a Move's worker can fail keeps the original: a stop (Cancel), a copy that changed or a
+/// destination that went away, a backup that went away, a quit before the worker ran.
+#[test]
+fn a_move_worker_keeps_the_original_on_every_way_out() {
+    // stopped before it started
+    let (base, mut s, mut cleanup) = committed_move("stop", false);
+    let (moved, kept) = run_moves_elsewhere(&mut s, &mut cleanup, true);
+    assert_eq!((moved, kept.len()), (0, 2), "{kept:?}");
+    assert!(kept.iter().all(|k| k.contains("stopped")), "{kept:?}");
+    assert_eq!(files_under(&base.join("card")), ["a.png", "b.png"]);
+    let _ = std::fs::remove_dir_all(&base);
+
+    // one copy changed, the other's folder is gone with it (a drive unplugged)
+    let (base, mut s, mut cleanup) = committed_move("changed", false);
+    let out = base.join("out");
+    let mut bytes = std::fs::read(out.join("a.png")).unwrap();
+    bytes.push(0);
+    std::fs::write(out.join("a.png"), bytes).unwrap();
+    std::fs::remove_file(out.join("b.png")).unwrap();
+    let (moved, kept) = run_moves_elsewhere(&mut s, &mut cleanup, false);
+    assert_eq!((moved, kept.len()), (0, 2), "{kept:?}");
+    assert_eq!(files_under(&base.join("card")), ["a.png", "b.png"]);
+    let _ = std::fs::remove_dir_all(&base);
+
+    // the backup drive went away between the commit and the worker
+    let (base, mut s, mut cleanup) = committed_move("backup-gone-later", true);
+    std::fs::remove_dir_all(base.join("bk")).unwrap();
+    let (moved, kept) = run_moves_elsewhere(&mut s, &mut cleanup, false);
+    assert_eq!((moved, kept.len()), (0, 2), "{kept:?}");
+    assert!(kept.iter().all(|k| k.contains("no backup copy")), "{kept:?}");
+    assert_eq!(files_under(&base.join("card")), ["a.png", "b.png"]);
+    let _ = std::fs::remove_dir_all(&base);
+
+    // the app quit before the worker ran: what it held is dropped, nothing is removed
+    let (base, _s, mut cleanup) = committed_move("quit", false);
+    drop(cleanup.take_moves());
+    assert_eq!(files_under(&base.join("card")), ["a.png", "b.png"]);
+    assert_eq!(files_under(&base.join("out")), ["a.png", "b.png"]);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// The import undone while its originals are being compared: Undo takes the records, never the
+/// copies, so an original still goes only when its copy compares equal, and the photo's bytes stay
+/// at the destination.
+#[test]
+fn an_import_undone_before_the_move_worker_keeps_a_copy_of_every_photo() {
+    let (base, mut s, mut cleanup) = committed_move("undo", false);
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert!(photo_paths(&s).is_empty());
+    let out = base.join("out");
+    let mut bytes = std::fs::read(out.join("a.png")).unwrap();
+    bytes.push(0);
+    std::fs::write(out.join("a.png"), bytes).unwrap();
+    let (moved, kept) = run_moves_elsewhere(&mut s, &mut cleanup, false);
+    assert_eq!((moved, kept.len()), (1, 1), "{kept:?}");
+    assert_eq!(files_under(&base.join("card")), ["a.png"], "the original of the changed copy stays");
+    assert_eq!(files_under(&out), ["a.png", "b.png"]);
+    let _ = std::fs::remove_dir_all(&base);
+}

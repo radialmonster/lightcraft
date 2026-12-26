@@ -364,9 +364,17 @@ struct RedundantCopy {
 pub struct ImportCleanup {
     copies: Vec<RedundantCopy>,
     checks: HashMap<PhotoId, RestoreCheck>,
+    /// Move: the originals of the batches committed so far, not yet removed.
+    moves: MoveFiles,
 }
 
 impl ImportCleanup {
+    /// Move: take the originals the committed batches left to remove ([`MoveFiles::run`], off the
+    /// UI thread; then [`MovesDone::finish`] on it). `None`: there are none.
+    pub fn take_moves(&mut self) -> Option<MoveFiles> {
+        (!self.moves.is_empty()).then(|| std::mem::take(&mut self.moves))
+    }
+
     /// Snapshot the catalog decision without touching the file system.
     pub fn job(self, s: &mut Session) -> Option<impl FnOnce() -> Vec<(String, String)> + Send + use<>> {
         if self.copies.is_empty() {
@@ -935,6 +943,11 @@ pub(super) fn reassign_twins(prepared: &mut Prepared, skipped: &std::collections
 pub fn commit_prepared(s: &mut Session, opts: &ImportOptions, now: &str, prepared: Prepared) -> crate::Result<ImportReport> {
     let mut cleanup = ImportCleanup::default();
     let mut report = commit_batch(s, opts, now, prepared, &mut cleanup)?;
+    if let Some(moves) = cleanup.take_moves() {
+        let (moved, kept) = moves.run(&std::sync::atomic::AtomicBool::new(false)).finish(s);
+        report.moved.extend(moved);
+        report.kept.extend(kept);
+    }
     if let Some(job) = cleanup.job(s) {
         report.failed.extend(job());
     }
@@ -942,7 +955,8 @@ pub fn commit_prepared(s: &mut Session, opts: &ImportOptions, now: &str, prepare
 }
 
 /// Like [`commit_prepared`], leaving duplicate verification and removal to
-/// [`ImportCleanup::job`] after the last batch.
+/// [`ImportCleanup::job`] after the last batch, and a Move's originals to
+/// [`ImportCleanup::take_moves`]: this reads none of the photos' files.
 pub fn commit_batch(
     s: &mut Session,
     opts: &ImportOptions,
@@ -1167,7 +1181,7 @@ pub fn commit_batch(
     // A failed catalog commit must not mark the source as complete.
     s.complete_watched_copies(finished);
     if !placed.is_empty() {
-        finish_moves(s, placed, log0, &mut report);
+        finish_moves(s, placed, log0, &mut report, cleanup);
     }
     Ok(report)
 }
@@ -1287,12 +1301,20 @@ fn note_no_backup_in_place(s: &Session, opts: &ImportOptions, id: PhotoId, repor
     }
 }
 
-/// Move, after the commit: save the library, then remove each source whose destination is
-/// still intact. Nothing is removed when the library can't be saved: saved is on disk, not just
-/// handed to the catalog log's thread, which looks at the folder only when it writes (issue #3240),
-/// so the log is flushed first.
-fn finish_moves(s: &mut Session, placed: Vec<(crate::import_move::Placed, Option<Result<PathBuf, String>>)>, log0: usize, report: &mut ImportReport) {
-    // (saving here clears the pending ops, so the sidecars `execute` would auto-write are written here)
+/// Move, after the commit: save the library, then hand the placed photos to [`ImportCleanup`], whose
+/// [`MoveFiles`] removes each source whose destination is still intact. Nothing is removed when the
+/// library can't be saved: saved is on disk, not just handed to the catalog log's thread, which
+/// looks at the folder only when it writes (issue #3240), so the log is flushed first. No file is
+/// read here: the comparisons are the worker's (issue #5353).
+fn finish_moves(
+    s: &mut Session,
+    placed: Vec<(crate::import_move::Placed, Option<Result<PathBuf, String>>)>,
+    log0: usize,
+    report: &mut ImportReport,
+    cleanup: &mut ImportCleanup,
+) {
+    // (saving here clears the pending ops, so the sidecars `execute` would auto-write are written
+    // once the originals are done: [`MovesDone::finish`])
     let auto: Vec<Op> = if s.xmp.auto_write { s.pending_log.get(log0..).map(<[Op]>::to_vec).unwrap_or_default() } else { Vec::new() };
     let before = s.pending_log.len();
     if let Err(e) = s.persist().and_then(|()| s.flush_log()) {
@@ -1302,39 +1324,95 @@ fn finish_moves(s: &mut Session, placed: Vec<(crate::import_move::Placed, Option
         }
         return;
     }
-    // sidecars go once every photo is finished: a pair sharing one would keep it for each other
-    let mut gone = Vec::new();
-    for (p, backup) in placed {
-        let from = p.src.to_string_lossy().to_string();
-        // a card is never wiped while the photo has one copy only: the backup is looked at again now,
-        // as the destination is (a backup drive can be unplugged while the library is saved)
-        let no_backup = match &backup {
-            Some(Err(why)) => Some(why.clone()),
-            Some(Ok(to)) => crate::import_move::backup_intact(&p, to).err(),
-            None => None,
-        };
-        if let Some(why) = no_backup {
-            let reason = format!("it has no backup copy ({why}): the original stays; the photo uses the copy at {}", p.dst.display());
-            report.kept.push(Kept { path: from, reason });
-            continue;
-        }
-        match crate::import_move::finish(&p) {
-            Ok(()) => {
-                let sidecars = p.sidecars.iter().map(|sc| sc.dst.to_string_lossy().to_string()).collect();
-                report.moved.push(Moved { from, to: p.dst.to_string_lossy().to_string(), sidecars });
-                gone.push((p, backup.and_then(Result::ok)));
-            }
-            Err(reason) => {
-                log::warn!("import: move {from}: {reason}");
-                report.kept.push(Kept { path: from, reason });
-            }
-        }
+    if s.pending_log.len() < before {
+        auto.iter().for_each(|o| crate::sidecar::op_photos(o, &mut cleanup.moves.sidecars));
     }
-    for (p, backup) in &gone {
-        report.kept.extend(crate::import_move::finish_sidecars(p, backup.as_deref()).into_iter().map(|(path, reason)| Kept { path, reason }));
+    cleanup.moves.placed.extend(placed);
+}
+
+/// Move: the originals of committed and saved batches, to remove once each copy (and its backup) is
+/// compared again with them. [`MoveFiles::run`] reads every file and touches no catalog: run it off
+/// the UI thread. Dropped without running, it removes nothing.
+#[derive(Debug, Default)]
+pub struct MoveFiles {
+    placed: Vec<(crate::import_move::Placed, Option<Result<PathBuf, String>>)>,
+    /// The photos whose sidecars the save took from `execute`'s auto-write: written after the
+    /// comparisons, which a rewritten sidecar would fail.
+    sidecars: Vec<PhotoId>,
+}
+
+/// What [`MoveFiles::run`] did; [`MovesDone::finish`] writes the sidecars it held back.
+#[derive(Debug, Default)]
+pub struct MovesDone {
+    pub moved: Vec<Moved>,
+    pub kept: Vec<Kept>,
+    sidecars: Vec<PhotoId>,
+}
+
+impl MoveFiles {
+    /// The number of photos whose originals it may remove.
+    pub fn len(&self) -> usize {
+        self.placed.len()
     }
-    if s.pending_log.len() < before && !auto.is_empty() {
-        s.auto_write_sidecars(&auto);
+
+    pub fn is_empty(&self) -> bool {
+        self.placed.is_empty()
+    }
+
+    /// Remove each original whose copy, and backup when it has one, still holds the same bytes.
+    /// Once `stop` is set no further original is removed: the rest stay and are listed as kept.
+    pub fn run(self, stop: &std::sync::atomic::AtomicBool) -> MovesDone {
+        let mut done = MovesDone { sidecars: self.sidecars, ..Default::default() };
+        // sidecars go once every photo is finished: a pair sharing one would keep it for each other
+        let mut gone = Vec::new();
+        for (p, backup) in self.placed {
+            let from = p.src.to_string_lossy().to_string();
+            if stop.load(std::sync::atomic::Ordering::Relaxed) {
+                let reason =
+                    format!("the import was stopped before the original was removed: it stays; the photo uses the copy at {}", p.dst.display());
+                done.kept.push(Kept { path: from, reason });
+                continue;
+            }
+            // a card is never wiped while the photo has one copy only: the backup is looked at again now,
+            // as the destination is (a backup drive can be unplugged while the library is saved)
+            let no_backup = match &backup {
+                Some(Err(why)) => Some(why.clone()),
+                Some(Ok(to)) => crate::import_move::backup_intact(&p, to).err(),
+                None => None,
+            };
+            if let Some(why) = no_backup {
+                let reason = format!("it has no backup copy ({why}): the original stays; the photo uses the copy at {}", p.dst.display());
+                done.kept.push(Kept { path: from, reason });
+                continue;
+            }
+            match crate::import_move::finish(&p) {
+                Ok(()) => {
+                    let sidecars = p.sidecars.iter().map(|sc| sc.dst.to_string_lossy().to_string()).collect();
+                    done.moved.push(Moved { from, to: p.dst.to_string_lossy().to_string(), sidecars });
+                    gone.push((p, backup.and_then(Result::ok)));
+                }
+                Err(reason) => {
+                    log::warn!("import: move {from}: {reason}");
+                    done.kept.push(Kept { path: from, reason });
+                }
+            }
+        }
+        // (a removed photo's sidecars follow it even after a stop: they are compared the same way)
+        for (p, backup) in &gone {
+            done.kept.extend(crate::import_move::finish_sidecars(p, backup.as_deref()).into_iter().map(|(path, reason)| Kept { path, reason }));
+        }
+        done
+    }
+}
+
+impl MovesDone {
+    /// Back on the session's thread: write the sidecars the save held back, and give the report's
+    /// `moved` and `kept`.
+    pub fn finish(self, s: &mut Session) -> (Vec<Moved>, Vec<Kept>) {
+        if !self.sidecars.is_empty() {
+            s.auto_write_sidecar_ids(self.sidecars);
+        }
+        (self.moved, self.kept)
     }
 }
 

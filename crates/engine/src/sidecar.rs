@@ -1973,13 +1973,6 @@ impl Session {
         Ok(Op::Batch { ops })
     }
 
-    /// Auto-write: sidecars for photos changed by `ops` (errors are logged, not returned).
-    pub(crate) fn auto_write_sidecars(&mut self, ops: &[Op]) {
-        let mut ids = Vec::new();
-        ops.iter().for_each(|o| op_photos(o, &mut ids));
-        self.auto_write_sidecar_ids(ids);
-    }
-
     /// Gather changed IDs before the saves mutate retained physical repair queues.
     pub(crate) fn auto_write_sidecars_since(&mut self, log_start: usize) {
         let mut ids = Vec::new();
@@ -1997,7 +1990,8 @@ impl Session {
         }
     }
 
-    fn auto_write_sidecar_ids(&mut self, mut ids: Vec<PhotoId>) {
+    /// Auto-write: sidecars for the photos `ids` (errors are logged, not returned).
+    pub(crate) fn auto_write_sidecar_ids(&mut self, mut ids: Vec<PhotoId>) {
         // Only the dragged photo holds a live preview. Other photos need their sidecars
         // now, before the catalog save clears the command's ops.
         if let Some(drag) = &mut self.interaction {

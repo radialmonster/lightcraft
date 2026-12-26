@@ -1124,3 +1124,32 @@ fn the_frame_that_starts_a_waiting_build_asks_for_the_next_one() {
     assert!(ctx.has_requested_repaint(), "and the frame asked to look at it again");
     assert!(h.step_until(T, |h| h.app.session.activity.list().is_empty()), "the started build ends");
 }
+
+/// Issue #5353: an import with Move removes the originals from its worker, and the import ends only
+/// once they are done: the toast counts them, the copies are in the destination.
+#[test]
+fn a_move_import_ends_after_its_originals_are_removed() {
+    let base = std::env::temp_dir().join(format!("lc-ui-move-import-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let (card, dest) = (base.join("card"), base.join("out"));
+    std::fs::create_dir_all(&card).unwrap();
+    for i in 0..3u8 {
+        let img = lightcraft_raster::Rgba8 { width: 8, height: 6, data: vec![[i * 40, 20, 90, 255]; 48] };
+        let bytes = lightcraft_codecs::encode_png(&lightcraft_codecs::EncodeImage::rgba8(&img), &lightcraft_codecs::EncodeMeta::default()).unwrap();
+        std::fs::write(card.join(format!("{i}.png")), bytes).unwrap();
+    }
+    let mut h = Headless::new(
+        LightcraftApp::new(lightcraft_engine::Session::new().with_fs(), Services { png: None, ..Default::default() }),
+        [1200.0, 800.0],
+        1.0,
+    );
+    h.settle(T);
+    let params = json!({"mode": "move", "destination": dest.to_string_lossy(), "organize": "flat"});
+    h.app.import = Some(crate::import::ImportTask::new(vec![card.to_string_lossy().to_string()], params, h.app.session.undo.len(), false));
+    assert!(h.step_until(T, |h| h.app.import.is_none()));
+    assert_eq!(h.app.session.catalog.len(), 3);
+    assert!(std::fs::read_dir(&card).unwrap().next().is_none(), "the originals went");
+    assert_eq!(std::fs::read_dir(&dest).unwrap().count(), 3, "to the destination");
+    assert!(h.app.ui.toast.as_ref().is_some_and(|t| t.0.contains("3 moved")), "{:?}", h.app.ui.toast);
+    let _ = std::fs::remove_dir_all(&base);
+}

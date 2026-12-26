@@ -61,6 +61,8 @@ pub struct ImportTask {
     moved_on: bool,
     run: Option<ImportRun>,
     cleanup: lightcraft_engine::import::ImportCleanup,
+    /// Move: the worker that compares each original with its copy and removes it (issue #5353).
+    moves: Moves,
     cleanup_started: bool,
     cleanup_warning: bool,
     #[cfg(not(target_arch = "wasm32"))]
@@ -129,6 +131,97 @@ impl AutoRetries {
             }
             true
         });
+    }
+}
+
+/// A batch back from the Move worker; `Err(n)`: its `n` originals were left in place, unchecked.
+type MovesBack = Result<lightcraft_engine::import::MovesDone, usize>;
+
+/// Move: the originals of committed batches are compared with their copies and removed on a worker,
+/// one batch after another: the UI thread reads none of them (issue #5353). Dropped (the import
+/// replaced, the app closing), it stops the worker before its next original.
+#[derive(Debug, Default)]
+struct Moves {
+    #[cfg(not(target_arch = "wasm32"))]
+    worker: Option<MoveWorker>,
+    /// Batches handed over and not reported back, by their number of photos.
+    pending: std::collections::VecDeque<usize>,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug)]
+struct MoveWorker {
+    send: std::sync::mpsc::Sender<lightcraft_engine::import::MoveFiles>,
+    done: std::sync::mpsc::Receiver<Option<lightcraft_engine::import::MovesDone>>,
+}
+
+impl Drop for Moves {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+impl Moves {
+    /// Hand a committed batch's originals to the worker (started with the first). One that can't
+    /// start removes nothing: the originals stay, counted as kept.
+    fn send(&mut self, files: lightcraft_engine::import::MoveFiles, ctx: &egui::Context, done: &mut Vec<MovesBack>) {
+        let n = files.len();
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (n, ctx);
+            done.push(Ok(files.run(&self.stop)));
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if self.worker.is_none() {
+                let (send, jobs) = std::sync::mpsc::channel::<lightcraft_engine::import::MoveFiles>();
+                let (report, results) = std::sync::mpsc::channel();
+                let (stop, ctx) = (self.stop.clone(), ctx.clone());
+                let work = move || {
+                    for files in jobs {
+                        let r = lightcraft_engine::guard::catch("import move", || files.run(&stop)).ok();
+                        if report.send(r).is_err() {
+                            break;
+                        }
+                        ctx.request_repaint();
+                    }
+                };
+                match std::thread::Builder::new().name("lc-import-move".into()).spawn(work) {
+                    Ok(_) => self.worker = Some(MoveWorker { send, done: results }),
+                    Err(e) => log::warn!("import: could not start removing the moved originals: {e}"),
+                }
+            }
+            match &self.worker {
+                Some(w) if w.send.send(files).is_ok() => self.pending.push_back(n),
+                _ => {
+                    log::warn!("import: {n} moved originals were left in place: the worker is not running");
+                    done.push(Err(n));
+                }
+            }
+        }
+    }
+
+    /// The batches the worker finished since the last call. `true` once none is left.
+    fn poll(&mut self, done: &mut Vec<MovesBack>) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(w) = &self.worker {
+            while let Some(n) = self.pending.front().copied() {
+                match w.done.try_recv() {
+                    Ok(r) => {
+                        self.pending.pop_front();
+                        done.push(r.ok_or(n));
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => return false,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        log::warn!("import: the worker removing moved originals stopped; {n} of them were left in place");
+                        self.pending.pop_front();
+                        done.push(Err(n));
+                    }
+                }
+            }
+        }
+        self.pending.is_empty()
     }
 }
 
@@ -498,6 +591,12 @@ pub fn tick(app: &mut LightcraftApp, ctx: &egui::Context) {
             app.session.keep_active_in_view();
         }
     }
+    let mut back = Vec::new();
+    if let Some(files) = task.cleanup.take_moves() {
+        task.moves.send(files, ctx, &mut back);
+    }
+    let moves_done = task.moves.poll(&mut back);
+    moves_back(app, &mut task, back);
     task.left = Some((app.session.selection.clone(), app.session.source));
     if let Some(run) = &task.run {
         task.total = run.total.load(Ordering::Relaxed).max(task.total);
@@ -505,9 +604,11 @@ pub fn tick(app: &mut LightcraftApp, ctx: &egui::Context) {
     }
     if let Some(guard) = &task.guard {
         guard.progress(task.done as u64, task.total as u64);
-        // ✕ in the stack (or `activity.cancel`): no further files are started
+        // ✕ in the stack (or `activity.cancel`): no further files are started, and no further
+        // moved original is removed
         if guard.is_cancelled() {
             task.cancelled = true;
+            task.moves.stop.store(true, Ordering::Relaxed);
         }
     }
     if finished && !task.cleanup_started {
@@ -515,15 +616,37 @@ pub fn tick(app: &mut LightcraftApp, ctx: &egui::Context) {
         let steps = app.session.undo.len().saturating_sub(task.undo0);
         app.session.merge_undo(steps, &undo_label(&task));
         task.cleanup_started = true;
-        if let Some(guard) = &task.guard {
-            guard.set_cancellable(false);
-        }
     }
-    if !finished || !task.cleanup_done(&mut app.session) {
+    // (cancellable until the moved originals are done: the duplicate cleanup is not)
+    if finished
+        && moves_done
+        && let Some(guard) = &task.guard
+    {
+        guard.set_cancellable(false);
+    }
+    if !finished || !moves_done || !task.cleanup_done(&mut app.session) {
         app.import = Some(task);
         return;
     }
     finish(app, ctx, task);
+}
+
+/// Count and log what the Move worker did, and write the sidecars it held back (on this thread: they
+/// come from the catalog).
+fn moves_back(app: &mut LightcraftApp, task: &mut ImportTask, back: Vec<MovesBack>) {
+    for r in back {
+        match r {
+            Ok(done) => {
+                let (moved, kept) = done.finish(&mut app.session);
+                task.moved += moved.len();
+                task.kept += kept.len();
+                for k in kept {
+                    log::warn!("import: kept {}: {}", k.path, k.reason);
+                }
+            }
+            Err(n) => task.kept += n,
+        }
+    }
 }
 
 /// Add one readied batch to the catalog (an undo step merged into the import's at the end).

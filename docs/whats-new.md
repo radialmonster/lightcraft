@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Import with Move no longer freezes the window
+- An import with **Move** compares each original with its copy, and with its backup copy, in the background before it
+  removes the original. The window stays responsive while large raws on a slow card or a network drive are checked.
+- ✕ on the import's row stops before the next original: the originals not reached stay where they were, and the
+  photos use their copies. An original is still removed only after its copy, and its backup when there is one, read
+  back the same.
+
 ### Move Files to Trash in the app
 - On macOS and other Unix systems, choose **Photo ▸ Move Files to Trash…** or use a photo's grid menu. The app asks
   first, then moves the files and their unshared XMP sidecars in the background. ✕ on the activity row stops after

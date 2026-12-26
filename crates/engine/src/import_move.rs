@@ -647,12 +647,25 @@ fn hash_open_file(f: &mut File) -> io::Result<lightcraft_preview::Hash128> {
 /// A nonblocking open alone can give immediate EOF on a FIFO. Never accept
 /// that as a verified empty copy when deciding whether to remove a source.
 fn open_input(path: &Path) -> io::Result<(File, u64)> {
+    #[cfg(test)]
+    INPUTS_OPENED.with(|c| c.set(c.get() + 1));
     let file = crate::read_file::open_for_read(path)?;
     let meta = file.metadata()?;
     if !meta.is_file() {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a regular file"));
     }
     Ok((file, meta.len()))
+}
+
+#[cfg(test)]
+thread_local! {
+    static INPUTS_OPENED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The files the calling thread opened to read their bytes (copies, comparisons, hashes; tests only).
+#[cfg(test)]
+pub(crate) fn inputs_opened() -> usize {
+    INPUTS_OPENED.with(|c| c.get())
 }
 
 /// Do two files hold the same bytes? Compare lengths on the opened handles, then 1 MiB chunks.
