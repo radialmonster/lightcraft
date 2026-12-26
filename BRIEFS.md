@@ -509,3 +509,9 @@ Two steps. (1) Independent review of claude/6972-c1 (c4003c999, one commit on PR
 
 ## review-1425-r1
 Review claude/1425-r1 at 954a7bb98 (one commit on PR #1425's head 3b868871d); claude/report-1425-r1, threads in threads/1425.md. Above all: no Move ever removes a file a record still uses, no import that worked before is refused, cost on large imports and network shares, Windows paths, keyboard focus in the review. Report claude/report-1425-r1-review.
+
+## review-6997-c1
+Review claude/6997-c1 at af753e404 (one commit on PR #6997's head 63637f70a); claude/report-6997-c1, threads in threads/6997.md. Above all: every photo and spot that renders today still renders the same, area_in never undercounts what the render lays out, cost of the check while a stroke is painted. Report claude/report-6997-c1-review.
+
+## 6693-r3
+claude/6693-r2 (3439c9a80) got a review: REPORT.md on claude/report-6693-r2-review, NOT CLEAN: evenly textured clean areas are taken for grain. New branch claude/6693-r3: 3439c9a80 plus ONE commit settling its findings (bound the local grain estimate by the photo's own grain level, alike at every output size and on CPU and GPU; docs and text say what is true). Add the review's stripe, checker, weave and foliage cases as tests against V31, and measure that grainy photos still gain what the issue asks. If no bound does both, say so with numbers instead of forcing it. Push by 11:15 UTC at the latest, whatever the state. Report claude/report-6693-r3 with the PR title and full body and the diff.
