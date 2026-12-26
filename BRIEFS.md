@@ -578,3 +578,9 @@ Two reviews in one lane, each with its own verdict, both by 11:25 UTC. (a) claud
 
 ## 6965-6993-c2
 Two small rounds in one lane, separate branches, one report claude/report-6965-6993-c2, by 11:25 UTC. The remarks are in threads/6965.md and threads/6993.md (review bodies, no threads to answer). claude/6965-c2: the PR head 97aa074da plus ONE commit so the tests hold also where Metal set-up fails on an approved Mac. claude/6993-c2: the PR head 492c5c380 plus ONE commit: the serialised map states its length as before (test: a serialiser that needs it), and the edit bound.
+
+## 6980-r3
+Draft PR #6980 (threads/6980.md). claude/6980-r2 (4280429ff; report-6980-r2) got a review: section (a) of REPORT.md on claude/report-6980-7002-review, one finding. New branch claude/6980-r3: 4280429ff plus ONE commit settling it at the cause (the profile of the look must fit the camera the record ends up with, single row and later rows alike), with main's expectation back in the test r2 changed. Keep the change small; say in the PR body which camera the preset choice follows. Report claude/report-6980-r3 with a reply line for both threads and the full PR body. Push by 11:40 UTC.
+
+## review-5563-c1
+Review claude/5563-c1 at d033197fb: the merge 40a832fd2 and the fix commit, on PR #5563's head 7435624fa; claude/report-5563-c1, threads/5563.md. Above all: every process before 40 renders byte-identical to main, CPU and GPU agree (llvmpipe with LIGHTCRAFT_GPU_ALLOW_SOFTWARE=1), nothing of main lost in the merge, what new photos and the web get. Report claude/report-5563-c1-review, done by 11:30 UTC.
