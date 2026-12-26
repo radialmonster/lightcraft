@@ -661,8 +661,11 @@ fn a_cached_xmp_only_row_doesnt_keep_the_files_other_sliders() {
         let source = dir.join("source.lrcat");
         std::fs::write(&source, native_catalog_rows(&tables, None)).unwrap();
         let mut s = crate::Session::new();
-        s.media.file_probe =
-            Some(Arc::new(|_| Ok(crate::media::ProbeInfo { format: "ARW".into(), width: 20, height: 10, file_size: 8, ..Default::default() })));
+        // (every file probed has the same bytes)
+        s.media.file_probe = Some(Arc::new(|_| {
+            let hash = Some("same-bytes".into());
+            Ok(crate::media::ProbeInfo { format: "ARW".into(), width: 20, height: 10, file_size: 8, content_hash: hash, ..Default::default() })
+        }));
         let path = read(&source).unwrap().photos[0].path.clone();
         let earlier = match case {
             "browsed" => Some((path.clone(), true)),
