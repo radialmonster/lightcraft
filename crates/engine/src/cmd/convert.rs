@@ -689,16 +689,14 @@ fn edit_copy_inner(
     // a duplicate that proves nothing about the content, and that record would then stand for a file it never read
     // (other dimensions and content once the original's edits changed). Beside it, the render is matched by content:
     // an unchanged one still brings back and relinks a trashed copy whose file is gone ([`prove_match`]).
-    let held: std::collections::HashSet<String> = s
-        .catalog
-        .photos()
-        .filter_map(|p| match &p.source {
-            Source::File { path } => Some(path.clone()),
-            Source::Demo { .. } => None,
-        })
-        .collect();
+    // A record may spell its path another way than export would (`dir/./beach-Edit.tif`, `dir/sub/../beach-Edit.tif`,
+    // another letter case, a linked folder): such a vacant path is held too ([`HeldPaths`]).
+    let held = HeldPaths::new(s.catalog.photos().filter_map(|p| match &p.source {
+        Source::File { path } => Some(path.as_str()),
+        Source::Demo { .. } => None,
+    }));
     let native = crate::export::Disk::native();
-    let taken = |path: &str| held.contains(path) || (native.exists)(path);
+    let taken = |path: &str| held.holds(path) || (native.exists)(path);
     // The edit copy becomes a library photo. Publish it durably even under Unique.
     let disk = crate::export::Disk { publish_new: Some(lightcraft_catalog::safe_file::write_new_group_durable), exists: &taken, ..native };
     let files = crate::export::export_batch(s, &[id], opts, &to, &mut write, disk).map_err(|e| bad(C, e))?;
@@ -723,6 +721,7 @@ fn edit_copy_inner(
     // again would double the reading of a card imported twice. Several photos may hold the stale hash: each is proved in
     // turn, at most `MAX_STALE_MATCHES` of them.)
     let mut stale_content = Vec::new();
+    let mut reloads = Vec::new();
     let mut examined = 0;
     let name = opts.file_name_for(&ph, 1);
     let reuse = loop {
@@ -760,22 +759,15 @@ fn edit_copy_inner(
             Some(None) if trashed => {
                 Some((file.clone(), "trashed", format!("{file} changed on disk since the library read it, and its photo is in Recently Deleted")))
             }
-            Some(None) => match s.execute("photo.reload", &json!({"ids": [stale.0]})) {
-                Ok(reloaded) => reloaded["failed"].get(0).map(|f| {
-                    let path = f["path"].as_str().map_or_else(|| file.clone(), str::to_string);
-                    let why = f["error"].as_str().unwrap_or("it could not be read");
-                    (path.clone(), "unreadable", format!("{path} changed on disk since the library read it, and could not be read again ({why})"))
-                }),
-                Err(e) => {
-                    Some((file.clone(), "unreadable", format!("{file} changed on disk since the library read it, and could not be read again ({e})")))
-                }
-            },
+            // reloaded only once this photo has its copy (added or reused): a later match can still fail Edit In,
+            // which then leaves the library and its history as they were
+            Some(None) => {
+                reloads.push((stale, file.clone()));
+                None
+            }
         };
         if let Some((path, reason, why)) = failure {
-            // (named by the photo whose file it is, not by whichever of its virtual copies import matched, nor by a
-            // master removed for good: [`file_owner`]; with no owner, by the photo import matched)
-            let master = s.catalog.photo(stale).and_then(|p| file_owner(s, p)).map_or(stale, |o| o.id);
-            warnings.push(json!({"id": master.0, "path": path, "reason": reason, "warning": format!("{why}: its photo was left as it was")}));
+            stale_warning(s, warnings, stale, path, reason, &why);
         }
         r = match import(s, &stale_content) {
             Ok(r) => r,
@@ -797,12 +789,85 @@ fn edit_copy_inner(
             return Err(bad(C, not_added_reason(s, &r)));
         }
     };
+    // the photos proved stale are brought up to date now that this photo has its copy, by Reload from Disk itself
+    for (stale, file) in reloads {
+        let failure = match s.execute("photo.reload", &json!({"ids": [stale.0]})) {
+            Ok(reloaded) => reloaded["failed"].get(0).map(|f| {
+                let path = f["path"].as_str().map_or_else(|| file.clone(), str::to_string);
+                let why = f["error"].as_str().unwrap_or("it could not be read");
+                (path.clone(), format!("{path} changed on disk since the library read it, and could not be read again ({why})"))
+            }),
+            Err(e) => Some((file.clone(), format!("{file} changed on disk since the library read it, and could not be read again ({e})"))),
+        };
+        if let Some((path, why)) = failure {
+            stale_warning(s, warnings, stale, path, "unreadable", &why);
+        }
+    }
     let mut copy = stacked_result(json!({"path": path, "id": copy, "original": id.0}), stacked);
     if restored {
         // a copy brought back from Recently Deleted is said, never restored silently
         copy["restored"] = json!(true);
     }
     Ok(copy)
+}
+
+/// Say in `warnings` that photo `stale`, whose file at `path` changed behind its stored content hash, was left as it was
+/// (`reason`: "unreadable" or "trashed", for a frontend to tell them apart; `why`, the message).
+fn stale_warning(s: &Session, warnings: &mut Vec<Value>, stale: lightcraft_catalog::PhotoId, path: String, reason: &str, why: &str) {
+    // (named by the photo whose file it is, not by whichever of its virtual copies import matched, nor by a master
+    // removed for good: [`file_owner`]; with no owner, by the photo import matched)
+    let master = s.catalog.photo(stale).and_then(|p| file_owner(s, p)).map_or(stale, |o| o.id);
+    warnings.push(json!({"id": master.0, "path": path, "reason": reason, "warning": format!("{why}: its photo was left as it was")}));
+}
+
+/// The paths library records hold (in the library or in Recently Deleted), which Edit In never places its render at,
+/// under any spelling of them: one with `.` or `..` segments or the other slash, another letter case or Unicode form,
+/// or a folder reached through a link. Such a record's file may be gone, so the disk can't say the two are one file:
+/// file names are compared folded ([`crate::export::fold_key`], whatever the volume's case rules: a name held too
+/// widely only gives the render a numbered name) and folders by their lexically normal form or, when both exist, by
+/// their identity on disk.
+struct HeldPaths {
+    /// Held paths by their folded file name.
+    by_name: std::collections::HashMap<String, Vec<String>>,
+}
+
+impl HeldPaths {
+    fn new<'a>(paths: impl Iterator<Item = &'a str>) -> Self {
+        let mut by_name: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
+        for path in paths {
+            if let Some(name) = Path::new(path).file_name() {
+                by_name.entry(crate::export::fold_key(&name.to_string_lossy())).or_default().push(path.to_string());
+            }
+        }
+        HeldPaths { by_name }
+    }
+
+    /// Whether a record holds `path`, by any spelling.
+    fn holds(&self, path: &str) -> bool {
+        let p = Path::new(path);
+        let Some(name) = p.file_name() else { return false };
+        let Some(held) = self.by_name.get(&crate::export::fold_key(&name.to_string_lossy())) else { return false };
+        held.iter().any(|h| h == path || Path::new(h).parent().zip(p.parent()).is_some_and(|(a, b)| same_folder(a, b)))
+    }
+}
+
+/// Whether `a` and `b` name one folder: the same lexically normal form, folded, or (when both exist) one on disk.
+fn same_folder(a: &Path, b: &Path) -> bool {
+    let normal = |p: &Path| {
+        let mut parts: Vec<std::path::Component> = Vec::new();
+        for c in p.components() {
+            match c {
+                std::path::Component::CurDir => {}
+                std::path::Component::ParentDir if matches!(parts.last(), Some(std::path::Component::Normal(_))) => {
+                    parts.pop();
+                }
+                c => parts.push(c),
+            }
+        }
+        let joined: std::path::PathBuf = parts.iter().collect();
+        crate::export::fold_key(&joined.to_string_lossy().replace('\\', "/"))
+    };
+    normal(a) == normal(b) || is_same_file(&a.to_string_lossy(), &b.to_string_lossy())
 }
 
 /// What Edit In knows of the library photo the import of its render matched, before anything reloads or restores it.
@@ -852,10 +917,11 @@ fn prove_match(s: &Session, r: &Value, out: &str, name: &str, dir: &str) -> Proo
     // trashed copy whose file is gone, which [`reused_copy`] relinks to the render when it restores it.
     // A match by the render's own path proves nothing about content (that record never read this file): the render is
     // never placed at a path a record holds ([`edit_copy`]), so such a record was not made from it and is never reused.
-    // The record can still name the render's own file by another spelling of its path (a `.` or `..` segment, the other
-    // slash, another letter case, a linked folder: #6158), when that record's file was gone. It is then this photo's
-    // copy only when the content hash it stored is the render's, and its name is the render's own; the render is kept
-    // as its file ([`reused_copy`]).
+    // Nor is it placed at another spelling of such a path ([`HeldPaths`]), so a record naming the render's own file by
+    // another spelling (#6158) is only met when the folders' spellings escape that check: it is then this photo's copy
+    // only when the content hash it stored is the render's, and its name is the render's own; the render is kept as its
+    // file ([`reused_copy`]). A record of a copy whose file is gone, by any spelling, is otherwise proved by content
+    // and relinked to the render.
     if path == out {
         return Proof::NotReusable;
     }
@@ -989,7 +1055,8 @@ fn not_added_reason(s: &Session, r: &Value) -> String {
 /// A duplicate is eligible only in the destination folder and under a name this export can produce.
 fn is_edit_copy_name(export_name: &str, dir: &str, copy: &str) -> bool {
     let copy = Path::new(copy);
-    copy.parent() == Some(Path::new(dir))
+    // (a record's folder may be spelled another way, `dir/sub/..`: then the disk says whether it is `dir`)
+    copy.parent().is_some_and(|p| p == Path::new(dir) || is_same_file(&p.to_string_lossy(), dir))
         && copy.file_name().and_then(|s| s.to_str()).is_some_and(|name| crate::export::matches_export_name(export_name, name))
 }
 

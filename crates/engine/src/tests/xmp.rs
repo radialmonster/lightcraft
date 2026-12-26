@@ -2920,6 +2920,99 @@ fn external_edit_again_never_reuses_a_copy_changed_behind_a_stale_hash() {
     }
 }
 
+/// Review of #5593: an older unrelated photo holds the render's bytes, and a newer edit copy holds the same stored content
+/// hash while its file was overwritten with a valid TIFF of other dimensions. Import meets the edit copy first, Edit In
+/// proves it stale, then meets the unrelated photo and fails. A failed Edit In leaves the library and its history as
+/// they were: the stale copy is reloaded only once this photo has a copy. Before, the reload was committed first and
+/// survived the failure.
+#[test]
+fn a_failed_external_edit_does_not_reload_a_stale_copy_it_met_first() {
+    let dir = temp_dir("extedit-failed-no-reload");
+    let src = dir.join("beach.png");
+    write_png(&src, 9);
+    let mut s = Session::new().with_fs();
+    s.execute("library.import", &json!({"paths": [src.to_string_lossy()]})).unwrap();
+    let orig = s.active().unwrap();
+    let first = s.execute("photo.editExternal", &json!({"ids": [orig.0]})).unwrap();
+    let first_path = first["path"].as_str().unwrap().to_string();
+    // the render's bytes in an older photo that is not an edit copy
+    let unrelated = dir.join("holiday.tif");
+    std::fs::copy(&first_path, &unrelated).unwrap();
+    s.execute("photo.deletePermanently", &json!({"ids": [first["id"].as_u64().unwrap()]})).unwrap();
+    let older = s.execute("library.import", &json!({"paths": [unrelated.to_string_lossy()]})).unwrap();
+    let older = PhotoId(older["imported"][0].as_u64().expect("the unrelated photo is imported"));
+    // the edit copy again, newer, with the same stored content hash
+    let newer = s.execute("library.import", &json!({"paths": [first_path], "staleContent": [older.0]})).unwrap();
+    let copy = PhotoId(newer["imported"][0].as_u64().expect("the edit copy is a photo of its own"));
+    // another editor saves a valid TIFF of other dimensions over the copy
+    let (w, h) = (20usize, 10usize);
+    let data: Vec<[u8; 4]> = (0..w * h).map(|i| [(i % w * 11) as u8, (i / w * 13) as u8, 200, 255]).collect();
+    let img = lightcraft_raster::Rgba8 { width: w, height: h, data };
+    let cropped = lightcraft_codecs::encode_tiff(
+        &lightcraft_codecs::EncodeImage::rgba8(&img),
+        lightcraft_codecs::TiffCompression::default(),
+        &lightcraft_codecs::EncodeMeta::default(),
+    )
+    .unwrap();
+    std::fs::write(&first_path, &cropped).unwrap();
+    s.execute("library.select", &json!({"ids": [orig.0]})).unwrap();
+    let records = |s: &Session| s.catalog.photos().map(|p| serde_json::to_value(&**p).unwrap()).collect::<Vec<_>>();
+    let before = records(&s);
+    let undo_before = s.undo.len();
+    let files = || std::fs::read_dir(&dir).unwrap().count();
+    let files_before = files();
+    let r = s.execute("photo.editExternal", &json!({"ids": [orig.0]}));
+    assert!(r.is_err(), "the unrelated photo is not reused: {r:?}");
+    assert_eq!(s.undo.len(), undo_before, "nothing to undo");
+    assert_eq!(records(&s), before, "the library is left as it was");
+    let stale = s.catalog.photo(copy).unwrap();
+    assert_ne!((stale.width, stale.height), (20, 10), "the stale copy was not reloaded");
+    assert_eq!(files(), files_before, "no stray render");
+    assert_eq!(std::fs::read(&first_path).unwrap(), cropped);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Review of #5593: a record whose file is gone names the edit copy's path by another spelling (`dir/./beach-Edit.tif`,
+/// `dir/sub/../beach-Edit.tif`), in the library or in Recently Deleted. A changed render has another content hash, so
+/// nothing matches it by content: it must still not take that path, which would leave two records for one file (and
+/// the older one standing for content it never read). Before, the vacant path was reserved by its exact spelling only.
+#[test]
+fn external_edit_never_places_a_changed_render_at_another_spelling_of_a_held_path() {
+    for trashed in [false, true] {
+        for (name, detour) in [("dot", "."), ("dotdot", "sub/..")] {
+            let at = format!("{name}, trashed {trashed}");
+            let dir = temp_dir(&format!("extedit-alias-{name}-{trashed}"));
+            std::fs::create_dir_all(dir.join("sub")).unwrap();
+            let src = dir.join("beach.png");
+            write_png(&src, 9);
+            let mut s = Session::new().with_fs();
+            s.execute("library.import", &json!({"paths": [src.to_string_lossy()]})).unwrap();
+            let orig = s.active().unwrap();
+            let first = s.execute("photo.editExternal", &json!({"ids": [orig.0]})).unwrap();
+            let first_path = first["path"].as_str().unwrap().to_string();
+            s.execute("photo.deletePermanently", &json!({"ids": [first["id"].as_u64().unwrap()]})).unwrap();
+            let respelled = dir.join(detour).join(Path::new(&first_path).file_name().unwrap()).to_string_lossy().to_string();
+            let imported = s.execute("library.import", &json!({"paths": [respelled]})).unwrap();
+            let held = PhotoId(imported["imported"][0].as_u64().expect("the copy is imported again"));
+            if trashed {
+                s.execute("photo.delete", &json!({"ids": [held.0]})).unwrap();
+            }
+            std::fs::remove_file(&first_path).unwrap();
+            // the original's edits change, so the render has another content hash
+            s.execute("library.select", &json!({"ids": [orig.0]})).unwrap();
+            s.execute("develop.set", &json!({"control": "light.exposure", "value": 1.0})).unwrap();
+            let record = serde_json::to_value(&**s.catalog.photo(held).unwrap()).unwrap();
+            let again = s.execute("photo.editExternal", &json!({"ids": [orig.0]})).unwrap_or_else(|e| panic!("{at}: {e}"));
+            let path = again["path"].as_str().unwrap();
+            assert_ne!(Path::new(path), Path::new(&first_path), "{at}: the render does not take the held path: {again}");
+            assert!(Path::new(path).is_file(), "{at}: {again}");
+            assert_ne!(again["id"], json!(held.0), "{at}: a new copy");
+            assert_eq!(serde_json::to_value(&**s.catalog.photo(held).unwrap()).unwrap(), record, "{at}: the held record is left as it was");
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+}
+
 /// Review of #5593: the first copy was changed outside the app into bytes this version can't read (an editor saved a
 /// variant it can't decode, or the file is still being written), and the library still holds its old content hash, so
 /// import calls the new render a duplicate of it. Edit In has proved the copy's file differs from the render, so the
@@ -3165,16 +3258,18 @@ fn external_edit_never_restores_a_trashed_match_it_did_not_examine() {
         assert!(held.iter().all(|id| s.catalog.photo(PhotoId(*id)).unwrap().content_hash == hash), "all hold the render's hash");
         std::fs::write(&first_path, b"edited in another app").unwrap();
         let before = serde_json::to_value(&**s.catalog.photo(first_id).unwrap()).unwrap();
+        let records =
+            |s: &Session| held.iter().map(|id| serde_json::to_value(&**s.catalog.photo(PhotoId(*id)).unwrap()).unwrap()).collect::<Vec<_>>();
+        let all_before = records(&s);
         let undo_before = s.undo.len();
         let files = || std::fs::read_dir(&dir).unwrap().count();
         let files_before = files();
         let r = s.execute("photo.editExternal", &json!({"ids": [orig.0]}));
         if changed > crate::cmd::convert::MAX_STALE_MATCHES {
             let e = r.as_ref().expect_err("too many changed copies").to_string();
-            assert!(
-                e.contains("(also: ") && e.contains("beach-Edit-2.tif changed on disk") && e.contains("left as it was"),
-                "the error keeps the warnings: {e}"
-            );
+            assert!(e.contains(&format!("more than {}", crate::cmd::convert::MAX_STALE_MATCHES)), "{e}");
+            // a failed Edit In reloads none of the changed copies it proved: each is left as it was
+            assert_eq!(records(&s), all_before, "every changed copy is left as it was");
             assert_eq!(s.undo.len(), undo_before, "nothing to undo");
             assert_eq!(files(), files_before, "no stray render");
         } else {
@@ -3357,8 +3452,10 @@ fn external_edit_never_hands_over_an_unrelated_photo_stacked_by_hand() {
     }
 }
 
-/// Issue #6158: the trashed copy's record names its file by another spelling of the path. The render lands on that file,
-/// import restores the copy without relinking it, and the render must not be removed as an orphan.
+/// Issue #6158: the trashed copy's record names its file by another spelling of the path, and that file is gone. The
+/// render never lands on another spelling of a held path (review of #5593): it gets a name of its own, and the copy,
+/// proved by its content and name, is restored and relinked to it, as a trashed copy whose file is gone always is. The
+/// render handed to the editor is the copy's file and is not removed as an orphan.
 #[test]
 fn external_edit_again_keeps_the_render_a_restored_copy_names_by_another_spelling() {
     for (name, detour) in [("dot", "."), ("dotdot", "sub/..")] {
@@ -3384,7 +3481,12 @@ fn external_edit_again_keeps_the_render_a_restored_copy_names_by_another_spellin
         let again = s.execute("photo.editExternal", &json!({})).expect("Edit In works after the copy was trashed");
         assert_eq!(again["id"].as_u64(), Some(copy.0), "{name}: the trashed copy is restored: {again}");
         let photo = s.catalog.photo(copy).unwrap();
-        assert!(!photo.deleted && photo.source == source, "{name}: restored under the path it had: {again}");
+        assert!(!photo.deleted && photo.source != source, "{name}: restored: {again}");
+        assert_eq!(
+            photo.source,
+            lightcraft_catalog::Source::File { path: again["path"].as_str().unwrap().to_string() },
+            "{name}: relinked to the render"
+        );
         assert!(Path::new(again["path"].as_str().unwrap()).is_file(), "{name}: the copy handed to the editor has its file: {again}");
         let _ = std::fs::remove_dir_all(&dir);
     }
