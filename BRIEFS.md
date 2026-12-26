@@ -515,3 +515,9 @@ Review claude/6997-c1 at af753e404 (one commit on PR #6997's head 63637f70a); cl
 
 ## 6693-r3
 claude/6693-r2 (3439c9a80) got a review: REPORT.md on claude/report-6693-r2-review, NOT CLEAN: evenly textured clean areas are taken for grain. New branch claude/6693-r3: 3439c9a80 plus ONE commit settling its findings (bound the local grain estimate by the photo's own grain level, alike at every output size and on CPU and GPU; docs and text say what is true). Add the review's stripe, checker, weave and foliage cases as tests against V31, and measure that grainy photos still gain what the issue asks. If no bound does both, say so with numbers instead of forcing it. Push by 11:15 UTC at the latest, whatever the state. Report claude/report-6693-r3 with the PR title and full body and the diff.
+
+## review-6980-7002
+Two reviews in one lane, each with its own verdict. (a) claude/6980-r2 at 4280429ff (PR #6980, head on the PR bbd5c8202); claude/report-6980-r2, claude/report-6980-r1-review if there, threads/6980.md. Check the changed main test oracle with care: is the row alone really what a user gets? (b) claude/7002-c1 at 3b545e62e (one commit on PR #7002's head 966f88b8f); claude/report-7001-7002-c1. Report claude/report-6980-7002-review.
+
+## pr-6988-6972
+See "PR round" above, twice, with separate branches and reports. First PR #6988 (branch claude/6988-c1, report claude/report-6988-c1), two threads; look over the whole host lookup for the same kind of mistakes (duplicate operands, a question unanswered but taken as a no), since a round per mistake is slow. Then PR #6972 (branch claude/6972-c2, report claude/report-6972-c2), one thread.
