@@ -497,3 +497,12 @@ Do section pr-6963, push and report; then section pr-6941, push and report. Sepa
 
 ## 6901-r3
 claude/6901-r2 (fb5009d51) got a review: REPORT.md on claude/report-6901-r2-review, one macOS finding and nits. New branch claude/6901-r3: fb5009d51 plus ONE commit settling them (a stop without a restart always says why, a quit stays silent; the first painted frame counted as painted). Check the macOS code with `cargo check --target aarch64-apple-darwin` as the reviewer did. Report claude/report-6901-r3 with the PR title and full body and the diff.
+
+## review-6885-c1
+Review claude/6885-c1 at 682f8b75c (one commit on PR #6885's head 36808beab); claude/report-6885-c1, threads in threads/6885.md. Above all the format step 34 (an older build with such a library, a library synced between versions, replay of old logs), the folded batch record (undo, crash at every point) and photos whose user edits must survive. Report claude/report-6885-c1-review.
+
+## review-6942-r1
+Review claude/6942-r1 at e41627351 (one commit on PR #6942's head 5b580bdc6); claude/report-6942-r1 (newest), threads in threads/6942.md. Above all: no photo that opens today is refused on an ordinary computer, estimates against what the decoders really hold (measure some with generated files), Windows and macOS builds. Report claude/report-6942-c1-review.
+
+## pr-7009-review-6972
+Two steps. (1) Independent review of claude/6972-c1 (c4003c999, one commit on PR #6972's head 3577ca71c; claude/report-6972-c1, threads/6972.md): report claude/report-6972-c1-review with a verdict, push that first. (2) See "PR round" above; PR #7009, one thread. Also look at the follow-up in claude/report-3064-r2-review (endless_interim_responses_are_refused can hang under load): same kind of fault as #3064, fix it in the same commit if it is small.
