@@ -110,5 +110,45 @@
    "bugfix"
   ],
   "comments": []
+ },
+ "5769": {
+  "title": "Profile import: a failed preferences save stops the batch and can leave a Look's copy ahead of its saved settings",
+  "body": "Left over from the review of #5619/#5621.\n\n`look_profiles::add` (`crates/engine/src/look_profiles.rs`) saves the profile preferences inside the import. It also overwrites a Look's library copy before that save.\n\nIf the preferences save fails:\n- the command stops after a Look has been published but before the rest of the batch is processed;\n- if the app then exits before a later save succeeds, the Look reopens with its old settings from `prefs.json` but the new colour table from the overwritten copy.\n\nSteps: import a batch while `prefs.json` can't be written (read-only), with a reimported Look whose settings and table both changed. Expected: every file in the batch is processed and reported, and a failed save leaves the saved Look and its copy as they were.\n\nSuggested fix: give each import command one save point after the whole batch, and write a changed copy to a new file. Remove the old file only once the preferences point to the new one.\n",
+  "comments": []
+ },
+ "5771": {
+  "title": "Fresh sidecars and exports drop an unresolved imported-profile reference",
+  "body": "Left over from the review of #5619/#5621.\n\nA photo can reference an imported profile that isn't in this library (an unresolved `crs:Look`, local id `lut:~…`). That reference is kept only when an existing sidecar already has it (`crates/engine/src/sidecar.rs`). Fresh sidecars, Original/DNG export packets (`crates/engine/src/export/prepare.rs`) and conversion packets (`crates/engine/src/cmd/convert.rs`) look the profile up in the catalogue, find nothing, and write no `crs:Look`.\n\nSteps: read a sidecar naming a UUID this library doesn't have, delete the sidecar, then save metadata or export the original with XMP. Expected: the written packet still names the profile (name, group, UUID, amount).\n\nSuggested fix: keep the unresolved reference with the photo's settings, independently of the catalogue lookup, and use it for every packet writer. Drop it when the user picks another profile.\n",
+  "comments": []
+ },
+ "5638": {
+  "title": "Red-eye/blemish redness test matches signed near-black pixels",
+  "body": "Since signed RAW samples landed in #2598, near-black pixels can have negative green and blue. The red-eye/blemish redness test (`crates/pipeline/src/blemish.rs:120`, \"how much red exceeds green\") then scores such pixels as red, so a dark noisy area can be picked up as a red spot. Left over from the review of #2598.\n\nProposal: measure redness on the zero-clamped pixel (or require positive red and a minimum luminance), on CPU and GPU alike. Add a test with a signed near-black pixel such as `[0.001, -0.004, -0.003]` that must not count as red.\n",
+  "comments": []
+ },
+ "5353": {
+  "title": "Import with Move re-reads every moved file in full on the UI thread",
+  "body": "`finish_moves` (`import/commit.rs`) runs `import_move::finish` (`same_bytes` on source and destination) and `backup_intact` inside `commit_prepared`, which runs on the UI thread. Moving 16 × 50 MB raws per batch to a NAS with a backup folder re-reads gigabytes per batch and freezes the window.\n\nFix idea: verify on the import worker and post the result back, or compare cheaply (size, mtime, hash already computed while placing).\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)",
+  "comments": []
+ },
+ "5349": {
+  "title": "Grid and filmstrip check selection membership with a linear scan per cell",
+  "body": "`Selection::contains` is `ids.contains(&id)` on a Vec, called per visible grid cell (`state_of`) and per filmstrip cell every frame. With large selections (select all in a 20k library) that's O(cells × selection) per frame.\n\nFix idea: a `HashSet` cached by the selection-change counter. Local fix available.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)",
+  "comments": []
+ },
+ "5354": {
+  "title": "Import review allocates per candidate on every frame",
+  "body": "The import review body builds per-candidate strings and vectors every frame; with ~20k candidates that's tens of thousands of allocations per frame. Possibly related: #5317.\n\nFix idea: cache the per-candidate rows by the dialog's generation.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)",
+  "comments": []
+ },
+ "6848": {
+  "title": "Import with Move can delete the last copy when the copy disappears during the final comparison",
+  "body": "An import with Move can delete the original when its copy was removed or replaced while the two were being compared. The last copy of the photo is then lost. @manueldeprada noticed this while working on #5782.\n\n**Cause.** [`finish`](https://github.com/storytold/lightcraft/blob/376b661762951def5a56f2d4f2ea14822c83e4d0/crates/engine/src/import_move.rs#L456-L470) compares the original and the copy byte for byte, then removes the original without looking at the copy again. If another program removes or replaces the copy during the comparison, the open file handle can still return the old bytes on Unix, so the comparison succeeds. [`finish_sidecars`](https://github.com/storytold/lightcraft/blob/376b661762951def5a56f2d4f2ea14822c83e4d0/crates/engine/src/import_move.rs#L477-L500) does the same for XMP sidecars.\n\nThe window lasts as long as the comparison, so it is longest for large raws and slow cards. When the Move used a hard link, both names are the same file, but removing the copy's name in that window loses the photo the same way.\n\n**Found by** reading the code on `main` at 376b66176. It has not been reproduced in a running app.\n\n**Expected.** Right before the original is removed, the copy's path still leads to the file that was compared, and nothing wrote to it since. Otherwise the original stays and is listed under `kept`.\n\n**Possible fix.** #5782 adds this check for the opposite direction (`HeldOriginal::still_there` in `import_move.rs`): it holds the file open and checks its path again before the removal. The same approach could hold the copy here.\n\n**Test.** Remove or replace the copy after the comparison and before the removal, for a Move by link, a Move by copy and a sidecar. The original should stay and be reported.\n\nRelated: #5353 (the same comparison runs on the UI thread).\n",
+  "comments": [
+   {
+    "by": "anthonyessaye",
+    "text": "I'd like to take this one. On `main`, `finish` and `finish_sidecars` compare the two files and then remove the original without looking at the copy again.\n\nPlan: hold the copy open while it is compared, as `HeldOriginal` in #5782 does for the opposite direction. Right before the original is removed, check that the copy's path still leads to that file and that nothing wrote to it since. If not, the original stays and is listed under `kept`. Sidecars get the same check.\n\nThe tests remove or replace the copy between the comparison and the removal, for a Move by link, a Move by copy and a sidecar. #5782 changes the same file, so I'll build on it once it is merged.\n"
+   }
+  ]
  }
 }
