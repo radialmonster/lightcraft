@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### A profile this library doesn't have stays named in every file written
+- A photo whose sidecar names an imported profile this library doesn't have now keeps that profile's name, group and
+  UUID with its settings. A fresh sidecar, an exported original or DNG, a converted copy, a virtual copy, a synced
+  or pasted photo and a preset made from it all name the profile again. Before, only a save over the first sidecar
+  kept it.
+- Import the profile later and read the photo's sidecar again: the photo uses it. Choosing another profile drops the
+  reference, so the photo no longer counts as edited for it and no file names it.
+
 ### Move Files to Trash in the app
 - On macOS and other Unix systems, choose **Photo ▸ Move Files to Trash…** or use a photo's grid menu. The app asks
   first, then moves the files and their unshared XMP sidecars in the background. ✕ on the activity row stops after

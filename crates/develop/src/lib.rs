@@ -783,6 +783,32 @@ mod tests {
         assert!(!s.profile.camera_local_tone);
     }
 
+    /// Issue #5771 review: a profile reference counts only beside the id it gives. Once another profile is chosen
+    /// (any write to the id, a merge too), settings with it are the settings without it: equal, hashed alike, unedited
+    /// when nothing else is, and their JSON doesn't name it.
+    #[test]
+    fn a_profile_reference_never_outlives_its_id() {
+        let reference = ProfileReference { name: "Their Profile".into(), group: Some("Their Pack".into()), uuid: Some("FEED".into()) };
+        let mut s = DevelopSettings::default();
+        s.profile.set_unresolved(reference.clone());
+        assert_eq!(s.profile.unresolved(), Some(&reference));
+        assert!(!s.is_unedited() && s != DevelopSettings::default());
+        assert!(s.to_json().to_string().contains("Their Pack"), "kept while it stands for the id");
+        let back: DevelopSettings = serde_json::from_value(s.to_json()).unwrap();
+        assert_eq!(back.profile.unresolved(), Some(&reference), "and read back");
+        let plain = DevelopSettings::default();
+        let mut chosen = s.clone();
+        chosen.profile.id = plain.profile.id.clone();
+        let merged = s.merged(&serde_json::json!({"profile": {"id": plain.profile.id}})).unwrap();
+        for other in [chosen, merged] {
+            assert_eq!(other.profile.unresolved(), None);
+            assert!(other.is_unedited(), "another profile chosen on unedited settings leaves them unedited");
+            assert_eq!(other, plain);
+            assert_eq!(other.hash64(), plain.hash64());
+            assert!(!other.to_json().to_string().contains("Their Pack"), "nothing written names it");
+        }
+    }
+
     #[test]
     fn resetting_optics_clears_the_ai_defringe_switch() {
         // switched off by hand, then Optics reset: a later Amount turns it on, as on a fresh photo
