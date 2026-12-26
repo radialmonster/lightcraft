@@ -494,3 +494,6 @@ Two reviews in one lane, each with its own verdict. (a) claude/6931-c1 at 42ef4e
 
 ## pr-6963-6941
 Do section pr-6963, push and report; then section pr-6941, push and report. Separate branches and reports.
+
+## 6901-r3
+claude/6901-r2 (fb5009d51) got a review: REPORT.md on claude/report-6901-r2-review, one macOS finding and nits. New branch claude/6901-r3: fb5009d51 plus ONE commit settling them (a stop without a restart always says why, a quit stays silent; the first painted frame counted as painted). Check the macOS code with `cargo check --target aarch64-apple-darwin` as the reviewer did. Report claude/report-6901-r3 with the PR title and full body and the diff.
