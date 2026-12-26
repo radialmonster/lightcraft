@@ -2265,6 +2265,9 @@ fn masks(
         cx.copy_into(ch, &alpha, n * list.len());
     }
     let comp_plane = cx.gpu.buffer(n);
+    // the colour ranges' `masks::RangePlanes` (the mean colours, three floats a pixel, then the mean squares) and
+    // the blur they were made with
+    let mut range: Option<(u32, Buf)> = None;
     for (mi, m) in list.iter().enumerate() {
         let key = alphas.is_some().then(|| alpha_key(m, keys, ev));
         if let Some(key) = key
@@ -2318,8 +2321,29 @@ fn masks(
                     let tol = lightcraft_pipeline::masks::color_range_tolerance(*refine);
                     // at most the CPU's samples (`MAX_COLOR_RANGE_SAMPLES`): cost is pixels x samples
                     let samples = samples.iter().take(lightcraft_develop::MAX_COLOR_RANGE_SAMPLES);
-                    p.extend([tol.to_bits(), ev.exp2().to_bits(), samples.len() as u32]);
+                    let sigma = cpu_masks::color_range_blur(frame, w);
+                    let step = cpu_masks::color_range_grain_step(sigma).min(u32::MAX as usize) as u32;
+                    let free = frame.color_range_grain_free;
+                    p.extend([
+                        tol.to_bits(),
+                        ev.exp2().to_bits(),
+                        samples.len() as u32,
+                        free as u32,
+                        step,
+                        cpu_masks::color_range_flat(tol).to_bits(),
+                    ]);
                     aux.extend(samples.flat_map(|s| s.map(|v| v as f32)));
+                    if free && !range.as_ref().is_some_and(|(s, _)| *s == sigma.to_bits()) {
+                        // the planes of every colour range of the render (`masks::RangeMemo`)
+                        // (three floats a pixel, then one: the Gaussian takes at most three channels)
+                        let (lab, sq) = (cx.gpu.buffer(3 * n), cx.gpu.buffer(n));
+                        cx.run("select_lab", &[n as u32, ev.exp2().to_bits()], &[Some(lin), None, None, Some(&sq), Some(&lab)], groups1(n));
+                        let planes = cx.gpu.buffer(4 * n);
+                        let (mean, mean_sq) = (gaussian(cx, &lab, w, h, 3, sigma), gaussian(cx, &sq, w, h, 1, sigma));
+                        cx.copy_into(&mean, &planes, 0);
+                        cx.copy_into(&mean_sq, &planes, 3 * n);
+                        range = Some((sigma.to_bits(), planes));
+                    }
                     Some(3)
                 }
                 MaskShape::Brush { strokes } => {
@@ -2380,7 +2404,9 @@ fn masks(
                 Some(k) => {
                     p[2] = k;
                     let aux = (!aux.is_empty()).then(|| cx.gpu.upload(&aux));
-                    cx.run(shape_kernel, &p, &[Some(lin), Some(&prep.log_l), aux.as_ref(), Some(&comp_plane), Some(&alpha)], groups2(w, h, [16, 16]));
+                    // (a grain-free colour range reads its planes as `log_l`)
+                    let l: &Buf = range.as_ref().filter(|_| k == 3 && frame.color_range_grain_free).map_or(&prep.log_l, |(_, b)| b);
+                    cx.run(shape_kernel, &p, &[Some(lin), Some(l), aux.as_ref(), Some(&comp_plane), Some(&alpha)], groups2(w, h, [16, 16]));
                     None
                 }
                 None => {

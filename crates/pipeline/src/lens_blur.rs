@@ -212,17 +212,18 @@ fn focus_with(
 ) -> Option<Plane> {
     let log_l = img.map(|img| img.map(crate::local::log_lum));
     let guide = img.zip(log_l.as_ref());
+    let memo = masks::RangeMemo::default();
     let mut a = match (focus_mask(s), s.lens_blur.focus_area(s.crop_center())) {
-        (Some(m), _) => masks::evaluate_one_with(m, frame, w, h, guide, s.light.exposure as f32, mattes)?,
+        (Some(m), _) => masks::evaluate_one_with(m, frame, w, h, guide, s.light.exposure as f32, mattes, &memo)?,
         // a fixed shape: where it was moved to, else the middle of the crop (in photo
         // coordinates, so it stays put in a zoomed view)
         (None, Some(area)) => {
             let shape = MaskShape::Radial { center: area.center, rx: area.rx, ry: area.ry, angle: 0.0, feather: SHAPE_FEATHER, invert: false };
-            masks::shape_alpha_with(&shape, frame, w, h, guide, 0.0, mattes)?
+            masks::shape_alpha_with(&shape, frame, w, h, guide, 0.0, mattes, &memo)?
         }
         (None, None) if let Some(est) = subject => est.sample(frame, w, h),
         (None, None) => {
-            let mut a = masks::shape_alpha_with(&MaskShape::Subject, frame, w, h, guide, 0.0, mattes)?;
+            let mut a = masks::shape_alpha_with(&MaskShape::Subject, frame, w, h, guide, 0.0, mattes, &memo)?;
             // the saliency heuristic gives a flat centre about 0.5: in focus too (person mattes
             // are 0 or 1 and stay so)
             a.data.iter_mut().for_each(|v| *v = smooth(0.25, 0.55, *v));
@@ -461,7 +462,9 @@ impl BlurPasses<'_> {
             let coc = {
                 let input = img.as_deref();
                 let log_l = input.map(|img| img.map(crate::local::log_lum));
-                crate::timed("lens blur mask", || masks::evaluate_one_with(m, frame, w, h, input.zip(log_l.as_ref()), ev, mattes))
+                crate::timed("lens blur mask", || {
+                    masks::evaluate_one_with(m, frame, w, h, input.zip(log_l.as_ref()), ev, mattes, &masks::RangeMemo::default())
+                })
             };
             let Some(mut coc) = coc else {
                 return false;

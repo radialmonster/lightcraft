@@ -48,6 +48,9 @@ pub struct Frame {
     pub downscale: Filter,
     /// A brush stroke's edge is feathered as one dab's is (process V16, [`crate::masks::stroke_feather`]).
     pub brush_stroke_feather: bool,
+    /// A Color Range judges each pixel as it is or without its grain (process V36,
+    /// [`crate::masks::color_range_grain_free`]).
+    pub color_range_grain_free: bool,
 }
 
 /// Where a windowed [`Frame`]'s pixels sit in the full output: its offset and the full output's
@@ -97,6 +100,7 @@ impl Frame {
             brush_flow_per_radius: crate::masks::flow_per_radius(s),
             downscale: Filter::Mitchell,
             brush_stroke_feather: crate::masks::stroke_feather(s),
+            color_range_grain_free: crate::masks::color_range_grain_free(s),
         };
         if apply_crop {
             f.constrain_to_image(s.geometry.constrain_crop);

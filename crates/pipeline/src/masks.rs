@@ -195,8 +195,10 @@ fn renderable(masks: &[Mask]) -> impl Iterator<Item = &Mask> {
 /// The visible masks with components, evaluated in order (`mattes`: the source's, see [`Mattes`]).
 #[allow(clippy::too_many_arguments)]
 pub fn evaluate(masks: &[Mask], frame: &Frame, w: usize, h: usize, img: &Rgb32f, log_l: &Plane, ev: f32, mattes: Option<&Mattes>) -> Vec<Evaluated> {
+    // (the Color Ranges of all of them share their planes)
+    let memo = RangeMemo::default();
     evaluated(masks, frame, w, h)
-        .map(|m| Evaluated { id: m.id, alpha: Arc::new(evaluate_one(m, frame, w, h, img, log_l, ev, mattes)), adjust: m.adjust })
+        .map(|m| Evaluated { id: m.id, alpha: Arc::new(evaluate_one_memo(m, frame, w, h, (img, log_l), ev, mattes, &memo)), adjust: m.adjust })
         .collect()
 }
 
@@ -441,13 +443,14 @@ pub(crate) fn evaluate_cached(
     let (w, h) = (img.width, img.height);
     let old = cache.take(mattes);
     let mut used = Vec::new();
+    let memo = RangeMemo::default();
     // (the same first `max_masks` as `evaluate`: the cache holds no more planes than a render keeps)
     let out = evaluated(masks, frame, w, h)
         .map(|m| {
             let key = alpha_key(m, keys, ev);
             let alpha = match old.iter().find(|(k, _)| *k == key) {
                 Some((_, a)) => a.clone(),
-                None => Arc::new(evaluate_one(m, frame, w, h, img, log_l, ev, mattes.map(Arc::as_ref))),
+                None => Arc::new(evaluate_one_memo(m, frame, w, h, (img, log_l), ev, mattes.map(Arc::as_ref), &memo)),
             };
             used.push((key, alpha.clone()));
             Evaluated { id: m.id, alpha, adjust: m.adjust }
@@ -478,7 +481,22 @@ fn map_rows(p: &mut Plane, f: impl Fn(&mut f32) + Sync + Send) {
 /// scaled by its amount.
 #[allow(clippy::too_many_arguments)]
 pub fn evaluate_one(m: &Mask, frame: &Frame, w: usize, h: usize, img: &Rgb32f, log_l: &Plane, ev: f32, mattes: Option<&Mattes>) -> Plane {
-    evaluate_one_with(m, frame, w, h, Some((img, log_l)), ev, mattes).unwrap_or_else(|| Plane::new(w, h))
+    evaluate_one_memo(m, frame, w, h, (img, log_l), ev, mattes, &RangeMemo::default())
+}
+
+/// [`evaluate_one`], sharing `memo` with the other masks of a render.
+#[allow(clippy::too_many_arguments)]
+fn evaluate_one_memo(
+    m: &Mask,
+    frame: &Frame,
+    w: usize,
+    h: usize,
+    guide: (&Rgb32f, &Plane),
+    ev: f32,
+    mattes: Option<&Mattes>,
+    memo: &RangeMemo,
+) -> Plane {
+    evaluate_one_with(m, frame, w, h, Some(guide), ev, mattes, memo).unwrap_or_else(|| Plane::new(w, h))
 }
 
 /// Evaluate a mask without an image guide, or return `None` if one is needed.
@@ -486,10 +504,11 @@ pub fn evaluate_one_without_guide(m: &Mask, frame: &Frame, w: usize, h: usize, e
     if mask_needs_image(m, frame, w, mattes) {
         return None;
     }
-    evaluate_one_with(m, frame, w, h, None, ev, mattes)
+    evaluate_one_with(m, frame, w, h, None, ev, mattes, &RangeMemo::default())
 }
 
 /// Evaluate the mask with an optional image guide. Returns `None` if the mask needs the guide.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn evaluate_one_with(
     m: &Mask,
     frame: &Frame,
@@ -498,13 +517,14 @@ pub(crate) fn evaluate_one_with(
     guide: Option<(&Rgb32f, &Plane)>,
     ev: f32,
     mattes: Option<&Mattes>,
+    memo: &RangeMemo,
 ) -> Option<Plane> {
     // its coordinates on the photo before the warp, or (an old mask) on the corrected frame
     let frame = &*frame.for_mask(m.on_photo);
     let mut alpha = Plane::new(w, h);
     let mut first = true;
     for comp in &m.components {
-        let mut c = shape_alpha_with(&comp.shape, frame, w, h, guide, ev, mattes)?;
+        let mut c = shape_alpha_with(&comp.shape, frame, w, h, guide, ev, mattes, memo)?;
         if comp.invert {
             map_rows(&mut c, |v| *v = 1.0 - *v);
         }
@@ -586,7 +606,7 @@ fn for_each_pos(frame: &Frame, w: usize, h: usize, out: &mut Plane, f: impl Fn(P
 /// The alpha plane of one component shape. AI shapes use the source's matching `mattes`, if any.
 #[allow(clippy::too_many_arguments)]
 pub fn shape_alpha(shape: &MaskShape, frame: &Frame, w: usize, h: usize, img: &Rgb32f, log_l: &Plane, ev: f32, mattes: Option<&Mattes>) -> Plane {
-    shape_alpha_with(shape, frame, w, h, Some((img, log_l)), ev, mattes).unwrap_or_else(|| Plane::new(w, h))
+    shape_alpha_with(shape, frame, w, h, Some((img, log_l)), ev, mattes, &RangeMemo::default()).unwrap_or_else(|| Plane::new(w, h))
 }
 
 /// Evaluate a component without an image guide, or return `None` if one is needed.
@@ -594,10 +614,11 @@ pub fn shape_alpha_without_guide(shape: &MaskShape, frame: &Frame, w: usize, h: 
     if shape_needs_image(shape, frame, w, mattes) {
         return None;
     }
-    shape_alpha_with(shape, frame, w, h, None, ev, mattes)
+    shape_alpha_with(shape, frame, w, h, None, ev, mattes, &RangeMemo::default())
 }
 
 /// Evaluate a component with an optional image guide. Stored mattes take precedence over heuristics.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn shape_alpha_with(
     shape: &MaskShape,
     frame: &Frame,
@@ -606,6 +627,7 @@ pub(crate) fn shape_alpha_with(
     guide: Option<(&Rgb32f, &Plane)>,
     ev: f32,
     mattes: Option<&Mattes>,
+    memo: &RangeMemo,
 ) -> Option<Plane> {
     let fitting = mattes.map(|m| m.for_shape(shape)).unwrap_or_default();
     if !fitting.is_empty() {
@@ -655,14 +677,27 @@ pub(crate) fn shape_alpha_with(
             // (a settings value built in code can skip the deserializer's cap: cost is pixels x samples)
             let samples: Vec<[f32; 3]> =
                 samples.iter().take(lightcraft_develop::MAX_COLOR_RANGE_SAMPLES).map(|s| [s[0] as f32, s[1] as f32, s[2] as f32]).collect();
-            for_rows(&mut out.data, w, |y, row| {
-                let Some(src) = img.data.get(y * w..y * w + row.len()) else { return };
-                for (v, c) in row.iter_mut().zip(src) {
-                    let lab = lightcraft_color::perceptual::oklab_from_2020(tonemap_for_select(c.map(|v| v * gain)));
-                    let d = samples.iter().map(|s| color_range_distance(lab, *s)).fold(f32::MAX, f32::min);
-                    *v = 1.0 - smooth(tol * 0.5, tol, d);
-                }
-            });
+            let select = |c: &[f32; 3]| lightcraft_color::perceptual::oklab_from_2020(tonemap_for_select(c.map(|v| v * gain)));
+            let nearest = |lab: [f32; 3]| samples.iter().map(|s| color_range_distance(lab, *s)).fold(f32::MAX, f32::min);
+            if frame.color_range_grain_free {
+                // each pixel as it is or without its grain, whichever is nearer ([`color_range_grain_free`])
+                let planes = memo.planes(img, gain, color_range_blur(frame, w));
+                for_rows(&mut out.data, w, |y, row| {
+                    let Some(src) = img.data.get(y * w..y * w + row.len()) else { return };
+                    for (x, (v, c)) in row.iter_mut().zip(src).enumerate() {
+                        let lab = select(c);
+                        let d = nearest(lab);
+                        *v = if d <= tol * 0.5 { 1.0 } else { 1.0 - smooth(tol * 0.5, tol, planes.distance(lab, d, tol, x, y, nearest)) };
+                    }
+                });
+            } else {
+                for_rows(&mut out.data, w, |y, row| {
+                    let Some(src) = img.data.get(y * w..y * w + row.len()) else { return };
+                    for (v, c) in row.iter_mut().zip(src) {
+                        *v = 1.0 - smooth(tol * 0.5, tol, nearest(select(c)));
+                    }
+                });
+            }
         }
         MaskShape::Sky => {
             let (img, log_l) = guide?;
@@ -712,7 +747,7 @@ pub(crate) fn shape_alpha_with(
             smooth_plane(&mut out, 0.015 * frame_px(frame, w));
         }
         MaskShape::Background => {
-            let mut s = shape_alpha_with(&MaskShape::Subject, frame, w, h, guide, ev, mattes)?;
+            let mut s = shape_alpha_with(&MaskShape::Subject, frame, w, h, guide, ev, mattes, memo)?;
             map_rows(&mut s, |v| *v = 1.0 - *v);
             out = s;
         }
@@ -909,6 +944,142 @@ pub(crate) fn color_range_distance(a: [f32; 3], b: [f32; 3]) -> f32 {
 /// Refine 100 reaches 0.075 and Refine 0 is the sample's own shade (full to 0.0075, gone at 0.015).
 pub fn color_range_tolerance(refine: f64) -> f32 {
     0.015 + 0.06 * (refine / 100.0).clamp(0.0, 1.0) as f32
+}
+
+/// Whether a Color Range judges each pixel as it is or without its grain, whichever is nearer to a sample
+/// (process V36 on, issue #6693). A sample is the mean of a small render ([`crate::color_range_sample`]), where the
+/// grain of a scan or a high-ISO photo has averaged out; compared one by one, larger outputs hold pixels that are
+/// less averaged, and their grain leaves the tolerance: a flat area came out speckled at 1:1 and an export selected
+/// about half of what the preview showed. The photo without its grain ([`RangePlanes`]) is the same at every output
+/// size, so a preview, a zoomed view and an export select the same areas; it does not cross lines and edges, so a
+/// thin line of another colour across the selected one, or the rim beside a near colour, stays out as before (and a
+/// clean photo selects what it did); and the pixel as it is still counts, so nothing is selected less than before.
+/// V1 to V31 compare each output pixel alone.
+pub fn color_range_grain_free(s: &lightcraft_develop::DevelopSettings) -> bool {
+    s.process.process() >= lightcraft_develop::Process::V36
+}
+
+/// Sigma, in output pixels, of the windows that take the grain out of the photo for a Color Range
+/// ([`RangePlanes`]; the GPU's `masks` takes it too): 3 px of a view 2560 px across the photo's long edge,
+/// so it follows the photo, not the output size or the crop. It averages selection-space OkLab, the colours a sample
+/// holds: averaged in linear light, the skewed grain of a converted negative moves the mean with the output size.
+pub fn color_range_blur(frame: &Frame, w: usize) -> f32 {
+    COLOR_RANGE_BLUR * frame_px(frame, w)
+}
+
+const COLOR_RANGE_BLUR: f32 = 3.0 / 2560.0;
+
+/// How far from a pixel, in [`color_range_blur`] sigmas, the windows lie that measure its grain
+/// ([`RangePlanes::variance`]): far enough that a thin line or an edge through the pixel weighs little in at least
+/// one of them.
+const COLOR_RANGE_GRAIN_STEP: f32 = 3.0;
+/// The least variance, as a share of the tolerance squared, that a pixel's window must have for the pixel to keep
+/// its own colour in [`RangePlanes::grain_free`]: below it, the window is flat and its mean is the pixel.
+const COLOR_RANGE_FLAT: f32 = 0.02;
+
+/// The selection-space OkLab of a photo (L less 0.5, so that the squares keep their precision) and its squared norm,
+/// blurred by [`color_range_blur`]: each window's mean colour and variance, for a Color Range to take a photo's
+/// grain out without crossing its lines and edges (process V36, [`color_range_grain_free`]). They depend on the image,
+/// the exposure and the frame, not on the samples: a render builds them once for all its Color Ranges
+/// ([`RangeMemo`]). The GPU's `masks` builds the same planes (`select_lab`, then its Gaussian).
+pub struct RangePlanes {
+    /// Each window's mean colour (L less 0.5) and mean squared norm.
+    mean: Rgb32f,
+    mean_sq: Plane,
+    step: usize,
+}
+
+impl RangePlanes {
+    pub fn new(img: &Rgb32f, gain: f32, sigma: f32) -> RangePlanes {
+        let lab = img.map(|c| {
+            let [l, a, b] = lightcraft_color::perceptual::oklab_from_2020(tonemap_for_select(c.map(|v| v * gain)));
+            [l - 0.5, a, b]
+        });
+        let sq = lab.map(|[l, a, b]| l * l + a * a + b * b);
+        // (each blurred in place: at 60 MP every plane of these is a gigabyte or near it)
+        let mean = lightcraft_raster::blur::gaussian_owned(lab, sigma);
+        RangePlanes { mean, mean_sq: lightcraft_raster::blur::gaussian_owned(sq, sigma), step: color_range_grain_step(sigma) }
+    }
+
+    /// The window centred on (x, y), clamped to the frame: its mean colour (L less 0.5) and mean squared norm.
+    fn at(&self, x: usize, y: usize) -> ([f32; 3], f32) {
+        let (w, h) = (self.mean.width, self.mean.height);
+        let i = y.min(h.saturating_sub(1)) * w + x.min(w.saturating_sub(1));
+        (self.mean.data.get(i).copied().unwrap_or_default(), self.mean_sq.data.get(i).copied().unwrap_or_default())
+    }
+
+    /// The variance of the window centred on (x, y) (`.0`), and the grain's around it (`.1`): the least of that and
+    /// of the windows [`COLOR_RANGE_GRAIN_STEP`] sigmas left, right, above and below it. A line or an edge adds its
+    /// contrast to the variance of a window it crosses, and hardly to one beside it.
+    fn variance(&self, x: usize, y: usize) -> (f32, f32) {
+        let o = self.step;
+        let var = |(x, y)| {
+            let ([l, a, b], sq) = self.at(x, y);
+            (sq - (l * l + a * a + b * b)).max(0.0)
+        };
+        let own = var((x, y));
+        let sides = [(x.saturating_sub(o), y), (x.saturating_add(o), y), (x, y.saturating_sub(o)), (x, y.saturating_add(o))];
+        (own, sides.into_iter().map(var).fold(own, f32::min))
+    }
+
+    /// The pixel at (x, y), of selection colour `lab`, without its grain (an adaptive Wiener filter): its window's
+    /// mean where the window varies no more than grain does, itself where something else varies there (a line, a
+    /// letter, the rim of an edge, or anything on a clean photo), and in between by the share of the window's variance
+    /// that is more than grain. `tol` is the Color Range's tolerance ([`color_range_tolerance`]).
+    fn grain_free(&self, lab: [f32; 3], tol: f32, x: usize, y: usize) -> [f32; 3] {
+        let (own, grain) = self.variance(x, y);
+        let keep = (own - grain) / (own + color_range_flat(tol));
+        let soft = self.mean_at(x, y);
+        std::array::from_fn(|c| soft[c] + keep * (lab[c] - soft[c]))
+    }
+
+    /// The mean colour of the window centred on (x, y).
+    fn mean_at(&self, x: usize, y: usize) -> [f32; 3] {
+        let ([l, a, b], _) = self.at(x, y);
+        [l + 0.5, a, b]
+    }
+
+    /// The distance to the samples (`nearest`) of the pixel at (x, y) of selection colour `lab` and distance `d`,
+    /// as it is or without its grain, whichever is nearer.
+    fn distance(&self, lab: [f32; 3], d: f32, tol: f32, x: usize, y: usize, nearest: impl Fn([f32; 3]) -> f32) -> f32 {
+        // (the pixel without its grain lies between it and its window's mean: no nearer to a sample than the mean
+        // less the way to the pixel, and out of the tolerance when that is, as on most pixels of other colours)
+        let soft = self.mean_at(x, y);
+        if nearest(soft) - color_range_distance(lab, soft) >= tol {
+            return d;
+        }
+        d.min(nearest(self.grain_free(lab, tol, x, y)))
+    }
+}
+
+/// The variance below which a window counts as flat in [`RangePlanes::grain_free`], for a tolerance `tol` (the GPU's
+/// `masks` takes it too).
+pub fn color_range_flat(tol: f32) -> f32 {
+    (COLOR_RANGE_FLAT * tol).powi(2)
+}
+
+/// [`COLOR_RANGE_GRAIN_STEP`] in output pixels, for a blur of `sigma` (the GPU's `masks` takes it too).
+pub fn color_range_grain_step(sigma: f32) -> usize {
+    (COLOR_RANGE_GRAIN_STEP * sigma).round().clamp(1.0, 1e6) as usize
+}
+
+/// The [`RangePlanes`] of one render, built by its first Color Range and shared by the others (of every mask): the
+/// planes depend on the exposure and the blur (the frame), which a render's masks share but a lens blur's mask (no
+/// exposure) may not.
+#[derive(Default)]
+pub(crate) struct RangeMemo(std::sync::Mutex<Vec<(u32, u32, Arc<RangePlanes>)>>);
+
+impl RangeMemo {
+    fn planes(&self, img: &Rgb32f, gain: f32, sigma: f32) -> Arc<RangePlanes> {
+        let key = (gain.to_bits(), sigma.to_bits());
+        let mut held = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((_, _, p)) = held.iter().find(|(g, s, _)| (*g, *s) == key) {
+            return p.clone();
+        }
+        let p = Arc::new(RangePlanes::new(img, gain, sigma));
+        held.push((key.0, key.1, p.clone()));
+        p
+    }
 }
 
 /// A brush stroke resolved to output pixels: dab centres (spacing r/4 along the path), radius,

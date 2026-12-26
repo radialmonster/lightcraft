@@ -11,7 +11,9 @@ fn pos(x: u32, y: u32) -> vec2<f32> {
 // P: w, h, kind, invert, affine[6], then per kind:
 //   0 linear: a.xy, d.xy, |d|²         1 radial: centre.xy, cos, sin, rx, ry, feather, invert
 //   2 luminance range: lo, hi, lo feather, hi feather, ev
-//   3 colour range: tol, gain, sample count (OkLab triples in aux)
+//   3 colour range: tol, gain, sample count (OkLab triples in aux), grain free, grain step (px), flat
+//     variance (grain free: log_l holds the blurred `select_lab`, `masks::RangePlanes`: process V36,
+//     `masks::color_range_grain_free`)
 //   4 brush: stroke count (stroke records + dabs in aux)
 // `masks::chromaticity` of pixel i.
 fn chroma_at(i: u32) -> vec3<f32> {
@@ -79,11 +81,14 @@ fn shape_impl(g: vec3<u32>, varying_pressure: bool) {
         let lab = oklab(c / (1.0 + c));
         var best = 3.402823e38;
         for (var k = 0u; k < pu(12u); k++) {
-            let s = vec3<f32>(aux[3u * k], aux[3u * k + 1u], aux[3u * k + 2u]);
-            let da = lab.y - s.y;
-            let db = lab.z - s.z;
-            let dl = lab.x - s.x;
-            best = min(best, sqrt(da * da + db * db + 0.25 * (dl * dl)));
+            best = min(best, range_dist(lab, vec3<f32>(aux[3u * k], aux[3u * k + 1u], aux[3u * k + 2u])));
+        }
+        if (pu(13u) != 0u && best > tol * 0.5) {
+            // the pixel as it is or without its grain, whichever is nearer
+            let soft = grain_free(lab, g.x, g.y, pu(14u), pf(15u));
+            for (var k = 0u; k < pu(12u); k++) {
+                best = min(best, range_dist(soft, vec3<f32>(aux[3u * k], aux[3u * k + 1u], aux[3u * k + 2u])));
+            }
         }
         v = 1.0 - sstep(tol * 0.5, tol, best);
     } else if (kind == 4u) {
@@ -186,6 +191,50 @@ fn combine(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups)
     } else {
         alpha[j] = a * v;
     }
+}
+
+// `masks::color_range_distance`: a, b at full weight, L at a quarter.
+fn range_dist(c: vec3<f32>, s: vec3<f32>) -> f32 {
+    let d = c - s;
+    return sqrt(d.y * d.y + d.z * d.z + 0.25 * (d.x * d.x));
+}
+
+// The variance of the `masks::RangePlanes` window centred on (x, y), clamped to the frame (log_l: the
+// mean colours, three floats a pixel, then the mean squares).
+fn window_variance(x: i32, y: i32) -> f32 {
+    let i = u32(clamp(y, 0, i32(pu(1u)) - 1)) * pu(0u) + u32(clamp(x, 0, i32(pu(0u)) - 1));
+    let m = vec3<f32>(log_l[3u * i], log_l[3u * i + 1u], log_l[3u * i + 2u]);
+    return max(log_l[3u * pu(0u) * pu(1u) + i] - dot(m, m), 0.0);
+}
+
+// `masks::RangePlanes::grain_free`: pixel (x, y) of selection colour `lab` without its grain, `o` the grain
+// step, `flat` the flat window's variance.
+fn grain_free(lab: vec3<f32>, x: u32, y: u32, o: u32, flat: f32) -> vec3<f32> {
+    let xi = i32(x);
+    let yi = i32(y);
+    let oi = i32(o);
+    let own = window_variance(xi, yi);
+    let sides = min(min(window_variance(xi - oi, yi), window_variance(xi + oi, yi)), min(window_variance(xi, yi - oi), window_variance(xi, yi + oi)));
+    let keep = (own - min(own, sides)) / (own + flat);
+    let i = y * pu(0u) + x;
+    let soft = vec3<f32>(log_l[3u * i] + 0.5, log_l[3u * i + 1u], log_l[3u * i + 2u]);
+    return soft + keep * (lab - soft);
+}
+
+// The selection-space OkLab a colour range compares (`masks::RangePlanes`: L less 0.5) → `alpha`, three
+// floats a pixel, and its squared norm → `c`: P[0] = pixel count, P[1] = exposure gain.
+@compute @workgroup_size(256)
+fn select_lab(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let i = lin_index(g, nw);
+    if (i >= pu(0u)) {
+        return;
+    }
+    let rgb = vec3<f32>(img[3u * i], img[3u * i + 1u], img[3u * i + 2u]) * pf(1u);
+    let lab = oklab(rgb / (1.0 + rgb)) - vec3<f32>(0.5, 0.0, 0.0);
+    alpha[3u * i] = lab.x;
+    alpha[3u * i + 1u] = lab.y;
+    alpha[3u * i + 2u] = lab.z;
+    c[i] = dot(lab, lab);
 }
 
 // Finish mask plane P[2]: P[3] = invert, P[4] = amount (applied when ≠ 1).

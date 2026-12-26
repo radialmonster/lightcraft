@@ -1494,6 +1494,8 @@ mod tests;
 #[cfg(test)]
 mod tests_blacks;
 #[cfg(test)]
+mod tests_color_range_grain;
+#[cfg(test)]
 mod tests_dehaze;
 #[cfg(test)]
 mod tests_dehaze_v30;
