@@ -1,0 +1,27 @@
+Reviewed: d5acaf2b3b3f180e7994c881219f493b574b227f
+Verdict: NOT CLEAN
+
+Review of pull request #5558 as a whole at claude/5558-d6 against merge base 2c204b43b, newest commits (c90702511 CRW restore, d5acaf2b3 ERF/MEF restore) read with most care.
+
+Neighbour list (mine, made first): Restore of hash-only Copy as DNG records (probe_legacy_dng / legacy_dng_matches / restore_reference); the fitted colour path every matrix-less raw takes in restore_reference (with_starting_colour -> dng_colour); the DNG writer's AsShotNeutral rounding (rational, 1e-6 steps); Copy as DNG reuse of a DNG beside the raw (find_same_dng); Redo against the stored DngImage (check_dng_redo); old estimator returning None where the new returns gains, or the other way round; recorded gains vs estimate; CRW, ERF, MEF and other formats; memory cost on restore. The author's list lacks the fitted colour path as the real-world form, and the AsShotNeutral rounding.
+
+Findings
+
+1. Major. crates/engine/src/import/job.rs:921-931 (older_estimate), used at job.rs:900-909. Most genuine older ERF and MEF copies are still refused, because the real files always take the fitted colour path.
+   Why: craft-raw decodes ERF and MEF with ColorData::default() (craft-libs ef61dfc crates/raw/src/erf.rs:123, mef.rs:123), so they have no colour matrices. restore_reference therefore always runs with_starting_colour. That fits ColorMatrix1 from the gains (camera_preview/colour.rs:429-432, declaring(t.white_xy, neutral)). The stored AsShotNeutral is a rational rounded to 1e-6, so the gains read back at job.rs:929 differ from the gains the copy was written with by about 1e-6 relative. The fitted ColorMatrix1 then rounds differently in its 6th decimal, and same_dng_image refuses the copy.
+   Shown here with a local probe (not pushed): an ERF source with no matrices, the copy written with older gains [1.1, 1, 1.1917], read back as [1.0999999, 1, 1.1917006]. AsShotNeutral and ForwardMatrix1 are equal, but ColorMatrix1[0][0] is 2.825419 in the copy and 2.82542 in the reference. Over a 40x5 grid of older gains (R 1.1..2.55, B 0.9..2.07), 171 of 200 older copies are refused with fitted colour and 0 of 200 with file matrices. The ordinary case stays broken: the follow-up that d5 raised, and the reply to PRRT_kwDOU1ac_M7JK9GD, are not true for real ERF and MEF files.
+   Root-cause fix: the read-back gains cannot reproduce what the fit computed from the exact older value. Either compare the white-balance-derived tags (AsShotNeutral, ColorMatrix1) of this second reference with a tolerance of one written rational step, with every other tag and every sample still exact; or recover the written gains by checking the f32 neighbours of n1/n whose rounded neutral equals the stored one (bounded, a few ulps). Test it with matrix-less sources and several older gains that don't round-trip exactly (e.g. [1.1, 1, 1.1917]), not one hand-picked value.
+
+2. Medium (a test that proves less than it says). crates/engine/src/import/job/tests.rs:277-292. The ERF/MEF test passes only because [1.7, 1.0, 1.9] happens to round-trip through the 1e-6 neutral. Its "file's colour matrices" variant is a form no real ERF or MEF takes. So it would also pass on the half-right fix that is in the branch. It reverts as claimed: with older_estimate forced to None it fails at tests.rs:297, which I ran.
+
+Nits
+- job.rs:900-906: the source and the raw file bytes are cloned before the first reference is tried, so every estimated CRW, ERF or MEF restore holds two decoded copies and two byte buffers, even when the current reference matches (the usual case). d5's report says the clone happens "only for those CRWs"; it also happens when it isn't needed. Build the second source only after the first comparison fails.
+- The PR body sentence proposed in report-5558-d6 ("an ERF or MEF with a reference built with the stored copy's own white balance; samples and all other tags must still match exactly") overstates the result until finding 1 is fixed.
+
+Checked and fine: the CRW rule (c90702511): an older copy without AsShotNeutral matches a reference without gains; recorded gains and other formats are refused; the unit-estimate case is right. Copy as DNG reuse and Redo are unaffected, as the author says. The old ERF/MEF estimator never returned None where the new one gives gains, except for degenerate frames. ERF and MEF decoding arrived the same day as their estimate (2026-10-12), so no older copy without any estimate exists. Version numbers are not findings. No CRLF, no scratch files, no other vendors' names in the new commits.
+
+Out-of-scope follow-ups
+- Changes to the fit itself since an older copy was written (render/look version bumps after 2026-10-12) also break exact Restore for every matrix-less raw, whatever this pull request does (crates/engine/src/import/job.rs:933 restore_reference). It predates this PR.
+
+Checks run (RUST_TEST_THREADS=2): cargo test -p lightcraft-engine --lib -- restore legacy dng, 176 passed. The ERF/MEF test with the fix reverted fails as reported. The local probe tests above were not committed. cargo fmt -p lightcraft-engine --check is clean. cargo clippy -p lightcraft-engine --lib --tests -D warnings is clean.
+Not run: wasm check (the newest commits touch only engine import code, already checked by the author), raw crate tests, full engine suite, cargo xtask ci, real ERF/MEF files (no corpus here).
