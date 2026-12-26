@@ -482,3 +482,6 @@ Two reviews in one lane, each with its own verdict. (a) claude/2683-r3b at 385e3
 
 ## review-5638-6751-6792
 Do sections review-5638-r2, review-6751 and review-6792, one after the other, each with its own report branch.
+
+## pr-7005
+Two steps. (1) Short independent review of claude/6996-c1 (db272d4e1, one commit on PR #6996's head 128815eb1; claude/report-6996-c1): report claude/report-6996-c1-review with a verdict. Push that first. (2) See "PR round" above; PR #7005, two threads: provenance per photo in an Auto Sync batch, and the remaining mask-only producers (also claude/report-6954-review, nit 1).
