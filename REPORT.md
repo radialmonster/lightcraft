@@ -23,7 +23,7 @@ No production code changed.
 - Not run: clippy -D warnings --all-targets for lightcraft-ui-egui (only a test file changed; see the second report for whether it ran later), the full ui-egui suite (runs out of memory here), cargo xtask ci, the wasm check (no shared code changed). Nothing ran on Windows, macOS or a real 1366 x 768 screen.
 
 ## Follow-ups
-- A real work-area fit needs the usable area from the window system: winit has no API for it. Options: an upstream winit addition in the fork, or a small sysmem-style helper crate. Until then, crates/ui-egui/src/window_place.rs:494 (`side`) cannot leave room for a taskbar it cannot see.
+- A real work-area fit needs the usable area from the window system: winit has no API for it. Options: an upstream winit addition in the fork, or a small sysmem-style helper crate. Until then, crates/ui-egui/src/window_place.rs:424 (`side`) cannot leave room for a taskbar it cannot see.
 
 ## Reply for the thread
 PRRT_kwDOU1ac_M7JDhfF: Agreed on the claim. winit 0.30 gives only the monitor's full size, no work area, and the frame size isn't known before the window shows, so a real work-area fit isn't possible without new platform code. What's New now says the taskbar and title bar aren't measured and names the 125 % case; a test checks the fitted size is remembered and reopened unchanged.
