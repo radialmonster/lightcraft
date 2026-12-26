@@ -287,6 +287,11 @@ suggest names for the ones you have not:
   file's `<model id>@<sha256>` tag changes, the old cache is moved aside to `face-embeddings-<model id>.<hash>[.n].bin`
   rather than overwritten (nothing reads or prunes those archives yet; each is about the size of the cache it was, which can grow beyond 1 GiB). They are not part of
   the catalog and not written to XMP.
+- A cache too big for the memory that is free is loaded as far as it fits, the faces of named people first, so
+  suggestions still work. The other faces wait for memory: they are not embedded again, give no suggestions
+  (`faces.suggest` marks them `waitsForMemory`, `waitingFaces` counts them) and come in by themselves once there is
+  room. Until then nothing is written to the cache, so the faces found meanwhile are saved only once it loads, and the
+  status says so (`saveError`).
 
 ### The background scan
 

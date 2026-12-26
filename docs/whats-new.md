@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### A face cache too big for the free memory no longer starts over
+- When the face cache was too big for the memory that was free, the scan read every face again into that same memory,
+  and could never save what it read (#6020). Now the cache is loaded as far as it fits, the faces of named people first
+  so suggestions keep working; the other faces wait for memory without being read again, give no suggestions meanwhile,
+  and load by themselves once there is room. Faces found meanwhile are saved once the cache loads; until then a notice
+  says the faces wait for memory.
+
 ### Import from cameras that don't show up as a drive (Windows)
 - Cameras and phones that connect over USB without appearing as a drive (they talk PTP or MTP: a Fujifilm X100T,
   a Leica M11, most phones) are listed in File ▸ Import from Device next to memory cards (issue #1005). Choosing

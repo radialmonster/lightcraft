@@ -418,6 +418,48 @@ fn a_cache_that_cannot_be_loaded_reports_its_save_error_until_the_model_changes(
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// A cache too big for the free memory keeps the named faces (the gallery) and says the others wait for memory, not
+/// that they are pending; the background pump loads the rest once there is room, with nothing new to save.
+#[test]
+fn a_cache_too_big_for_memory_keeps_suggesting_and_loads_by_itself_later() {
+    let d = temp("waitmemory");
+    let (lib, models) = (d.join("lib"), d.join("models"));
+    let mut s = Session::new().with_fs();
+    s.face_models_dir = Some(models.clone());
+    keep_on_cpu(&mut s);
+    s.open_library(&lib, true).unwrap();
+    let (a, b) = two_photos(&s);
+    set_regions(&mut s, a, vec![region(0.1, None), region(0.5, Some("Ann"))]);
+    set_regions(&mut s, b, vec![region(0.3, None)]);
+    let model = d.join("tiny64.onnx");
+    std::fs::write(&model, lightcraft_faces::synthetic::tiny_embedder_model(64)).unwrap();
+    let r = s.execute("faces.models.install", &json!({"path": model.to_string_lossy(), "acknowledged": true})).unwrap();
+    s.execute("faces.models.select", &json!({"id": r["installed"]["id"]})).unwrap();
+    let r = s.execute("faces.index", &json!({"budgetMs": 60_000})).unwrap();
+    assert_eq!(r["indexedFaces"], 3, "{r}");
+    s.close_library().unwrap();
+    drop(s);
+
+    // room for one face (and the keys of all three)
+    let mut s = Session::new().with_fs();
+    s.face_models_dir = Some(models);
+    s.open_library(&lib, true).unwrap();
+    s.faces.index.test_memory(Some(64 * 4 + 144 + 2 * 96 + 50));
+    let r = s.execute("faces.index", &json!({"budgetMs": 60_000})).unwrap();
+    assert_eq!((r["indexedFaces"].clone(), r["waitingFaces"].clone(), r["embedded"].clone()), (json!(1), json!(2), json!(0)), "{r}");
+    assert!(r["saveError"].as_str().is_some_and(|e| e.contains("wait for memory")), "{r}");
+    assert!(s.faces.index.contains(a.0, &region(0.5, None).rect), "the named face is loaded first");
+    let r = s.execute("faces.suggest", &json!({"ids": [b.0], "budgetMs": 0})).unwrap();
+    assert_eq!(r["galleryFaces"], 1, "{r}");
+    assert_eq!(r["photos"][0]["faces"][0]["waitsForMemory"], true, "a waiting face is not pending: {r}");
+    assert!(r["photos"][0]["faces"][0].get("pending").is_none(), "{r}");
+    // memory comes free: the pump loads the rest without anything new to save
+    s.faces.index.test_memory(Some(1 << 30));
+    let r = s.execute("faces.pump", &json!({"pace": "pause"})).unwrap();
+    assert_eq!((r["indexedFaces"].clone(), r["waitingFaces"].clone(), r["saveError"].clone()), (json!(3), json!(0), json!(null)), "{r}");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 #[test]
 fn without_a_chosen_model_recognition_says_so() {
     let d = temp("nomodel");

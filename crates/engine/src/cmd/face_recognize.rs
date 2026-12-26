@@ -371,6 +371,8 @@ mod imp {
         // including a session's in-memory entries that have no file to reload them from.
         if s.faces.index.tag != tag || s.faces.index.dim != dim {
             let cache = s.library.as_ref().filter(|l| l.on_disk).map(|l| l.dir.join(format!("face-embeddings-{id}.bin")));
+            let named = named_faces(s);
+            s.faces.index.set_named(named);
             s.faces.index.reset(&tag, dim, cache);
             // an error from saving the previous model's index says nothing about this one
             s.faces.last_save_error = None;
@@ -378,6 +380,21 @@ mod imp {
         s.faces.reset_scan();
         s.faces.embedder = Some((tag, embedder.clone()));
         Ok(embedder)
+    }
+
+    /// The keys of the named faces in the library: a cache too big for the free memory loads them first.
+    fn named_faces(s: &Session) -> std::collections::HashSet<crate::faces_index::Key> {
+        s.catalog
+            .photos()
+            .filter(|p| p.in_library())
+            .flat_map(|p| {
+                p.meta
+                    .regions
+                    .iter()
+                    .filter(|r| r.kind == RegionKind::Face && r.name.is_some())
+                    .map(move |r| (p.id.0, crate::faces_index::region_key(&r.rect)))
+            })
+            .collect()
     }
 
     fn current(s: &mut Session, cmd: &str) -> Result<Arc<Embedder>> {
@@ -579,6 +596,7 @@ mod imp {
             "photosDone": done,
             "pendingPhotos": todo.len().saturating_sub(done),
             "indexedFaces": s.faces.index.len(),
+            "waitingFaces": s.faces.index.waiting_faces(),
             "ms": started.elapsed().as_secs_f64() * 1000.0,
             "saveError": s.faces.save_error(),
         }))
@@ -754,6 +772,15 @@ mod imp {
         };
         s.faces.retry_at = None;
         let (embedded, _) = collect(s);
+        // a cache loaded only as far as the memory allowed is loaded whole once there is room, also when no new face
+        // waits to be saved
+        if s.faces.index.load_due() {
+            let named = named_faces(s);
+            s.faces.index.set_named(named);
+        }
+        if s.faces.index.retry_failed_load() {
+            s.faces.last_save_error = None;
+        }
         if (s.faces.index.has_unsaved() || s.faces.scanned.has_unsaved()) && s.faces.saved_at.is_none_or(|t| t.elapsed() >= SAVE_EVERY) {
             match s.faces.index.save() {
                 Ok(()) => s.faces.last_save_error = None,
@@ -814,6 +841,7 @@ mod imp {
             "pendingPhotos": pending,
             "peak": peak,
             "indexedFaces": s.faces.index.len(),
+            "waitingFaces": s.faces.index.waiting_faces(),
             "searchedPhotos": s.faces.scanned.len(),
             "workers": target,
             "embedded": embedded,
@@ -1042,7 +1070,12 @@ mod imp {
             let mut faces = Vec::new();
             for (index, r) in photo.meta.regions.iter().enumerate().filter(|(_, r)| r.kind == RegionKind::Face && r.name.is_none()) {
                 let Some(q) = s.faces.index.get(id.0, &r.rect) else {
-                    faces.push(json!({"index": index, "pending": true}));
+                    // a face the cache has but could not load for want of memory is not waiting for the scan
+                    if s.faces.index.waits_for_memory(id.0, &r.rect) {
+                        faces.push(json!({"index": index, "waitsForMemory": true}));
+                    } else {
+                        faces.push(json!({"index": index, "pending": true}));
+                    }
                     continue;
                 };
                 let ranked = matching::rank(q, &refs);
@@ -1367,7 +1400,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Index Faces",
             [],
             None,
-            "{budgetMs?: 200, ids?: [photo ids to do first]} → {embedded, photosDone, pendingPhotos, indexedFaces, ms, saveError} — embed the faces in the library with the chosen recognition model, as many photos as fit in the time (at least one); call again until `pendingPhotos` is 0. `saveError` is why the embeddings could not be written to the cache file, or that the cache file could not be loaded (else null). `budgetMs: 0` only reports",
+            "{budgetMs?: 200, ids?: [photo ids to do first]} → {embedded, photosDone, pendingPhotos, indexedFaces, waitingFaces, ms, saveError} — embed the faces in the library with the chosen recognition model, as many photos as fit in the time (at least one); call again until `pendingPhotos` is 0. `saveError` is why the embeddings could not be written to the cache file, or that the cache file could not be loaded or waits for memory (else null). `waitingFaces` counts the faces of a cache too big for the free memory that are not loaded yet: they are not embedded again, and give no suggestions until it fits. `budgetMs: 0` only reports",
             super::always,
             imp::index
         ),
@@ -1376,7 +1409,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Suggest Names for Faces",
             [],
             None,
-            "{ids?, threshold?, margin?, budgetMs?} → {photos: [{id, faces: [{index, suggestion: {name, score, runnerUp} | null, candidates: [{name, score}]}]}]} — who the unnamed faces in these photos might be, from the faces already named in the library. Only suggestions: nothing is named",
+            "{ids?, threshold?, margin?, budgetMs?} → {photos: [{id, faces: [{index, suggestion: {name, score, runnerUp} | null, candidates: [{name, score}]} | {index, pending: true} | {index, waitsForMemory: true}]}]} — who the unnamed faces in these photos might be, from the faces already named in the library. `pending`: the face is not embedded yet; `waitsForMemory`: it is, but the face cache does not fit in the free memory yet (see `saveError` in `faces.index`). Only suggestions: nothing is named",
             super::always,
             imp::suggest
         ),
@@ -1385,7 +1418,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Index Faces in the Background",
             [],
             None,
-            "{pace?: pause | light | normal | full, refillMs?: 50} → {active, inFlight, pendingPhotos, indexedFaces, searchedPhotos, workers, embedded, scanRevisions, ordersDone, ordering, saveError} — collects finished photos and queues work until the next call (refillMs defaults to 50 and is limited to 50–250 ms). Pace limits simultaneous decodes (none when paused, one when light, half the machine's threads when normal, four fifths when full). It also takes in the order of the unnamed faces (`ordersDone` counts the finished ones, so ask `faces.unnamed` again when it changes; `ordering` says one is being worked out); `scanRevisions` is how many of the catalog's revisions were the scan adding faces. Inactive (only `active`, `ordersDone`, `ordering` and `saveError`) until face recognition is on in Settings with a model chosen; `saveError` is why the embeddings could not be written to the cache file, or that the cache file could not be loaded (else null)",
+            "{pace?: pause | light | normal | full, refillMs?: 50} → {active, inFlight, pendingPhotos, indexedFaces, waitingFaces, searchedPhotos, workers, embedded, scanRevisions, ordersDone, ordering, saveError} — collects finished photos and queues work until the next call (refillMs defaults to 50 and is limited to 50–250 ms). Pace limits simultaneous decodes (none when paused, one when light, half the machine's threads when normal, four fifths when full). It also takes in the order of the unnamed faces (`ordersDone` counts the finished ones, so ask `faces.unnamed` again when it changes; `ordering` says one is being worked out); `scanRevisions` is how many of the catalog's revisions were the scan adding faces. Inactive (only `active`, `ordersDone`, `ordering` and `saveError`) until face recognition is on in Settings with a model chosen; `saveError` is why the embeddings could not be written to the cache file, or that the cache file could not be loaded (else null)",
             super::always,
             imp::pump
         ),
