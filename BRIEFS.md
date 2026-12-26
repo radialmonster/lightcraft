@@ -458,3 +458,12 @@ claude/5837-fix (ad5dbf489) got a review: REPORT.md on claude/report-5837-review
 
 ## review-5593-6208
 Two reviews in one lane, each with its own verdict. (a) claude/5593-r1 at 8809a4a46, one commit on PR #5593's head 377eceaea; decisions and replies in claude/report-5593-r1, threads in threads/5593.md: no render lost, overwritten or double-imported, no regression of what the PR's older rounds settled. (b) claude/6208-fix at eb7c81eae, one commit, for #6208; PR text in claude/report-6208: the strings read naturally in their sentence in each language you can judge, the catalogs parse, the test isn't a trap for later catalogs. Report claude/report-5593-6208-review.
+
+## pr-6997
+See "PR round" above; PR #6997. The stroke box of a turned crop must be charged as the render lays it out (engine and pipeline on one measurement). For that finding check mirrored and perspective cases too.
+
+## pr-7001-7002
+See "PR round" above; two PRs, each with its own branch and report heading: #7001 (one thread, wording of What's New) and #7002 (two threads; also the bot's remark that localExpansion.capped lacks the place identity a caller needs to select an expansion: take it if errors and pending carry it, else say why not). Branches claude/7001-c1 and claude/7002-c1, one report claude/report-7001-7002-c1.
+
+## 6992-r2
+Our open draft PR #6992 (head 824e059c0): claude/6992-r1 (cfcebbe41, report claude/report-6992-r1) settles the first of two threads (threads/6992.md). New branch claude/6992-r2: cfcebbe41 plus ONE commit settling the second (Half mismatch through both orientations), and a review of 824e059c0..cfcebbe41 (does any real 35 mm strip now decline that didn't before). Report claude/report-6992-r2 with replies for both threads and any PR text change.
