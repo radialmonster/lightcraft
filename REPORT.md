@@ -5,8 +5,11 @@ Head: 2c5ec8d40 (4ab29ff4e plus one commit)
 Base: 4ab29ff4e (claude/5837-r2), itself one commit on upstream/main 2c204b43b
 Fixes #5713, part of #5837.
 
-STATUS: SEE "Checks" BELOW (updated when the test run finishes; if this line is still here, the tests had not
-finished compiling at push time and are UNVERIFIED).
+STATUS: UNVERIFIED. The code and both tests are pushed, but the cold build of the lightcraft-ui-egui test binary
+had not finished by the deadline (a first run was killed by my own 20-minute timeout at 12:34). The new tests and the
+existing photo_focus and scroll tests have NOT been run; nor the revert check. Missing: run
+`RUST_TEST_THREADS=2 cargo test -p lightcraft-ui-egui --lib photo_focus` and `... --lib scroll`, then revert the
+grid.rs hunk and confirm both new tests fail.
 
 Root cause
 Both findings come from the roving stop introduced in 4ab29ff4e: the stop is the active photo's cell, but nothing
@@ -173,4 +176,9 @@ index f00a1bf64..e3e710b89 100644
 
 Checks
 - rustfmt --check on both changed files: clean.
-- photo_focus and scroll lib tests: build started 12:14 UTC, cold; result pending at first push.
+- photo_focus and scroll lib tests: NOT RUN (cold build unfinished at 12:43 UTC).
+- Revert check: NOT RUN.
+- clippy, wasm, ci --quick: NOT RUN (brief asked for the two test filters only).
+- Risk to check first: tests/scroll.rs tab_crosses_the_edge_of_the_grids_and_the_filmstrip focuses edge cells with
+  request_focus; with no pointer press that counts as "from the keyboard", so a partly visible stop now scrolls fully
+  into view. The test should still hold (it checks the focus goes to the next/previous cell), but it is unverified.
