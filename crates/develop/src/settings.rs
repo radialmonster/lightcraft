@@ -1953,6 +1953,18 @@ impl Default for Spot {
 /// around them.
 pub const MAX_SPOT_AREA: f64 = 96.0;
 
+#[cfg(feature = "count-areas")]
+thread_local! {
+    static AREA_EVALUATIONS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many times [`Spot::area_in`] has run on this thread (feature `count-areas`, for tests that check a command sums a
+/// spot list once).
+#[cfg(feature = "count-areas")]
+pub fn area_evaluations() -> u64 {
+    AREA_EVALUATIONS.with(std::cell::Cell::get)
+}
+
 /// Least area a spot counts for in [`MAX_SPOT_AREA`]: even a tiny spot lays out, looks for its source and heals, so at
 /// most 12,288 spots render however small they are.
 pub const MIN_SPOT_AREA: f64 = 1.0 / 128.0;
@@ -1991,9 +2003,12 @@ impl Spot {
     /// Worked out from the spot and the view alone, so it is the same at every render size and on every renderer.
     /// The crop's share is measured as a render lays the box out: around the points turned by the crop's angle, in the
     /// output's axes (a flip mirrors the box and the crop alike). It only overstates: a crop a correction narrows
-    /// counts as the narrowed one around the whole crop as set.
+    /// counts as the narrowed one around the whole crop as set. A spot that heals nothing (opacity 0 or less, or not a
+    /// finite number: the renderer drops it before laying it out) counts [`MIN_SPOT_AREA`], whatever its box.
     pub fn area_in(&self, view: &SpotView) -> f64 {
-        if self.points.is_empty() {
+        #[cfg(feature = "count-areas")]
+        AREA_EVALUATIONS.with(|n| n.set(n.get().saturating_add(1)));
+        if self.points.is_empty() || !self.opacity.is_finite() || self.opacity <= 0.0 {
             return MIN_SPOT_AREA;
         }
         let (kx, ky) = view.axes;
@@ -2048,17 +2063,39 @@ pub fn rendered_spots(spots: &[Spot], view: &SpotView) -> usize {
         .count()
 }
 
-/// Whether `spot`, added after `spots`, renders in `view`: they all render and their areas with its add up to at
-/// most [`MAX_SPOT_AREA`] ([`rendered_spots`] of the longer list would be its length).
-pub fn spot_renders_after(spots: &[Spot], view: &SpotView, spot: &Spot) -> bool {
-    let mut total = 0.0;
-    for s in spots.iter().chain(std::iter::once(spot)) {
-        total += s.area_in(view);
-        if total > MAX_SPOT_AREA {
-            return false;
+/// The area of [`MAX_SPOT_AREA`] a photo's spots use, to add spots one by one (a Find command's findings) without
+/// summing the whole list again for each: [`SpotBudget::new`] sums the spots once and [`SpotBudget::admit`] counts one
+/// more. It adds in the order [`rendered_spots`] does, so a spot it admits is one that list would render.
+#[derive(Clone, Copy, Debug)]
+pub struct SpotBudget {
+    view: SpotView,
+    /// The sum of the spots' [`Spot::area_in`]s so far (past [`MAX_SPOT_AREA`]: some already don't render).
+    used: f64,
+}
+
+impl SpotBudget {
+    /// The budget `spots` leave in `view` (the sum stops once it passes the limit: no later spot is admitted then).
+    pub fn new(spots: &[Spot], view: &SpotView) -> SpotBudget {
+        let mut used = 0.0;
+        for s in spots {
+            used += s.area_in(view);
+            if used > MAX_SPOT_AREA {
+                break;
+            }
         }
+        SpotBudget { view: *view, used }
     }
-    true
+
+    /// Whether `spot`, added after the spots counted so far, renders: they all render and its area fits in what is
+    /// left. A spot that does is counted; one that doesn't changes nothing.
+    pub fn admit(&mut self, spot: &Spot) -> bool {
+        let used = self.used + spot.area_in(&self.view);
+        let fits = used <= MAX_SPOT_AREA;
+        if fits {
+            self.used = used;
+        }
+        fits
+    }
 }
 
 /// Most red eye / pet eye corrections a photo renders. Every output pixel goes through every eye, so render cost is

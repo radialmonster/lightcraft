@@ -412,3 +412,47 @@ fn find_dust_at_the_spot_area_limit_says_how_many_it_did_not_add() {
     assert_eq!(spots(&hl).len(), full, "none added past the limit");
     assert!(refused.contains("past the spot area limit"), "{refused:?}");
 }
+
+/// A pin dragged across a stretch where the spot area limit refuses the move catches up with the pointer once it
+/// leaves that stretch: the refused steps are not lost (#2556).
+#[test]
+fn a_pin_dragged_past_a_refused_stretch_ends_under_the_pointer() {
+    let mut h = remove_tool();
+    let id = h.app.session.active().expect("active photo");
+    // a large spot at the left edge, half off the photo: in the middle its box is all on the photo and counts more,
+    // which leaves the last of the spots after it out, so a move there is refused
+    let edge = lightcraft_develop::Spot {
+        points: vec![lightcraft_geom::Point::new(0.02, 0.5)],
+        size: 0.1,
+        source_offset: Some(lightcraft_geom::Point::new(0.0, 0.3)),
+        ..Default::default()
+    };
+    let stroke = lightcraft_develop::Spot {
+        points: vec![lightcraft_geom::Point::new(0.0, 0.0), lightcraft_geom::Point::new(1.0, 0.02)],
+        size: 0.01,
+        source_offset: Some(lightcraft_geom::Point::new(0.0, 0.05)),
+        ..Default::default()
+    };
+    let small = lightcraft_develop::Spot { points: vec![lightcraft_geom::Point::new(0.5, 0.03)], size: 0.005, ..stroke.clone() };
+    let mut d = (*h.app.session.develop_of(id).expect("settings")).clone();
+    let view = h.app.session.spot_view(id, &d);
+    d.spots = vec![edge.clone()];
+    let mut total = edge.area_in(&view);
+    for spot in [stroke, small] {
+        while total + spot.area_in(&view) <= lightcraft_develop::MAX_SPOT_AREA {
+            total += spot.area_in(&view);
+            d.spots.push(spot.clone());
+        }
+    }
+    h.app.session.set_develop(id, d, "spots").expect("set");
+    let refused = h.app.run("spot.update", json!({"index": 0, "move": [0.48, 0.0]}));
+    assert!(refused.is_err(), "the middle is past the limit");
+    pointer(&mut h, "move", 0.02, 0.5);
+    pointer(&mut h, "down", 0.02, 0.5);
+    for i in 1..=50 {
+        pointer(&mut h, "drag", 0.02 + 0.0194 * f64::from(i), 0.5);
+    }
+    pointer(&mut h, "up", 0.99, 0.5);
+    let at = spots(&h)[0].points[0];
+    assert!((at.x - 0.99).abs() < 0.01 && (at.y - 0.5).abs() < 0.01, "the pin is under the pointer: {at:?}");
+}

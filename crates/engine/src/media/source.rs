@@ -333,6 +333,8 @@ impl DecodedSource {
                 native_size: info.native_size.or(header.native_size),
                 lens: pinned_lens(info.lens, header.lens),
                 profiles: header.profiles,
+                // (the catalog's: the spots a render leaves out are those its commands count)
+                spot_basis: header.spot_basis,
                 ..info.clone()
             },
             None => SourceInfo { camera_tone: self.camera_tone.or(header.camera_tone), ..header },

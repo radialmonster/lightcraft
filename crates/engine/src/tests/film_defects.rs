@@ -837,3 +837,25 @@ fn a_spot_past_the_area_limit_does_not_cover_a_finding() {
     assert_eq!(s.develop_of(id).unwrap().spots.len(), d.spots.len(), "nothing that would not render is added");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Adding a run's findings sums the photo's existing spots once for the spot area limit, then adds each finding's own
+/// area: not the whole list again for every finding, as a long list made the app stall (#2556).
+#[test]
+fn adding_findings_sums_the_existing_spots_once() {
+    let (mut s, id, dir) = session("budget-once");
+    let mut d = (*s.develop_of(id).unwrap()).clone();
+    // a long list in a corner, clear of the defects, that all renders
+    let listed = 2000;
+    d.spots = vec![spot_at(20.0, 20.0); listed];
+    s.set_develop(id, d, "spots").unwrap();
+    let plan = super::super::cmd::film_defects::plan(&mut s, &json!({"pxPerMm": 250}), "spot.findFilmDefects").unwrap();
+    assert_eq!(plan.rendered_spots, listed);
+    let found = super::super::cmd::film_defects::run(&plan, &std::sync::atomic::AtomicBool::new(false), &|_, _| {}).unwrap();
+    let before = lightcraft_develop::area_evaluations();
+    let r = super::super::cmd::film_defects::apply(&mut s, &plan, found).unwrap();
+    let evaluated = lightcraft_develop::area_evaluations() - before;
+    let added = count(&r, "added").unwrap();
+    assert!(added >= 3 && count(&r, "overLimit") == Some(0), "{r}");
+    assert!(evaluated < 2 * listed as u64, "{evaluated} spot areas evaluated to add {added} spots after {listed}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

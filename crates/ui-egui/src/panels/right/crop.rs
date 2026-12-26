@@ -1040,8 +1040,11 @@ pub(super) fn remove(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
             ui.add_space(gap.item);
             ui.label(crate::i18n::tr_format!("{} spot(s) on this photo", d.spots.len()));
             // (spots from a sidecar, paste, sync, preset or a crop change can pass the area that renders)
-            let left_out = app.session.spots_rendered(id, &d).1;
-            if left_out > 0 {
+            // (summed again only when the settings or the catalog change, not every frame)
+            let left_out = app.caches.spots_left_out(&app.session, id, &d);
+            if left_out == 1 {
+                ui.label(crate::i18n::tr("1 spot past the spot area limit doesn't render"));
+            } else if left_out > 1 {
                 ui.label(crate::i18n::tr_format!("{} past the spot area limit don't render", left_out));
             }
             ui.add_space(gap.row);

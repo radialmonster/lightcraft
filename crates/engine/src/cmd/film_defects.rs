@@ -455,6 +455,8 @@ pub(crate) fn run_capped(
         if !piece.points.iter().all(on_scan) {
             return None;
         }
+        // (every spot, rendering or not: a source reads the pixels as they were before every spot, so the mark a spot
+        // past the spot area limit was put on is there too)
         let healed =
             |q: &(f32, f32)| norm(*q).is_none_or(|n| existing.any_within(at(Point::new(n.x + source.x, n.y + source.y)), (size * long) as f32));
         let marked = |q: &(f32, f32)| !found.refused.clear((q.0 + d.0, q.1 + d.1), reach) || healed(q);
@@ -517,7 +519,8 @@ pub fn apply(s: &mut Session, plan: &Plan, d: Detected) -> Result<Value> {
     }
     let mut dd = (*s.develop_of(plan.id).ok_or_else(|| bad(c, "no photo"))?).clone();
     let mut over_limit = 0usize;
-    let view = s.spot_view(plan.id, &dd);
+    // (the spots there are summed once: each finding adds its own area)
+    let mut budget = lightcraft_develop::SpotBudget::new(&dd.spots, &s.spot_view(plan.id, &dd));
     for sp in &d.spots {
         let spot = Spot {
             mode: SpotMode::Heal,
@@ -528,7 +531,7 @@ pub fn apply(s: &mut Session, plan: &Plan, d: Detected) -> Result<Value> {
             source_offset: Some(sp.source),
         };
         // (a spot past the photo's spot area limit would not render)
-        if lightcraft_develop::spot_renders_after(&dd.spots, &view, &spot) {
+        if budget.admit(&spot) {
             dd.spots.push(spot);
         } else {
             over_limit += 1;

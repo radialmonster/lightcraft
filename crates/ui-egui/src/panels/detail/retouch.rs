@@ -133,16 +133,19 @@ pub(super) fn remove_overlay(app: &mut LightcraftApp, ui: &mut egui::Ui, resp: &
             let _ = app.run("spot.select", json!({"index": spot}));
         }
         let _ = app.run("develop.beginInteraction", json!({"label": "Edit Spot"}));
-        app.gesture = Some(Gesture::SpotMove { spot, source });
+        app.gesture = Some(Gesture::SpotMove { spot, source, behind: [0.0, 0.0] });
     }
-    if let Some(Gesture::SpotMove { spot, source }) = app.gesture.clone() {
+    if let Some(Gesture::SpotMove { spot, source, behind }) = app.gesture.clone() {
         if resp.dragged()
             && let Some(q) = resp.interact_pointer_pos()
         {
             let (n, n0) = (map.norm(q), map.norm(q - resp.drag_delta()));
-            let dn = [n.x - n0.x, n.y - n0.y];
+            // (with the steps refused before: a step the spot area limit refuses leaves the spot behind the pointer)
+            let dn = [n.x - n0.x + behind[0], n.y - n0.y + behind[1]];
             if dn != [0.0, 0.0] {
-                let _ = app.run("spot.update", json!({"index": spot, if source { "moveSource" } else { "move" }: dn}));
+                let moved = app.run("spot.update", json!({"index": spot, if source { "moveSource" } else { "move" }: dn})).is_ok();
+                let behind = if moved { [0.0, 0.0] } else { dn };
+                app.gesture = Some(Gesture::SpotMove { spot, source, behind });
             }
         }
         if resp.drag_stopped() {

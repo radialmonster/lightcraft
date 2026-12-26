@@ -782,6 +782,22 @@ pub fn view(s: &DevelopSettings, w: usize, h: usize, lens: Option<&lightcraft_de
     lightcraft_develop::SpotView::new(s.crop.geometry, frame.ow, frame.oh, frame.crop.rect.width() / set)
 }
 
+/// What the spot area limit measures a photo's spots on ([`view_on`]): the original's size and the lens data of the
+/// photo's catalog record. The catalog's commands (adding a spot, inspecting a photo, the Find commands) know only
+/// these, so every render measures on them too ([`crate::SourceInfo::spot_basis`]), though it corrects its pixels with
+/// the lens data its decode found: both then leave out the same spots (#2556).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SpotBasis {
+    /// The original's width and height (0: not known yet, measured as a pixel).
+    pub size: (usize, usize),
+    pub lens: Option<lightcraft_develop::EmbeddedLens>,
+}
+
+/// [`view`] on `basis`.
+pub fn view_on(s: &DevelopSettings, basis: &SpotBasis) -> lightcraft_develop::SpotView {
+    view(s, basis.size.0, basis.size.1, basis.lens.as_ref())
+}
+
 /// The spots of `s` that render in `view`: the first [`lightcraft_develop::rendered_spots`] (#2556).
 pub fn rendered<'a>(s: &'a DevelopSettings, view: &lightcraft_develop::SpotView) -> &'a [Spot] {
     s.spots.get(..lightcraft_develop::rendered_spots(&s.spots, view)).unwrap_or(&s.spots)

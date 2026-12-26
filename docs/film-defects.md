@@ -85,7 +85,8 @@ frame, needs `pxPerMm` on the command. A scan finer than a pixel at the smallest
   and those not added because the photo's spots would pass the area that renders (96 times what is rendered in
   all, each spot counting its share of the crop or the whole photo and at least 1/128). The other counts are of
   findings (a long scratch is one finding and several spots): `duplicate` those that existing spots cover (a spot past that area renders nothing and covers nothing: a
-  finding under it is counted in `overLimit` when it would be added), `capped`
+  finding under it is counted in `overLimit` when it would be added; a source is still kept off it, as off every
+  spot, since the mark it was put on is still in the pixels a source reads), `capped`
   those the limit left out (some of them may have no clear source). The other counts of `skipped` include marks up to 2 mm outside the area, which are
   read to judge the lines that cross it.
 

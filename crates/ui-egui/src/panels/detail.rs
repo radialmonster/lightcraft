@@ -98,6 +98,9 @@ pub enum Gesture {
     SpotMove {
         spot: usize,
         source: bool,
+        /// The part of the drag not applied yet (normalized): steps the spot area limit refused, which the next step
+        /// it allows makes up, so the spot stays under the pointer.
+        behind: [f64; 2],
     },
     CropHandle {
         handle: u8,

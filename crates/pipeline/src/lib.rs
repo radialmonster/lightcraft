@@ -176,6 +176,10 @@ pub struct SourceInfo {
     /// imported profile's LUT and look only from here, so what the session holds later (another
     /// library, the profile imported again) changes neither the job's pixels nor its cache keys.
     pub profiles: imported::ImportedProfiles,
+    /// What the spot area limit measures the photo's spots on: the catalog's size and lens data, so a render leaves
+    /// out the spots the catalog's commands count as left out, whatever lens correction the decode found
+    /// ([`spots::SpotBasis`]). `None` (a file rendered without a catalog record): the original's size and `lens`.
+    pub spot_basis: Option<spots::SpotBasis>,
 }
 
 impl Default for SourceInfo {
@@ -198,6 +202,7 @@ impl Default for SourceInfo {
             alpha: None,
             native_size: None,
             profiles: Default::default(),
+            spot_basis: None,
         }
     }
 }
@@ -685,10 +690,17 @@ fn plan_with<'a>(src: &Rgb32f, info: &SourceInfo, s: &'a DevelopSettings, req: &
     // (spots past the area limit don't render, so no renderer lays them out or picks their sources; measured on the
     // original and on the settings as stored, as the catalog measures them when a spot is added or inspected: an
     // automatic Upright not solved yet counts as none, as its solve reads the pixels of each render's own source, so a
-    // preview's smaller copy leaves out the spots its export does; nothing to measure without spots)
+    // preview's smaller copy leaves out the spots its export does; on the catalog's size and lens data when the source
+    // has a record, not on the lens correction this decode found; nothing to measure without spots)
     if !settings.spots.is_empty() {
-        let (w, h) = native_size(src, info).unwrap_or((src.width, src.height));
-        let rendered_spots = lightcraft_develop::rendered_spots(&settings.spots, &spots::view(s, w, h, info.lens.as_ref()));
+        let view = match &info.spot_basis {
+            Some(basis) => spots::view_on(s, basis),
+            None => {
+                let (w, h) = native_size(src, info).unwrap_or((src.width, src.height));
+                spots::view(s, w, h, info.lens.as_ref())
+            }
+        };
+        let rendered_spots = lightcraft_develop::rendered_spots(&settings.spots, &view);
         if rendered_spots < settings.spots.len() {
             settings.to_mut().spots.truncate(rendered_spots);
         }

@@ -503,3 +503,47 @@ fn photo_inspect_counts_the_spots_left_out() {
         assert_eq!(left_out > 0, n == 1000, "{n}: {rendered} render");
     }
 }
+
+/// A render leaves out the spots the catalog's commands count as left out when its decode finds a lens correction the
+/// catalog's record doesn't hold (the original replaced by one with its own correction): it corrects the pixels with
+/// the decode's, and measures the spots on the catalog's facts, as `spot.add` and `photo.inspect` do (#2556).
+#[test]
+fn a_render_leaves_out_the_spots_the_catalog_counts_whatever_lens_its_decode_finds() {
+    use lightcraft_develop::{EmbeddedLens, EmbeddedWarp, LensSource};
+    let s = Session::with_demo();
+    let id = s.active().unwrap();
+    let p = s.catalog.photo(id).unwrap().clone();
+    assert!(p.embedded_lens.is_none() && p.width > 0 && p.height > 0);
+    // dots about the centre: each counts its share of a crop the correction narrows, so it counts more when narrowed
+    let dot = lightcraft_develop::Spot {
+        points: vec![lightcraft_geom::Point::new(0.5, 0.5)],
+        size: 0.02,
+        source_offset: Some(lightcraft_geom::Point::new(0.1, 0.0)),
+        ..Default::default()
+    };
+    let mut d = (*s.develop_of(id).unwrap()).clone();
+    d.optics.lens_profile = true;
+    d.spots = vec![dot; 12_000];
+    let file_lens = EmbeddedLens {
+        warp: Some(EmbeddedWarp { planes: [[1.0, 0.3, 0.0, 0.0, 0.0, 0.0]; 3], radius: 0.6, ..Default::default() }),
+        source: LensSource::File,
+        ..Default::default()
+    };
+    let (fit, left_out) = s.spots_rendered(id, &d);
+    assert!(fit > 0 && left_out > 0, "{fit} {left_out}");
+    // (measured with the decode's correction instead, fewer would render: the two must not be mixed)
+    let on_decoded =
+        lightcraft_develop::rendered_spots(&d.spots, &lightcraft_pipeline::spots::view(&d, p.width as usize, p.height as usize, Some(&file_lens)));
+    assert!(on_decoded < fit, "{on_decoded} of {fit}");
+    let img = std::sync::Arc::new(lightcraft_raster::Rgb32f::new(300, 200));
+    let decoded = crate::media::DecodedSource::new(
+        img.clone(),
+        Some(lightcraft_pipeline::SourceInfo { lens: Some(file_lens), raw: true, ..Default::default() }),
+    );
+    let info = decoded.info_or(crate::media::source_info(&p));
+    assert_eq!(info.lens, Some(file_lens), "the render corrects with the decode's lens");
+    for req in [lightcraft_pipeline::RenderRequest::fit(300, 200), lightcraft_pipeline::RenderRequest::fit(60, 40)] {
+        let plan = lightcraft_pipeline::plan(&img, &info, &d, &req);
+        assert_eq!(plan.settings.spots.len(), fit, "the spots the catalog counts render");
+    }
+}

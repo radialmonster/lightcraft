@@ -2,7 +2,7 @@
 
 use lightcraft_develop::{
     BrushStroke, LocalAdjustments, MAX_COLOR_RANGE_SAMPLES, MAX_POINT_COLORS, MAX_RED_EYES, MAX_SPOT_AREA, MIN_SPOT_AREA, Mask, MaskComponent,
-    MaskOp, MaskShape, PointColor, RedEye, Spot, SpotMode, spot_renders_after,
+    MaskOp, MaskShape, PointColor, RedEye, Spot, SpotBudget, SpotMode,
 };
 use lightcraft_geom::Point;
 use lightcraft_pipeline::Covered;
@@ -1184,7 +1184,8 @@ pub fn specs() -> Vec<CommandSpec> {
                 let mut dd = (*s.develop_of(id).unwrap_or_default()).clone();
                 let base = Spot::default();
                 let mut over_limit = 0usize;
-                let view = s.spot_view(id, &dd);
+                // (the spots there are summed once: each finding adds its own area)
+                let mut budget = SpotBudget::new(&dd.spots, &s.spot_view(id, &dd));
                 for d in &found {
                     let mut spot = Spot {
                         mode: SpotMode::Heal,
@@ -1195,7 +1196,7 @@ pub fn specs() -> Vec<CommandSpec> {
                         source_offset: None,
                     };
                     // (a spot past the area limit would not render: see `over_limit`)
-                    if !spot_renders_after(&dd.spots, &view, &spot) {
+                    if !budget.admit(&spot) {
                         over_limit += 1;
                         continue;
                     }
@@ -1250,7 +1251,8 @@ pub fn specs() -> Vec<CommandSpec> {
                 let mut dd = (*s.develop_of(id).unwrap_or_default()).clone();
                 let base = Spot::default();
                 let mut over_limit = 0usize;
-                let view = s.spot_view(id, &dd);
+                // (the spots there are summed once: each finding adds its own area)
+                let mut budget = SpotBudget::new(&dd.spots, &s.spot_view(id, &dd));
                 for b in &found {
                     let mut spot = Spot {
                         mode: SpotMode::Heal,
@@ -1261,7 +1263,7 @@ pub fn specs() -> Vec<CommandSpec> {
                         source_offset: None,
                     };
                     // (a spot past the area limit would not render: see `over_limit`)
-                    if !spot_renders_after(&dd.spots, &view, &spot) {
+                    if !budget.admit(&spot) {
                         over_limit += 1;
                         continue;
                     }
@@ -1304,7 +1306,7 @@ pub fn specs() -> Vec<CommandSpec> {
                     source_offset: point(p, "source"),
                 };
                 let mut dd = (*s.develop_of(id).unwrap_or_default()).clone();
-                if !spot_renders_after(&dd.spots, &s.spot_view(id, &dd), &spot) {
+                if !SpotBudget::new(&dd.spots, &s.spot_view(id, &dd)).admit(&spot) {
                     return Err(bad("spot.add", spot_limit()));
                 }
                 let uses_source = mode != SpotMode::Fill;

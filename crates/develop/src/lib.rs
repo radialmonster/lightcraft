@@ -460,12 +460,12 @@ mod tests {
             cropped_on(0.45, 0.45, 0.55, 0.55, 0.0, (3.0, 2.0), 0.9),
         ] {
             assert_eq!(rendered_spots(&spots, &view), spots.len(), "{view:?}");
-            assert!(spot_renders_after(&spots, &view, &dot(0.5, 0.5, 0.02)), "{view:?}");
+            assert!(SpotBudget::new(&spots, &view).admit(&dot(0.5, 0.5, 0.02)), "{view:?}");
         }
     }
 
     /// A hostile list renders only a bounded part: whole-photo spots, many tiny ones, or spots whose points are not
-    /// numbers; and [`spot_renders_after`] agrees with [`rendered_spots`] (#2556).
+    /// numbers; and [`SpotBudget`] agrees with [`rendered_spots`] (#2556).
     #[test]
     fn a_hostile_spot_list_renders_a_bounded_part() {
         let view = cropped(0.0, 0.0, 1.0, 1.0, 0.0);
@@ -475,7 +475,7 @@ mod tests {
             let area = spot.area_in(&view);
             assert!(n > 0 && n < spots.len(), "{spot:?}: {n}");
             assert!(n as f64 * area <= MAX_SPOT_AREA * (1.0 + 1e-9) && area >= MIN_SPOT_AREA, "{spot:?}: {n}");
-            assert!(spot_renders_after(&spots[..n - 1], &view, &spot) && !spot_renders_after(&spots[..n], &view, &spot));
+            assert!(SpotBudget::new(&spots[..n - 1], &view).admit(&spot) && !SpotBudget::new(&spots[..n], &view).admit(&spot));
         }
     }
 
@@ -504,6 +504,21 @@ mod tests {
         let (on, away) = (dot(0.5, 0.5, 0.01), dot(0.1, 0.1, 0.01));
         assert_eq!(away.area_in(&tight), away.area_in(&uncropped));
         assert!(on.area_in(&tight) > 10.0 * on.area_in(&uncropped));
+    }
+
+    /// A spot at opacity 0 heals nothing (the renderer drops it): however large, it uses no more of the limit than the
+    /// least a spot counts, so it doesn't push the spots after it out of the render (#2556).
+    #[test]
+    fn a_spot_at_no_opacity_counts_the_least() {
+        let view = cropped(0.0, 0.0, 1.0, 1.0, 0.0);
+        let whole = dot(0.5, 0.5, 2.0);
+        for opacity in [0.0, -5.0, f64::NAN] {
+            let hidden = Spot { opacity, ..whole.clone() };
+            assert!(hidden.area_in(&view) < whole.area_in(&view), "{opacity}");
+            let spots = vec![hidden; 1000];
+            assert_eq!(rendered_spots(&spots, &view), spots.len(), "{opacity}");
+            assert!(SpotBudget::new(&spots, &view).admit(&whole), "{opacity}");
+        }
     }
 
     /// A point curve is the identity as the spline draws it: fewer than two distinct x values (points within 1e-9

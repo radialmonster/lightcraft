@@ -1021,10 +1021,10 @@ impl Default for Session {
 }
 
 /// What the spots of `d` on photo `p` are measured against for the spot area limit: on the original, at the
-/// catalog's size, with its embedded lens data, as the plan of every render of it measures them
-/// ([`lightcraft_pipeline::spots::view`]).
+/// catalog's size, with its embedded lens data ([`media::spot_basis`]), as the plan of every render of it measures
+/// them, whatever lens correction the render's decode found ([`lightcraft_pipeline::SourceInfo::spot_basis`]).
 pub(crate) fn photo_spot_view(p: &lightcraft_catalog::Photo, d: &DevelopSettings) -> lightcraft_develop::SpotView {
-    lightcraft_pipeline::spots::view(d, p.width as usize, p.height as usize, p.embedded_lens.as_deref())
+    lightcraft_pipeline::spots::view_on(d, &media::spot_basis(p))
 }
 
 impl Session {
