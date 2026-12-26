@@ -1050,6 +1050,87 @@ thread_local! {
     pub(super) static BEFORE_RESTORE: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
     /// Runs in [`recover`] after the preview set aside is checked, before the name is (a test hook).
     pub(super) static BEFORE_NAME_CHECK: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
+    /// Runs when a preview's header is read through a file already opened; its error is the read's (a test hook).
+    pub(super) static READ_FAULT: std::cell::Cell<Option<fn() -> std::io::Result<()>>> = const { std::cell::Cell::new(None) };
+}
+
+/// Move into a folder whose same-named preview opens but then can't be read (a failing drive or
+/// share): it may be complete, so neither file is replaced and the failure is reported; once it reads
+/// as damaged, it is replaced (review of #6896).
+#[test]
+fn move_never_replaces_a_destination_that_fails_while_read() {
+    let base = temp("move-read-fault");
+    let (a, b) = (base.join("a"), base.join("b"));
+    let name = "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1.lcsp";
+    std::fs::create_dir_all(a.join("a1")).unwrap();
+    std::fs::create_dir_all(b.join("a1")).unwrap();
+    let (src, dst) = (a.join("a1").join(name), b.join("a1").join(name));
+    let ours = [MAGIC, b"old"].concat();
+    let there = [MAGIC, b"damaged"].concat();
+    std::fs::write(&src, &ours).unwrap();
+    std::fs::write(&dst, &there).unwrap();
+    READ_FAULT.with(|hook| hook.set(Some(|| Err(std::io::Error::other("read failed")))));
+    let (done, failed) = migrate(&a, &b, Existing::Move);
+    READ_FAULT.with(|hook| hook.set(None));
+    assert_eq!((done, failed.len()), (0, 1), "{failed:?}");
+    assert!(failed[0].contains("read failed"), "the read error is said: {failed:?}");
+    assert_eq!(std::fs::read(&src).unwrap(), ours, "the old preview is kept");
+    assert_eq!(std::fs::read(&dst).unwrap(), there, "the destination is kept");
+    assert!(scan(&a).1.is_empty(), "nothing left aside");
+    // read to the end and found damaged: replaced as before
+    assert_eq!(migrate(&a, &b, Existing::Move), (1, Vec::new()));
+    assert_eq!(std::fs::read(&dst).unwrap(), ours);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// A root `.lcsp` file not named as a smart preview, with a file of its name at the destination, is
+/// kept and reported: the proof would rename it aside under a name recovery never looks for.
+#[test]
+fn a_file_not_named_as_a_preview_is_never_set_aside() {
+    let base = temp("not-named");
+    let (a, b) = (base.join("a"), base.join("b"));
+    std::fs::create_dir_all(&a).unwrap();
+    std::fs::create_dir_all(&b).unwrap();
+    // Delete proves a second copy whatever is there; Move only when a complete preview is there
+    let complete = encode(&lightcraft_scenes::demo_library()[0].render(64, 40), None).unwrap();
+    for (what, theirs) in [(Existing::Discard, b"theirs".to_vec()), (Existing::Move, complete.clone())] {
+        std::fs::write(a.join("notes.lcsp"), &complete).unwrap();
+        std::fs::write(b.join("notes.lcsp"), &theirs).unwrap();
+        let (done, failed) = migrate(&a, &b, what);
+        assert_eq!((done, failed.len()), (0, 1), "{what:?}: {failed:?}");
+        assert_eq!(std::fs::read(a.join("notes.lcsp")).unwrap(), complete, "{what:?}");
+        assert_eq!(std::fs::read(b.join("notes.lcsp")).unwrap(), theirs, "{what:?}");
+        assert!(!a.join(format!("notes.lcsp{ASIDE}")).exists(), "{what:?}: nothing renamed aside");
+    }
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// The proof finds the destination unreadable and then can't put the preview back (another session
+/// published its name meanwhile): both errors are reported, naming where the preview is kept.
+#[cfg(unix)]
+#[test]
+fn a_failed_put_back_is_reported_with_the_earlier_error() {
+    let base = temp("put-back");
+    let (a, b) = (base.join("a"), base.join("b"));
+    let name = "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1.lcsp";
+    std::fs::create_dir_all(a.join("a1")).unwrap();
+    std::fs::create_dir_all(b.join("a1")).unwrap();
+    let src = a.join("a1").join(name);
+    std::fs::write(&src, b"preview").unwrap();
+    let _listener = std::os::unix::net::UnixListener::bind(b.join("a1").join(name)).unwrap();
+    let open_err = crate::read_file::open_regular(b.join("a1").join(name)).unwrap_err().to_string();
+    BEFORE_RESTORE.with(|hook| hook.set(Some(|name: &Path| std::fs::write(name, b"newer").unwrap())));
+    let (done, failed) = migrate(&a, &b, Existing::Discard);
+    BEFORE_RESTORE.with(|hook| hook.set(None));
+    let mut aside = src.as_os_str().to_owned();
+    aside.push(ASIDE);
+    let aside = PathBuf::from(aside);
+    assert_eq!((done, failed.len()), (0, 1), "{failed:?}");
+    assert!(failed[0].contains(&open_err), "the destination's error is said: {failed:?}");
+    assert!(failed[0].contains(&aside.display().to_string()), "where the preview is kept is said: {failed:?}");
+    assert_eq!(std::fs::read(&aside).unwrap(), b"preview");
+    assert_eq!(std::fs::read(&src).unwrap(), b"newer");
+    let _ = std::fs::remove_dir_all(&base);
 }
 
 /// A root file named like a preview set aside but not one (another name, or not a smart preview) is

@@ -833,7 +833,7 @@ impl Existing {
 }
 
 /// Apply `what` to the smart previews in `from` for the new folder `to` → (moved or removed, failed).
-/// A preview is removed only once a second copy is proved (see [`second_copy`]): `to` may reach
+/// A preview is removed only once a second copy is proved (see [`remove_if_second_copy`]): `to` may reach
 /// `from` under a name no identity test recognises (a share under another host name, a second
 /// mount), and then the file found at the destination is the preview itself (issue #6896).
 pub fn migrate(from: &Path, to: &Path, what: Existing) -> (usize, Vec<String>) {
@@ -905,12 +905,13 @@ pub fn migrate(from: &Path, to: &Path, what: Existing) -> (usize, Vec<String>) {
 /// What Move finds at `dst`: `None` for nothing, else whether the smart preview there is complete.
 /// Anything else (a file that can't be opened, a FIFO, a socket, a folder, a link to nothing) is an
 /// error: it may be the preview itself under a name we can't read, or not ours, so it is never replaced.
+/// So is a file that opens but then can't be read (a failing drive or share): only a preview read to
+/// the end and found damaged is replaced.
 fn destination(dst: &Path) -> std::io::Result<Option<bool>> {
     if !occupied(std::fs::symlink_metadata(dst))? {
         return Ok(None);
     }
-    crate::read_file::open_regular(dst)?;
-    Ok(Some(is_valid(dst)))
+    is_complete(dst).map(Some)
 }
 
 /// Put the preview set aside at `aside` back under `name`, never over a file that has that name
@@ -980,7 +981,9 @@ fn recover(aside: &Path, name: &Path) -> std::io::Result<()> {
 /// was `src`, which is put back and kept. Only a missing file proves that: any other open error puts
 /// `src` back and is reported. Putting back never replaces a newer file of that name ([`restore`]). A path with no file needs no proof, so a plain delete costs no
 /// extra step. A path that can't be checked, a rename that fails, or an earlier preview set aside under
-/// the same name keeps `src` and is reported.
+/// the same name keeps `src` and is reported. So does a file not named as a smart preview, which needs
+/// the proof: recovery would never find it renamed aside after a crash ([`scan`]). A put-back that
+/// fails is reported with the error before it and names where the preview is.
 fn remove_if_second_copy(src: &Path, others: &[&Path]) -> std::io::Result<bool> {
     let mut present = Vec::new();
     for o in others {
@@ -990,6 +993,11 @@ fn remove_if_second_copy(src: &Path, others: &[&Path]) -> std::io::Result<bool> 
     }
     if present.is_empty() {
         return std::fs::remove_file(src).map(|()| true);
+    }
+    let named_as_preview = src.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_suffix(".lcsp")).is_some_and(preview_stem);
+    if !named_as_preview {
+        let msg = format!("is not named as a smart preview and a file of that name is at {}, so it is kept", present[0].display());
+        return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, msg));
     }
     let mut aside = src.as_os_str().to_owned();
     aside.push(ASIDE);
@@ -1006,9 +1014,8 @@ fn remove_if_second_copy(src: &Path, others: &[&Path]) -> std::io::Result<bool> 
         match crate::read_file::open_regular(o) {
             Ok(_) => {}
             Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => {
-                restore(&aside, src)?;
                 // a name before this one that couldn't be opened is still said
-                return unreadable.map_or(Ok(false), Err);
+                return put_back(&aside, src, unreadable).map(|()| false);
             }
             Err(e) => {
                 unreadable.get_or_insert(e);
@@ -1016,12 +1023,27 @@ fn remove_if_second_copy(src: &Path, others: &[&Path]) -> std::io::Result<bool> 
         }
     }
     if let Some(e) = unreadable {
-        restore(&aside, src)?;
-        return Err(e);
+        return put_back(&aside, src, Some(e)).map(|()| false);
     }
-    std::fs::remove_file(&aside).map(|()| true).inspect_err(|_| {
-        let _ = restore(&aside, src);
-    })
+    match std::fs::remove_file(&aside) {
+        Ok(()) => Ok(true),
+        Err(e) => put_back(&aside, src, Some(e)).map(|()| false),
+    }
+}
+
+/// [`restore`] the preview set aside at `aside` to `src` after `earlier` (the error that stopped the
+/// proof, if any) → `earlier`. A put-back that fails is reported together with `earlier`, naming
+/// `aside`: the preview is kept there.
+fn put_back(aside: &Path, src: &Path, earlier: Option<std::io::Error>) -> std::io::Result<()> {
+    match (restore(aside, src), earlier) {
+        (Ok(()), None) => Ok(()),
+        (Ok(()), Some(e)) => Err(e),
+        (Err(r), earlier) => {
+            let before = earlier.map_or_else(String::new, |e| format!("{e}; "));
+            let msg = format!("{before}the preview is kept at {} and could not be put back: {r}", aside.display());
+            Err(std::io::Error::new(r.kind(), msg))
+        }
+    }
 }
 
 /// Whether the status of a path shows something there: only a missing file (or folder on its way)
@@ -1057,6 +1079,10 @@ fn is_complete(path: &Path) -> std::io::Result<bool> {
 /// Read the header and JPEG markers through the same handle as the decoder facts.
 fn framed_header(file: &mut std::fs::File, len: u64) -> std::io::Result<Option<(serde_json::Value, u64)>> {
     use std::io::{Read, Seek, SeekFrom};
+    #[cfg(test)]
+    if let Some(fault) = tests::READ_FAULT.with(std::cell::Cell::get) {
+        fault()?;
+    }
     let mut head = Vec::with_capacity(1024);
     (&mut *file).take(HEADER_MAX).read_to_end(&mut head)?;
     let Some(rest) = head.strip_prefix(MAGIC) else { return Ok(None) };
