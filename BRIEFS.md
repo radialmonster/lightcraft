@@ -467,3 +467,18 @@ See "PR round" above; two PRs, each with its own branch and report heading: #700
 
 ## 6992-r2
 Our open draft PR #6992 (head 824e059c0): claude/6992-r1 (cfcebbe41, report claude/report-6992-r1) settles the first of two threads (threads/6992.md). New branch claude/6992-r2: cfcebbe41 plus ONE commit settling the second (Half mismatch through both orientations), and a review of 824e059c0..cfcebbe41 (does any real 35 mm strip now decline that didn't before). Report claude/report-6992-r2 with replies for both threads and any PR text change.
+
+## pr-6972-6961
+Do section pr-6972, push and report; then section pr-6961, push and report. Separate branches and reports.
+
+## 5771-r3
+claude/5771-r2 (f0e107f88) got a review: REPORT.md on claude/report-5771-r2-review, one finding. New branch claude/5771-r3: f0e107f88 plus ONE commit settling it (a reference is replaced as a whole, never merged key by key, wherever partial settings are merged; check for other such values) and the nits. Report claude/report-5771-r3 with the PR title and full body and the diff.
+
+## 6852-r3
+claude/6852-r2 (354adbd86) got a review: REPORT.md on claude/report-6852-r2-review, NOT CLEAN with a fix direction. New branch claude/6852-r3, ONE commit on current upstream/main, process 38. One crossover: driven by one reference, so that a darkening, a brightening and a contrast look each keep their own tones up to SDR white and the photo's headroom above, monotonic, and with slopes no less than a stated share of the two renders' own. First write the tests with the reviewer's three scenarios and numbers, then the rule. If no rule meets them, keep the best, say so with numbers, and stop. CPU, GPU and bands alike. Report claude/report-6852-r3 with the corrected PR title and body.
+
+## review-2683-6262
+Two reviews in one lane, each with its own verdict. (a) claude/2683-r3b at 385e3e884 (not claude/2683-r3), one commit, Part of #2683; the review before is claude/report-2683-r2-review, PR text in claude/report-2683-r3. (b) claude/6262-r2 at ed4cfa9d8, one commit, for #6262; the review before is claude/report-6262-review, PR text in claude/report-6262-r2: photo knots untouched, no reversal or shelf, bundled curves and photos on the old path byte-identical. Findings settled, nothing new. Report claude/report-2683-6262-review.
+
+## review-5638-6751-6792
+Do sections review-5638-r2, review-6751 and review-6792, one after the other, each with its own report branch.
