@@ -1779,3 +1779,53 @@ fn quit_warns_when_an_ordinary_render_outlasts_the_deadline() {
     assert!(out.status.success(), "{}\n{stderr}", String::from_utf8_lossy(&out.stdout));
     assert_eq!(stderr.matches("quit: background work was still running past the exit wait").count(), 1, "{stderr}");
 }
+
+/// #6901: a window whose device is lost on its first frame (DX12 out of memory) is closed with
+/// its start marker still armed, so `main` tries the next renderer; a window that painted a frame
+/// first empties the marker, and a loss after that still closes it instead of leaving it blank.
+/// (Not on macOS, whose host window also holds the Apple-event intake.)
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn a_window_device_lost_on_the_first_frame_closes_the_window_as_a_failed_start() {
+    use lightcraft_engine::gpu::backend::WindowRenderer;
+    for lost_on_first_frame in [true, false] {
+        let dir = std::env::temp_dir().join(format!("app-window-watch-{lost_on_first_frame}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let files = std::sync::Arc::new(window_gpu::Files::new(Some(dir.clone())));
+        files.arm(WindowRenderer::Glow);
+        let watch = window_gpu::WindowWatch::default();
+        let ctx = egui::Context::default();
+        let start = WindowStart { watch: watch.clone(), files: files.clone(), renderer: WindowRenderer::Glow };
+        let mut app = App(
+            LightcraftApp::new(Session::new(), Services::default()),
+            PrefsWriter::default(),
+            Some(HostWindow { ctx: ctx.clone(), textures: None, start: Some(start) }),
+            NightlyExit::none(),
+        );
+        // one pass; `true`: it asked to close the window
+        let pass = |app: &mut App| {
+            let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                if app.watch_window(ui.ctx()) {
+                    app.0.logic(ui.ctx());
+                }
+            });
+            let closes = out.viewport_output.get(&egui::ViewportId::ROOT).is_some_and(|v| v.commands.contains(&egui::ViewportCommand::Close));
+            out.drop_without_applying_deltas();
+            closes
+        };
+        assert!(!pass(&mut app));
+        if !lost_on_first_frame {
+            assert!(!pass(&mut app));
+            assert!(!files.armed(), "a painted frame ends the start");
+        }
+        // what wgpu does when a frame can't be recorded for want of memory
+        watch.record_loss(eframe::wgpu::DeviceLostReason::Unknown, "out of memory");
+        assert!(pass(&mut app), "the window closes instead of staying blank");
+        assert_eq!(files.armed(), lost_on_first_frame, "only a loss before the first frame is a failed start");
+        assert_eq!(watch.closed_on_loss(), Some(lost_on_first_frame));
+        assert!(!pass(&mut app), "asked once");
+        drop(app);
+        files.disarm();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

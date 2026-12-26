@@ -140,8 +140,17 @@ struct App(LightcraftApp, PrefsWriter, Option<HostWindow>, NightlyExit, #[cfg(ta
 struct HostWindow {
     ctx: egui::Context,
     textures: Option<WindowTextures>,
+    /// The window's renderer start, watched until the window closes (`None` in tests).
+    start: Option<WindowStart>,
     #[cfg(target_os = "macos")]
     finder: finder::Finder,
+}
+
+/// The start marker and the watch on the window's device ([`window_gpu::WindowWatch`]).
+struct WindowStart {
+    watch: window_gpu::WindowWatch,
+    files: std::sync::Arc<window_gpu::Files>,
+    renderer: lightcraft_engine::gpu::backend::WindowRenderer,
 }
 
 /// What the exit path must finish: the Nightly session record (if this window owns it) and whether
@@ -234,6 +243,32 @@ fn offer_window_device(rs: &eframe::egui_wgpu::RenderState, ctx: &egui::Context)
 }
 
 impl App {
+    /// Each pass, before the app's logic (issue #6901): the start is done once a frame was
+    /// painted, and a lost window device closes the window instead of leaving it blank; `main`
+    /// then starts again. `false`: closing on a lost device, so the app's logic is not run (it
+    /// could hold the window open behind a question nobody can see).
+    fn watch_window(&mut self, ctx: &egui::Context) -> bool {
+        let Some(start) = self.2.as_ref().and_then(|w| w.start.as_ref()) else { return true };
+        match start.watch.pass(lightcraft_engine::gpu::window_device_lost()) {
+            window_gpu::Pass::Drawing => true,
+            window_gpu::Pass::FirstFrameDrawn => {
+                start.files.started(start.renderer);
+                true
+            }
+            window_gpu::Pass::Lost => {
+                log::error!("window: the window's GPU device was lost; closing the window to start again");
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                false
+            }
+            window_gpu::Pass::Closing => false,
+        }
+    }
+
+    /// The window is closing on a lost device ([`Self::watch_window`]).
+    fn closing_on_loss(&self) -> bool {
+        self.2.as_ref().and_then(|w| w.start.as_ref()).is_some_and(|s| s.watch.closed_on_loss().is_some())
+    }
+
     /// The app settings (`ui.json`) as the app quits: with what the session changed since the last logic pass, and the
     /// window's last size.
     fn save_settings_at_exit(&mut self) {
@@ -253,6 +288,9 @@ impl eframe::App for App {
         egui::Color32::from_rgb(12, 12, 12).to_normalized_gamma_f32()
     }
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if !self.watch_window(ctx) {
+            return;
+        }
         remember_incomplete_image(MEMORY_SESSION.load(std::sync::atomic::Ordering::Relaxed), false);
         self.0.drain_ui_completions(ctx);
         #[cfg(target_os = "macos")]
@@ -287,6 +325,9 @@ impl eframe::App for App {
         self.0.raw_input_hook(ctx, raw);
     }
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        if self.closing_on_loss() {
+            return;
+        }
         self.0.perf.host_frame_ms = frame.info().cpu_usage.map(|s| f64::from(s) * 1000.0);
         // the GPU renderer adopted the window's device: its renders can be drawn as they are
         if lightcraft_engine::gpu::on_window_device()
@@ -679,6 +720,9 @@ fn main() -> eframe::Result {
     let window_gpu::Chosen { renderer, wgpu_options, which: window_renderer, notice: window_notice } = window_gpu::choose(&win_files, compose_window);
     win_files.arm(window_renderer);
     let win_files_app = win_files.clone();
+    // the window's device, watched from its first frame (issue #6901)
+    let window_watch = window_gpu::WindowWatch::default();
+    let window_watch_app = window_watch.clone();
     // the window came up: a failure after this is LightCraft stopping, not a start that failed
     let came_up = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let came_up_app = came_up.clone();
@@ -766,9 +810,10 @@ fn main() -> eframe::Result {
                 // frame and windows the compute renderer never adopts (#2826).
                 if let Some(rs) = &cc.wgpu_render_state {
                     window_gpu::install_error_handler(&rs.device);
+                    window_watch_app.install(rs, cc.egui_ctx.clone());
                 }
-                // the window's renderer is up (eframe calls this after creating it)
-                win_files_app.started(window_renderer);
+                // the window's renderer is up (eframe calls this after creating it); the start is
+                // done once its first frame is painted (`App::watch_window`)
                 came_up_app.store(true, std::sync::atomic::Ordering::Relaxed);
                 // Register the window device before opening the session or starting any workers.
                 // LIGHTCRAFT_GPU_WINDOW=0 keeps photo compute on a device of its own.
@@ -919,6 +964,7 @@ fn main() -> eframe::Result {
                     Some(HostWindow {
                         ctx: cc.egui_ctx.clone(),
                         textures: window_textures,
+                        start: Some(WindowStart { watch: window_watch_app, files: win_files_app, renderer: window_renderer }),
                         #[cfg(target_os = "macos")]
                         finder,
                     }),
@@ -945,6 +991,33 @@ fn main() -> eframe::Result {
                 Err(eframe::Error::AppCreation("its window stopped drawing (the renderer panicked)".into()))
             }
         };
+        // closed on a lost window device (issue #6901: wgpu loses a DX12 device that runs out of
+        // memory while it records a frame, and the window then stays blank without a panic)
+        let closed_on_loss = window_watch.closed_on_loss();
+        let stopped = match (stopped, closed_on_loss) {
+            (Ok(()), Some(_)) => Err(eframe::Error::AppCreation("its window stopped drawing (the GPU device was lost)".into())),
+            (stopped, _) => stopped,
+        };
+        if closed_on_loss.is_some() {
+            window_lost = window_lost.or_else(|| window_watch.reason()).or_else(|| Some("the window's GPU device was lost".into()));
+        }
+        // lost before its first frame was painted: the renderer failed to start, so the next one
+        // is tried, as for any start that fails (the library was saved as the window closed).
+        // (Not on macOS, whose `App::on_exit` ends the process as the window closes.)
+        #[cfg(not(target_os = "macos"))]
+        if closed_on_loss == Some(true) {
+            let finish = || nightly_session::finish_once(&session_state, notice_shown.load(std::sync::atomic::Ordering::Relaxed));
+            let args: Vec<_> = std::env::args_os().skip(1).collect();
+            if window_gpu::relaunch_after_failure(&win_files, &args, &[], gpu_off_unsaved, finish) {
+                log::error!(
+                    "LightCraft could not draw its window with {}: the GPU device was lost; trying the next renderer",
+                    window_renderer.name()
+                );
+                return Ok(());
+            }
+        }
+        // not the renderer's failure (or not retried): the next start does not blame it
+        win_files.disarm();
         if let Err(e) = &stopped {
             let lost = gpu_lost_reason().or(window_lost.clone());
             // recorded first: the next start (the restart below, or the user's) renders on the CPU
@@ -1066,7 +1139,7 @@ fn native_exit_drains_the_final_owned_output_before_shutdown() {
         let ctx = egui::Context::default();
         let inner = LightcraftApp::new(Session::new(), Services::default());
         inner.install_framework(&ctx);
-        let mut app = App(inner, PrefsWriter::default(), Some(HostWindow { ctx: ctx.clone(), textures: None }), NightlyExit::none());
+        let mut app = App(inner, PrefsWriter::default(), Some(HostWindow { ctx: ctx.clone(), textures: None, start: None }), NightlyExit::none());
         for _ in 0..3 {
             ctx.run_ui(egui::RawInput::default(), |ui| {
                 app.0.logic(ui.ctx());

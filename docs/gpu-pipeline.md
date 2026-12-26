@@ -196,7 +196,7 @@ pipeline inside wgpu error scopes, so a driver that cannot compile egui's shader
 incorrect. (0x80070057)" in `egui_pipeline`) is logged and skipped instead of killing the app; no pop-up
 unless that renderer was forced (#1624). The renderer
 that worked is remembered in the settings folder (`window-renderer`); a start that dies before the window is up
-leaves the renderer's name in `window-init.marker` (emptied once the window is up), and the next start
+leaves the renderer's name in `window-init.marker` (emptied once the window has painted its first frame), and the next start
 (relaunched automatically, at most 4 times) tries that renderer last. Where the file system supports locks, the
 starting copy holds an
 operating-system lock on the marker until its window is up, so a second copy started on the same settings folder
@@ -237,6 +237,15 @@ photos render on the CPU, and the restarted window says why. A second loss withi
 restart, or launch files still waiting for the library chooser, end in the "LightCraft stopped"
 dialog instead, and the next start renders on the CPU; a `--memory` session also stops, but records
 nothing. Turn the GPU back on in Settings ▸ Performance after a driver update.
+
+**The window stays blank after "Out of Memory" in the log (Windows DX12, a card with little free memory; issue #6901).**
+wgpu counts an out-of-memory error while it records a frame (`GraphicsCommandList::close failed`) as a
+lost device. egui-wgpu does not panic then: it logs "Dropped frame with error: Validation" for every frame.
+LightCraft now watches the window's own device (`window_gpu::WindowWatch`) and closes the window when it is
+lost, saving the library as on any quit. Lost before the first frame was painted, that is a failed start:
+the next start is relaunched at once and tries that renderer last. Lost later, it is the GPU loss above. On
+macOS the app quits as the window closes. `LIGHTCRAFT_GPU_BACKEND=vulkan` (or `gl`) picks another renderer
+by hand.
 
 **The whole Mac freezes or restarts while photos render (macOS, older AMD cards; issues #5813, #5951).**
 On Radeon cards driven by `AMDRadeonX4000` (a MacBook Pro with a Radeon Pro 4xx/5xx or R9 M-series,
