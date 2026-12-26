@@ -185,3 +185,9 @@ Review claude/5116-fix at 30d4219be (one commit), for #5116; PR text in claude/r
 
 ## review-5354
 Review claude/5354-fix at 146085179 (one commit), for #5354; PR text in claude/report-5354. Report claude/report-5354-review.
+
+## 6901-r2
+claude/6901-fix (29806cf95) got a review: REPORT.md on claude/report-6901-review. New branch claude/6901-r2, ONE commit on current upstream/main, settling its five findings and its nits: the start marker covers only the first painted frame, not the library open; a close on a loss first saves text being typed; the host owns the window device's lost callback, so egui-wgpu, the watch and the photo renderer all hear a loss; macOS records the loss and does not vanish silently; a loss before the watch is installed is noticed. Check each finding in the code first; if one is wrong, say why. For the out-of-memory nit, do not remember a fallback renderer chosen after an out-of-memory loss if that stays small; otherwise state it openly in the PR text. Keep the change as small as these allow. Say plainly what could not be tested without a real GPU, Windows or macOS. Report claude/report-6901-r2 with the corrected draft PR title and body, `Fixes #6901`.
+
+## review-6117
+Review claude/6117-fix at a47c08a9d (one commit), for #6117; PR text in claude/report-6117. Above all: live strokes, undo and redo, connected strokes, saved edits and older versions reading them, the number of components after many alternating paint and erase strokes over a shape (cost and limits), and copy/paste, sync and presets. Our open PR #5582 touches the same routing (`git fetch https://github.com/storytold/lightcraft pull/5582/head`): judge whether the two can both land, in either order, and what the second has to change. Report claude/report-6117-review.
