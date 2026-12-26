@@ -495,3 +495,6 @@ Pull request #7029, next step, as FIX.md says (neighbour list and half-right-fix
 Then a regression pass over the whole diff (FIX.md step on changed conditions); put the list in the report.
 Run the negative, paste, auto_wb and journal tests of the engine, tests::negative of ui-egui, fmt, clippy -D warnings, the wasm check.
 Report: corrected reply lines for every thread of report-7029-d2 whose text changes, one REVIEW line, exact sentences for the PR body, checks run and not run.
+
+## regress-7012-d5
+Regression pass only (REVIEW.md) over the whole diff of pull request #7012 at claude/7012-d5 (bcf1d14fd) against its merge base with upstream main: every way to open, switch, close, reopen or fail to open a library, one process and two, on file systems with and without locks or file identities: what does main allow, refuse or say that differs now? An earlier review was CLEAN (claude/report-7012-d5-review); don't repeat it. Report: branch claude/report-7012-d5r-review (orphan, REPORT.md only), first two lines as REVIEW.md gives them, the list, findings.
