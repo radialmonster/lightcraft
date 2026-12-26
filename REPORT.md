@@ -1,12 +1,10 @@
 Report for #6792, round 2 (fixes the three findings of claude/report-6792-review)
 
-Branch: claude/6792-r2, head 6ecbaa5f33ba4a170cb2567634f1460b4ffaffb4
-Base: 93528fe16 (claude/6792-fix, one commit on upstream main 47d9fef1b) plus ONE commit.
-
-STATUS AT 12:30 UTC: code, tests and docs are written and pushed, but NOT YET COMPILED OR RUN.
-The release test build of lightcraft-ui-egui started from a cold cache at 11:59 and had not
-reached the ui-egui crate by 12:30. If a later commit on this report branch gives results, it
-supersedes this paragraph; otherwise treat the branch as unverified.
+Branch: claude/6792-r2, head f1f15beba833635de3947915623543c8223e5091
+Base: 93528fe16 (claude/6792-fix, one commit on upstream main 47d9fef1b).
+Two commits on the base, not one: 6ecbaa5f3 (the change) was pushed before the build finished,
+and its new stand-in test had a wrong setup; f1f15beba fixes only that test. Without force-push
+they stay two; squash them into one when the PR is made.
 
 Root cause of the findings
 Renderer::leave_detail (render.rs) called forget() on Before, Hover and QuickFull, which drops
@@ -40,21 +38,24 @@ measured here: the QuickFull texture (up to 96 MB, a full-size camera JPEG, only
 the Before and Hover textures (window size), finished stand-ins (inside the look-ahead budget).
 No new measurement was taken.
 
-Tests (new, written, not run yet)
+Tests (RUST_TEST_THREADS=2, release)
 - tests/preview_limit.rs leaving_detail_keeps_the_before_picture: edited photo, Side by Side,
   settle, grid, Detail: Before texture key unchanged, still current, not pending; stage bytes 0
-  in the grid. Expected to fail on 93528fe16 (forget removed the Before texture; the review's
-  probe showed "before_tex=false before_pending=true").
-- render/thumbnail_tests.rs leaving_the_loupe_keeps_its_finished_stand_ins: look-ahead with one
-  stand-in finished (run_inline(1)), leave, queue empty, finished stand-ins unchanged; back in
-  Detail the plan keeps them and asks for nothing in their slots. Expected to fail on 93528fe16
-  (settle_ahead with no jobs removes the textures).
-- No test for QuickFull (finding 2): needs a raw with an embedded JPEG at 1:1; not done.
-Revert runs: not done.
+  in the grid. Passes; with render.rs, detail.rs and look_ahead.rs reverted to 93528fe16 it FAILS
+  ("Before's picture is kept").
+- render/thumbnail_tests.rs leaving_the_loupe_keeps_its_finished_stand_ins: look-ahead, queue run
+  until one stand-in is made with the rest still queued, leave: queue empty, finished stand-ins
+  unchanged; back in Detail the plan keeps them and asks for nothing in their slots. Passes;
+  reverted it FAILS ("the finished stand-ins stay").
+- cargo test -p lightcraft-ui-egui --lib --release -- leaving_ : 17 passed (all leaving_* tests
+  incl. round 1's two and both new ones; the stand-in test was then still mis-set-up and was
+  rerun alone after the fix: leaving_the_loupe filter, 4 passed).
+- No test for QuickFull (finding 2): needs a raw with an embedded JPEG at 1:1; covered by
+  reading only (leave_detail no longer touches its texture).
 
-Checks run: cargo fmt --all (clean, applied before commit).
-Checks NOT run: build, clippy, lib tests (including the existing leaving_* tests), wasm check,
-xtask ci, the app, GPU.
+Checks run: cargo fmt --all (clean); the tests above; the revert run above.
+Checks NOT run: the full ui-egui lib suite, wasm check, xtask ci, the app, GPU.
+cargo clippy -p lightcraft-ui-egui --release --all-targets -D warnings: only the 20 known drop_non_drop errors in test files this change does not touch (icon_button_tests.rs, tests_text_button.rs, etc.); none in changed files.
 
 Follow-ups
 - QuickFull test on a raw fixture with a camera JPEG, and a memory number for what is kept.
@@ -83,7 +84,7 @@ app is idle; that trim does not run on the web yet.
 Tests: leaving Detail frees the stage cache but keeps the picture; Before/After keeps its Before
 picture across grid and back; queued look-ahead work is dropped; finished stand-ins are kept.
 
-Diff of the new commit (on 93528fe16)
+Diff of the change (93528fe16..f1f15beba)
 diff --git a/crates/ui-egui/src/panels/detail.rs b/crates/ui-egui/src/panels/detail.rs
 index 959a7d139..c92c62f18 100644
 --- a/crates/ui-egui/src/panels/detail.rs
@@ -189,10 +190,10 @@ index 4e652b46f..4b53172e7 100644
      /// kept for headless screenshots.
      fn free_native(&mut self, slot: Slot) {
 diff --git a/crates/ui-egui/src/render/thumbnail_tests.rs b/crates/ui-egui/src/render/thumbnail_tests.rs
-index acca58332..4e6622c10 100644
+index acca58332..1561e4da7 100644
 --- a/crates/ui-egui/src/render/thumbnail_tests.rs
 +++ b/crates/ui-egui/src/render/thumbnail_tests.rs
-@@ -2981,6 +2981,31 @@ fn a_stand_in_made_ahead_shows_after_the_loupes_own_request_failed() {
+@@ -2981,6 +2981,34 @@ fn a_stand_in_made_ahead_shows_after_the_loupes_own_request_failed() {
      assert_eq!(app.renderer.pending.get(&Slot::Preview).map(|p| p.0), Some(key3), "photo 3's request is kept");
  }
  
@@ -204,9 +205,12 @@ index acca58332..4e6622c10 100644
 +    let (mut app, ctx) = raw_loupe(9);
 +    app.ui.view = crate::state::ViewMode::Detail;
 +    crate::panels::detail::update_look_ahead(&mut app, PhotoId(2), 64, true, ALL, 384 << 20);
-+    assert!(app.renderer.pool.run_inline(1) >= 1, "one job of the look-ahead ran");
-+    app.renderer.poll(&ctx, &mut app.session);
 +    let finished = |r: &Renderer| r.textures.iter().filter(|(s, _)| matches!(s, Slot::QuickAhead(_))).map(|(s, t)| (*s, t.key)).collect::<Vec<_>>();
++    // (run the queue one job at a time until the first stand-in is made; the rest stays queued)
++    while finished(&app.renderer).is_empty() && app.renderer.pool.run_inline(1) == 1 {
++        app.renderer.poll(&ctx, &mut app.session);
++    }
++    assert!(app.renderer.pool.queued() > 0, "some of the look-ahead is still queued");
 +    let before = finished(&app.renderer);
 +    assert!(!before.is_empty(), "a stand-in is finished");
 +    app.ui.view = crate::state::ViewMode::PhotoGrid;
