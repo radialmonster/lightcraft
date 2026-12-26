@@ -35,6 +35,19 @@
 - MCP clients now need the server option `--allow-trash-files` to move files to the Trash or to redo such a move.
 - Not available on Windows or in the browser.
 
+### Auto Import no longer brings back photos you deleted
+- A photo Auto Import took from the watched folder and that you then deleted (Empty Recently Deleted, or a copy
+  removed from the library) is no longer imported again the next time LightCraft opens. The library now remembers
+  which of the folder's files it has imported, with their size and date, so it also stops reading those files again
+  at each launch. Undoing an Auto Import counts as deleting: the file isn't imported again on its own.
+- A file counts as imported only once its import has finished: a photo whose import was interrupted, a file that
+  couldn't be read and a duplicate of a library photo are looked at again at the next launch. A file you take out of
+  the folder and put back, or replace with another picture of the same name, is imported as before. A drive that
+  shows a different time for every file after a daylight-saving change, or a folder listing that misses files, does
+  not make LightCraft forget what it imported.
+- Libraries from earlier versions start remembering at the first scan, so a photo deleted for good before that can
+  come back once. An earlier version that saves the library's preferences forgets this record again.
+
 ### Imported virtual copies keep their own keywords and caption
 - File ▸ Import Lightroom Catalog… no longer gives a virtual copy its original's keywords or caption when the copy
   has none of its own in Lightroom. Such a copy showed up under keywords it never had, in filters, smart albums and

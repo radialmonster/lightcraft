@@ -1,6 +1,6 @@
 use super::filters::{covers_other_disks, merge_rules, view_rules};
 use super::gps::parse_gps;
-use super::import::{import_batch_done, import_params, list_auto_import_folder, missing_date, organization};
+use super::import::{auto_import_arrivals, import_batch_done, import_params, list_auto_import_folder, missing_date, organization};
 use super::selection::{
     album_param, album_targets, album_targets_or_err, change_flag, change_rating, cull, custom_album, flip, for_targets, has_library,
     in_custom_album, mark_deleted, move_before, move_step, opt_album_param, order_ids, rotate, row_step, select_after_deletion, select_by,
@@ -1814,47 +1814,29 @@ pub fn specs() -> Vec<CommandSpec> {
             "Auto Import Now",
             [],
             None,
-            "{listing?: [[path, size]] (the folder as listed by the caller, e.g. on a worker thread), start?: bool (false: return `import` to pass unchanged to `library.import` in this session, including the watchBatch reservation for copies)} — add the watched folder's new photos (partial files wait, failed copies can be retried) → {imported, folder, failed?: [[path, error]], warnings?: [{path, code, profile?, mode?, fields?}], import?}",
+            "{listing?: [[path, size, modified?]] (the folder as listed by the caller, e.g. on a worker thread), start?: bool (false: return `import` to pass unchanged to `library.import` in this session, including the watchBatch reservation)} — add the watched folder's new photos (partial files wait, failed copies can be retried; files imported before, also in earlier sessions, are not tried again unless they left the folder or changed; others done in this session are tried again at the next launch) → {imported, folder, failed?: [[path, error]], warnings?: [{path, code, profile?, mode?, fields?}], import?}",
             always,
             |s, p| {
                 let Some(folder) = s.import_defaults.auto_folder.clone() else { return Ok(json!({"imported": [], "folder": null})) };
-                // only files that stopped growing: a file still being written is left for later
-                let known: std::collections::HashSet<String> = s
-                    .catalog
-                    .photos()
-                    .filter_map(|p| match &p.source {
-                        lightcraft_catalog::Source::File { path } => Some(path.clone()),
-                        _ => None,
-                    })
-                    .collect();
-                // the folder's files and sizes: listed here, or already listed on a worker thread (the app)
-                let listing: Vec<(String, u64)> = match p.get("listing").and_then(Value::as_array) {
-                    Some(l) => l.iter().filter_map(|e| Some((e.get(0)?.as_str()?.to_string(), e.get(1)?.as_u64()?))).collect(),
+                // the folder's files, sizes and times: listed here, or already listed on a worker thread (the app)
+                let listing: Vec<(String, u64, Option<u64>)> = match p.get("listing").and_then(Value::as_array) {
+                    Some(l) => l
+                        .iter()
+                        .filter_map(|e| Some((e.get(0)?.as_str()?.to_string(), e.get(1)?.as_u64()?, e.get(2).and_then(Value::as_u64))))
+                        .collect(),
                     None => list_auto_import_folder(&folder).map_err(|e| bad("library.autoImportScan", e))?,
                 };
-                let mut fresh = Vec::new();
-                for (ps, size) in listing {
-                    if known.contains(&ps) || s.watched_copies.pending(&ps) {
-                        continue;
-                    }
-                    // A completed or deliberately skipped file is not tried again.
-                    if s.auto_import_seen.get(&ps) == Some(&u64::MAX) {
-                        continue;
-                    }
-                    let seen = s.auto_import_seen.insert(ps.clone(), size);
-                    if size > 0 && seen == Some(size) {
-                        fresh.push(ps);
-                    }
-                }
+                let arrivals = auto_import_arrivals(s, &folder, listing);
+                let fresh: Vec<String> = arrivals.iter().map(|(path, _)| path.clone()).collect();
                 if fresh.is_empty() {
                     return Ok(json!({"imported": [], "folder": folder}));
                 }
                 let mode = if s.import_defaults.auto_copy { "copy" } else { "add" };
-                // a photo deleted from the library doesn't come back on its own because its file
-                // is still in the watched folder (a copy's source is not a known path)
-                let mut params = json!({"paths": fresh, "mode": mode, "onDeleted": "skip"});
+                // a photo in Recently Deleted stays there although its file is still in the watched
+                // folder (a copy's source is not a known path); one deleted for good is in `auto_imported`
+                // the reservation records each file the import takes, once it is committed
+                let mut params = json!({"paths": fresh, "mode": mode, "onDeleted": "skip", "watchBatch": s.watched_copies.reserve(&arrivals)});
                 if s.import_defaults.auto_copy {
-                    params["watchBatch"] = json!(s.watched_copies.reserve(&fresh));
                     if let Some(organize) = &s.import_defaults.auto_organize {
                         params["organize"] = json!(organize);
                     }
@@ -1866,11 +1848,11 @@ pub fn specs() -> Vec<CommandSpec> {
                         None => params["albumName"] = json!(a),
                     }
                 }
-                for f in &fresh {
+                for (f, _) in arrivals {
                     // A copy becomes final only after commit_prepared handles it.
                     // Keep the stable size until then, including for worker imports.
-                    if !s.import_defaults.auto_copy || !crate::import::is_supported(std::path::Path::new(f)) {
-                        s.auto_import_seen.insert(f.clone(), u64::MAX);
+                    if !s.import_defaults.auto_copy || !crate::import::is_supported(std::path::Path::new(&f)) {
+                        s.auto_import_seen.insert(f, u64::MAX);
                     }
                 }
                 if p.get("start").and_then(Value::as_bool) == Some(false) {

@@ -115,13 +115,13 @@ impl AutoRetries {
 
     /// A file that disappeared, changed size or completed loses its delay.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn filter(&mut self, listing: &mut Vec<(String, u64)>, session: &lightcraft_engine::Session, now: f64) {
+    pub(crate) fn filter(&mut self, listing: &mut Vec<(String, u64, Option<u64>)>, session: &lightcraft_engine::Session, now: f64) {
         self.for_library(session);
         if self.files.is_empty() {
             return;
         }
         let mut previous = std::mem::take(&mut self.files);
-        listing.retain(|(path, size)| {
+        listing.retain(|(path, size, _)| {
             if let Some(retry) = previous.remove(path)
                 && session.auto_import_seen.get(path) == Some(size)
             {

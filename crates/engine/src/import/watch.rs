@@ -10,6 +10,9 @@ pub(crate) struct WatchedCopies {
     // A copy survives rejection of the catalog batch. Remember only our own
     // placements so a retry never adopts an unrelated file at the destination.
     placed: HashMap<String, Placement>,
+    // The size and time each reserved file had when it was listed, kept
+    // across launches once its import is committed.
+    stamps: HashMap<String, crate::cmd::library::AutoImportStamp>,
 }
 
 #[derive(Clone, Debug)]
@@ -31,15 +34,24 @@ impl WatchedCopies {
         // must never claim a new batch with the same paths.
         self.pending.clear();
         self.placed.clear();
+        self.stamps.clear();
     }
 
     pub(crate) fn pending(&self, path: &str) -> bool {
         self.pending.contains_key(path)
     }
 
-    pub(crate) fn reserve(&mut self, paths: &[String]) -> u64 {
+    /// No scan's files are being imported.
+    pub(crate) fn idle(&self) -> bool {
+        self.pending.is_empty()
+    }
+
+    pub(crate) fn reserve(&mut self, arrivals: &[(String, crate::cmd::library::AutoImportStamp)]) -> u64 {
         self.next = self.next.wrapping_add(1);
-        self.pending.extend(paths.iter().cloned().map(|p| (p, self.next)));
+        for (path, stamp) in arrivals {
+            self.pending.insert(path.clone(), self.next);
+            self.stamps.insert(path.clone(), *stamp);
+        }
         self.next
     }
 
@@ -59,7 +71,8 @@ impl WatchBatch {
 
     /// Stage the placements before consuming the batch. Only commit marks the
     /// source as done. Failed transfers and cancelled work stay eligible.
-    pub(super) fn stage(&self, s: &mut Session, items: &[PreparedItem]) -> Vec<String> {
+    /// Each finished source says whether this import took it into the library.
+    pub(super) fn stage(&self, s: &mut Session, items: &[PreparedItem]) -> Vec<(String, bool)> {
         let mut finished = Vec::new();
         for item in items {
             let path = match item {
@@ -74,7 +87,7 @@ impl WatchBatch {
                     let hash = file.info.content_hash.as_deref().and_then(lightcraft_preview::Hash128::parse);
                     s.watched_copies.placed.insert(path.clone(), Placement { stored: file.stored.clone(), hash });
                 }
-                finished.push(path.clone());
+                finished.push((path.clone(), matches!(item, PreparedItem::Ready(_))));
             }
         }
         finished
@@ -92,15 +105,35 @@ impl Session {
                 if *owner == id && self.auto_import_seen.get(path) != Some(&u64::MAX) {
                     unfinished.push(path.clone());
                 }
+                if *owner == id {
+                    self.watched_copies.stamps.remove(path);
+                }
                 *owner != id
             });
+        }
+        // the files this import took, written once it is over rather than after every batch
+        if self.auto_imported_unsaved
+            && self.watched_copies.idle()
+            && let Err(e) = self.save_prefs()
+        {
+            // kept in memory, written by a later scan or preferences save
+            log::warn!("auto import: {e}");
         }
         unfinished
     }
 
-    pub(super) fn complete_watched_copies(&mut self, paths: Vec<String>) {
-        for path in paths {
+    /// The committed sources are done for this session. Those this import took into the library
+    /// are also recorded for later launches ([`Session::auto_imported`]), so a photo deleted from
+    /// the library doesn't come back; a duplicate or an unreadable file is looked at again then.
+    pub(super) fn complete_watched_copies(&mut self, paths: Vec<(String, bool)>) {
+        for (path, imported) in paths {
             self.watched_copies.placed.remove(&path);
+            if let Some(stamp) = self.watched_copies.stamps.remove(&path)
+                && imported
+            {
+                self.auto_imported.insert(path.clone(), stamp);
+                self.auto_imported_unsaved = true;
+            }
             self.auto_import_seen.insert(path, u64::MAX);
         }
     }

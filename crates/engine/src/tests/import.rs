@@ -9324,3 +9324,132 @@ fn convert_to_dng_replaces_source_facts_without_reusing_old_sensor_proxies() {
         assert_eq!(std::fs::read(&raw).unwrap(), input);
     }
 }
+
+/// Issue #5352: a photo Auto Import took and the person then deleted for good (removed from the
+/// library and Recently Deleted emptied) is not imported again when the library is opened
+/// again, in place or as a copy. A file put back in the folder, or replaced by another picture
+/// of the same name, still is.
+#[test]
+fn auto_import_does_not_bring_back_photos_deleted_for_good_after_a_restart() {
+    for copy in [false, true] {
+        let root = temp_dir(&format!("auto-deleted-{copy}"));
+        let (lib, watch) = (root.join("Library"), root.join("Watch"));
+        let arrival = watch.join("arrival.png");
+        write_png(&arrival, 1);
+        let mut s = Session::new().with_fs();
+        s.open_library(&lib, false).unwrap();
+        s.execute("library.autoImport", &json!({"folder": watch, "copy": copy})).unwrap();
+        let scan = |s: &mut Session| {
+            s.execute("library.autoImportScan", &json!({})).unwrap();
+            s.execute("library.autoImportScan", &json!({})).unwrap()
+        };
+        let live = |s: &Session| s.catalog.photos().filter(|p| !p.deleted).count();
+        let delete_for_good = |s: &mut Session| {
+            let ids: Vec<u64> = s.catalog.photos().map(|p| p.id.0).collect();
+            s.execute("photo.delete", &json!({"ids": ids})).unwrap();
+            s.execute("library.emptyRecentlyDeleted", &json!({})).unwrap();
+            assert_eq!(s.catalog.photos().count(), 0);
+        };
+        let reopen = |s: &mut Session| {
+            s.close_library().unwrap();
+            s.open_library(&lib, false).unwrap();
+        };
+        assert_eq!(ids(&scan(&mut s), "imported"), 1, "copy {copy}");
+        delete_for_good(&mut s);
+        reopen(&mut s);
+        let report = scan(&mut s);
+        assert_eq!(ids(&report, "imported"), 0, "copy {copy}: {report}");
+        assert_eq!(live(&s), 0, "copy {copy}: the deleted photo came back");
+
+        // put back in the folder on purpose: a new arrival
+        std::fs::remove_file(&arrival).unwrap();
+        write_png(&watch.join("other.png"), 2);
+        scan(&mut s);
+        write_png(&arrival, 1);
+        reopen(&mut s);
+        scan(&mut s);
+        assert_eq!(live(&s), 2, "copy {copy}: the file put back (and the new one) are imported");
+
+        // replaced by another picture of the same name while the app was closed
+        delete_for_good(&mut s);
+        reopen(&mut s);
+        scan(&mut s);
+        assert_eq!(live(&s), 0, "copy {copy}");
+        s.close_library().unwrap();
+        write_png_sized(&arrival, 3, 64, 40);
+        s.open_library(&lib, false).unwrap();
+        scan(&mut s);
+        assert!(s.catalog.photos().any(|p| !p.deleted && p.width == 64), "copy {copy}: the replacement is imported");
+        assert_eq!(live(&s), 1, "copy {copy}");
+        s.close_library().unwrap();
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
+
+#[test]
+fn auto_import_remembers_only_committed_photos_and_keeps_records_through_doubtful_listings() {
+    let stamp_of = |path: &std::path::Path| {
+        let m = std::fs::metadata(path).unwrap();
+        let t = m.modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as u64;
+        (path.to_string_lossy().to_string(), m.len(), t)
+    };
+    for copy in [false, true] {
+        let root = temp_dir(&format!("auto-committed-{copy}"));
+        let (lib, watch) = (root.join("Library"), root.join("Watch"));
+        let (arrival, broken) = (watch.join("arrival.png"), watch.join("broken.png"));
+        write_png(&arrival, 1);
+        std::fs::write(&broken, b"not a picture").unwrap();
+        let mut s = Session::new().with_fs();
+        s.open_library(&lib, false).unwrap();
+        s.execute("library.autoImport", &json!({"folder": watch, "copy": copy})).unwrap();
+        let reopen = |s: &mut Session| {
+            s.close_library().unwrap();
+            s.open_library(&lib, false).unwrap();
+        };
+        let live = |s: &Session| s.catalog.photos().filter(|p| !p.deleted).count();
+
+        // handed to an importer that never ran (quit, crash, cancel): looked at again after a restart
+        s.execute("library.autoImportScan", &json!({"start": false})).unwrap();
+        let held = s.execute("library.autoImportScan", &json!({"start": false})).unwrap();
+        assert!(held["import"]["paths"].as_array().is_some_and(|p| !p.is_empty()), "copy {copy}: {held}");
+        reopen(&mut s);
+        s.execute("library.autoImportScan", &json!({})).unwrap();
+        s.execute("library.autoImportScan", &json!({})).unwrap();
+        assert_eq!(live(&s), 1, "copy {copy}: the photo whose import never committed is imported");
+        let file = arrival.to_string_lossy().to_string();
+        assert!(s.auto_imported.contains_key(&file), "copy {copy}");
+        // a file that couldn't be read is not passed over for good
+        assert!(!s.auto_imported.contains_key(&*broken.to_string_lossy()), "copy {copy}: a failed probe is only remembered in the session");
+
+        let ids: Vec<u64> = s.catalog.photos().map(|p| p.id.0).collect();
+        s.execute("photo.delete", &json!({"ids": ids})).unwrap();
+        s.execute("library.emptyRecentlyDeleted", &json!({})).unwrap();
+        reopen(&mut s);
+        // a listing that missed the file (an entry it couldn't read, a share that dropped), then one
+        // whose time moved by an hour (a FAT drive's local times after a daylight-saving change)
+        let (path, size, time) = stamp_of(&arrival);
+        let whole = time - time % 1_000_000_000;
+        s.auto_imported.insert(path.clone(), (size, Some(whole)));
+        let other = stamp_of(&broken);
+        for listing in
+            [json!([[other.0, other.1, other.2]]), json!([[path, size, whole + 3600 * 1_000_000_000]]), json!([[path, size, whole + 1_000_000_000]])]
+        {
+            for _ in 0..2 {
+                s.execute("library.autoImportScan", &json!({"listing": listing})).unwrap();
+            }
+            reopen(&mut s);
+            assert!(s.auto_imported.contains_key(&path), "copy {copy}: {listing}");
+        }
+        for _ in 0..2 {
+            s.execute("library.autoImportScan", &json!({})).unwrap();
+        }
+        assert_eq!(live(&s), 0, "copy {copy}: the photo deleted for good stays deleted");
+
+        // the same name with another time that no time zone explains: looked at again
+        s.execute("library.autoImportScan", &json!({"listing": [[path, size, whole + 7 * 1_000_000_000]]})).unwrap();
+        s.execute("library.autoImportScan", &json!({"listing": [[path, size, whole + 7 * 1_000_000_000]]})).unwrap();
+        assert_eq!(live(&s), 1, "copy {copy}: a file whose time changed otherwise is a new arrival");
+        s.close_library().unwrap();
+        let _ = std::fs::remove_dir_all(root);
+    }
+}

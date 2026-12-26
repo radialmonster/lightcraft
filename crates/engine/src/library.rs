@@ -578,6 +578,10 @@ struct PrefsFile {
     /// `gps_owned` is for the position. Read leniently, too.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     captured_owned: Vec<serde_json::Value>,
+    /// The watched folder's files Auto Import already took ([`Session::auto_imported`]):
+    /// `[path, size, modified]`. Read leniently, too.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    auto_imported: Vec<serde_json::Value>,
 }
 
 /// The groups `presets.json` names: those the user made, which stay while empty, and the starred
@@ -1216,6 +1220,8 @@ impl Session {
         self.library_generation = crate::LIBRARY_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.follow_library();
         self.auto_import_seen.clear();
+        self.auto_imported.clear();
+        self.auto_imported_unsaved = false;
         self.watched_copies.change_library();
         self.reload_tickets = Default::default();
         for entry in self.undo.iter_mut().chain(self.redo.iter_mut()) {
@@ -1305,6 +1311,7 @@ impl Session {
         };
         self.gps_edited = owned(&prefs.gps_owned);
         self.captured_edited = owned(&prefs.captured_owned);
+        self.auto_imported = crate::cmd::library::read_auto_imported(&prefs.auto_imported);
         let map_notice = self.map.load_source(prefs.map_source);
         self.refresh_view();
         self.smart_previews_dir = prefs.smart_previews_dir.filter(|_| on_disk).map(PathBuf::from);
@@ -2007,6 +2014,7 @@ impl Session {
                 ids.sort_unstable();
                 ids.into_iter().map(serde_json::Value::from).collect()
             },
+            auto_imported: crate::cmd::library::write_auto_imported(&self.auto_imported),
         })
         .unwrap_or_default();
         let Some(lib) = self.library.as_mut() else { return Ok(()) };
@@ -2022,6 +2030,7 @@ impl Session {
         lib.prefs_error = written.as_ref().err().cloned();
         if written.is_ok() {
             self.prep.unfinished_save_at = None;
+            self.auto_imported_unsaved = false;
             lib.settings_warnings.extract_if(lib.warnings_reported.., |w| w.kind == LibraryWarningKind::SettingsNotSaved).for_each(drop);
         }
         written.map_err(EngineError::Other)
