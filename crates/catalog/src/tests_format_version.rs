@@ -816,6 +816,7 @@ fn op_variants_are_versioned() {
             Op::SetCountryCode { .. } => 32,
         }
     }
+    /// v35: `Mask.inverted_prefixes`, `MaskComponent.from_stroke`, `BrushStroke.accumulate` and `BrushStroke.joins_previous`.
     /// v34: the snapshot's `defaults`.
     /// v33: `LocalAdjustments.grain`, `Mask.disabled_sections` and `Mask.point_colors`.
     /// v32: `Meta.country_code`.
@@ -830,7 +831,7 @@ fn op_variants_are_versioned() {
     /// v20: `EmbeddedVignette.k` attenuation; v19: `Negative.measure_border`;
     /// v18: `Op::Relink.kind` and `Photo.source_relative_wb`; v17: `EmbeddedLens.source = chosen`.
     /// Earlier fields include the lens lookup stamp (v16), denoiser choice (v15), rank (v14) and Lens Blur (v13).
-    const NEWEST_FIELDS: u32 = 34;
+    const NEWEST_FIELDS: u32 = 35;
     let newest = since(&Op::SetDngOrigin { id: PhotoId(1), origin: None });
     assert_eq!(newest.max(NEWEST_FIELDS), VERSION, "the newest op's or fields' version must be the current format version");
 }
