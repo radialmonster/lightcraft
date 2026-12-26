@@ -626,3 +626,12 @@ Draft PR #7019 (#5771), two threads (threads/7019.md). New branch claude/7019-c1
 
 ## 6961-c2
 claude/6961-c1 (753c61364, PR #6961) got a review: part (b) of REPORT.md on claude/report-6941-6961-review, NOT CLEAN. New branch claude/6961-c2: 753c61364 plus ONE commit settling the finding at the cause as the review says (eligibility and availability apart in the answer) and the nits, docs included. Report claude/report-6961-c2 with final reply lines "PRRT_x: text" for all threads of threads/6961.md (see claude/report-6961-c1) and the full body changes. Push by 12:05 UTC.
+
+## 6977-c4
+Two PR rounds in ui-egui and engine, small. Verify each thread first; settle what is real at its cause. (1) PR #6977, three threads (threads/6977.md): branch claude/6977-c4 on the PR head 5f27f88d2, one commit, report claude/report-6977-c4. (2) PR #7002, two threads (threads/7002.md): branch claude/7002-c3 on the PR head 2eb7bcfb8, one commit, report claude/report-7002-c3. If the toast joining needs shared bookkeeping for (2), prefer the simplest rule that never loses a message (for example: do not join a toast that a pending save recovery may rewrite; queue the notice until it is gone). Reply lines "PRRT_x: text". Push (1) as soon as ready, both by 12:12 UTC.
+
+## 6980-r4
+Three PR rounds, small, in this order, each its own branch and report, one commit each. (1) PR #6980, one thread (threads/6980.md): claude/6980-r4 on the PR head 433525916, report claude/report-6980-r4. (2) PR #5563, one thread (threads/5563.md): claude/5563-c2 on d033197fb: the ordering loop covers the whole rendered width (taken from the render, not a number); also drop the word "again" in the V40 row of docs/process-versions.md; report claude/report-5563-c2. (3) PR #6885, one thread (threads/6885.md): claude/6885-c3 on d09524f2b, report claude/report-6885-c3; if grouping across the upgrade flush is not simple, leave the code, say exactly what a retry then finds, and correct the claim in the docs and PR body. Reply lines "PRRT_x: text". Push each as soon as ready, all by 12:12 UTC.
+
+## review-5837-r2
+Review claude/5837-r2 at 4ab29ff4e (one commit on upstream/main) for #5713 and part of #5837; claude/report-5837-r2 (PR text), the review before is claude/report-5837-review. Findings settled, nothing new; above all keyboard use of the grid (Tab in and out, no active photo, empty grid, hidden rows, selection of several, other views that share the cell) and the accessibility tree. Report claude/report-5837-r2-review, verdict by 12:10 UTC.
