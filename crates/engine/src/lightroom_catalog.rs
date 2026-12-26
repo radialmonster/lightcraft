@@ -1185,6 +1185,12 @@ fn fit_offline_look(
     p.import_look = if fitted.profile == look.profile { Some(look) } else { (fitted != own).then(|| Arc::new(fitted)) };
 }
 
+/// The profile a look or a fit put on `p`'s settings (`from_look`), while they still have it: `None` once a row's
+/// packet or settings gave them another.
+fn still_on(from_look: Option<lightcraft_develop::Profile>, p: &Photo) -> Option<lightcraft_develop::Profile> {
+    from_look.filter(|profile| *profile == p.develop.profile)
+}
+
 /// Puts `p` back to the look a file import gives it ([`file_import_look`]), unedited, when `untouched` (the other app
 /// marks it untouched); returns whether it did.
 fn back_to_file_import_look(p: &mut Photo, untouched: bool) -> bool {
@@ -2014,7 +2020,7 @@ pub(crate) fn apply_prepared(s: &mut crate::Session, mut data: CatalogImport, co
         // put on, while nothing after it changes them: a row that chooses a profile keeps it, see `fit_offline_look`)
         let row_put_look = offline && (src.untouched || row_look.is_some());
         offline_row_look(s, &mut p, offline && src.untouched, row_look, &mut kept);
-        let mut from_look = if row_put_look { Some(p.develop.profile.clone()) } else { staged_fitted };
+        let mut from_look = row_put_look.then(|| p.develop.profile.clone()).or(staged_fitted);
         ids.insert(src.source_id, p.id);
         index.photos.insert(identity(&data, src), p.id.0);
         let keep_develop = existing_id.is_some() && stored_edited && !update_existing;
@@ -2054,7 +2060,7 @@ pub(crate) fn apply_prepared(s: &mut crate::Session, mut data: CatalogImport, co
             }
         }
         // (a packet that chose another profile)
-        from_look = from_look.filter(|profile| *profile == p.develop.profile);
+        from_look = still_on(from_look, &p);
         fit_offline_look(&s.lut_profiles, &mut p, staged_picked.as_ref().or(start_look.as_ref()), looked, &mut from_look, &mut kept);
         // Lightroom's own caption, over the cached packet's (which can lack it or be older)
         apply_caption(&mut p, src);
@@ -2109,7 +2115,7 @@ pub(crate) fn apply_prepared(s: &mut crate::Session, mut data: CatalogImport, co
         profile_after_catalog_read(&mut p, read_xmp && !keep_develop);
         kept_own_profile.insert(p.id, kept);
         // (settings text, or settings kept, that gave them another profile)
-        let from_look = from_look.filter(|profile| *profile == p.develop.profile);
+        let from_look = still_on(from_look, &p);
         s.pin_import_denoisers(&mut p, &mut default_denoiser);
         // Missing files bypass normal-file preparation, including its Local promotion.
         // Import still joins the library, and a virtual copy must inherit that membership.

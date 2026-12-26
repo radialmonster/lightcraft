@@ -5021,8 +5021,7 @@ fn an_offline_record_keeps_its_own_profile_over_a_default_preset_made_for_anothe
     let lc = format!("xmlns:lc=\"{}\"", lightcraft_meta::LC_NS);
     let x2_camera = format!("{lc} lc:scanCamera=\"Testmaker Synthetic X2\"");
     for by_text in [false, true] {
-        let mut d = lightcraft_develop::DevelopSettings::default();
-        d.profile = own.clone();
+        let mut d = lightcraft_develop::DevelopSettings { profile: own.clone(), ..Default::default() };
         if !by_text {
             d.light.contrast = 20.0;
         }
