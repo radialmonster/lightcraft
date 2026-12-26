@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Import with Move no longer freezes the window
+- An import with **Move** compares each original with its copy, and with its backup copy, in the background before it
+  removes the original. The window stays responsive while large raws on a slow card or a network drive are checked.
+- While they are checked the import's row says **Removing the moved originals…**. ✕ there stops before the next
+  original: the originals not reached stay where they were, and the photos use their copies.
+- An original is still removed only after its copy, and its backup when there is one, read back the same, and only
+  while its photo is in the open library with that copy. Undo of the import, removing or relinking the photo, or
+  relinking another photo to the original before then keeps the original, as does opening another library.
+
 ### Import from cameras that don't show up as a drive (Windows)
 - Cameras and phones that connect over USB without appearing as a drive (they talk PTP or MTP: a Fujifilm X100T,
   a Leica M11, most phones) are listed in File ▸ Import from Device next to memory cards (issue #1005). Choosing
