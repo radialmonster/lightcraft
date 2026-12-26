@@ -150,7 +150,8 @@ fn retouch_stages_stay_finite_and_bounded_on_signed_shadows() {
 
 /// Defringe reads the clamped colour and writes only nonnegative pixels, and red eye is a blend
 /// of the pixel toward its own channels: clamping after them gives what clamping before them gave,
-/// except where red eye's red gate reads a channel that only the sign made the largest.
+/// except where red eye's red gate reads a channel below zero: that is noise at least as large as
+/// the red, which clamping turned into a pure red (#5638).
 #[test]
 fn defringe_and_red_eye_commute_with_the_clamp() {
     let src = scene();
@@ -301,4 +302,58 @@ fn luminance_nr_alone_keeps_the_noise_at_black() {
     let mut tungsten = s.clone();
     tungsten.wb.mode = lightcraft_develop::WbMode::Tungsten;
     assert_ne!(plan(&src, &info, &tungsten, &req).black_key, before.black_key, "the white balance is measured through");
+}
+
+/// Red eye's red gate on signed samples (#5638). Red has to exceed green and blue in magnitude: a
+/// channel below zero is the shadow's noise, at least that large, not an absence of green or blue.
+/// Divided by its red alone, `[0.001, -0.004, -0.003]` scored four times redder than a pure red,
+/// and red eye replaced it.
+#[test]
+fn signed_near_black_is_not_red() {
+    use crate::redeye::{EyeK, eye_pixel};
+    let eyes = [EyeK { cx: 8.0, cy: 8.0, r: 6.0, darken: 0.5, pet: false, catchlight: None }];
+    let odd = [0.001, -0.004, -0.003];
+    assert_eq!(eye_pixel(odd, 8.0, 8.0, &eyes), odd);
+    // the noise around black at the pupil's centre: a pixel whose green or blue is at least as large
+    // as its red, either sign, is left alone
+    let mut rng = Rng(5638);
+    let mut signed = 0;
+    for _ in 0..20_000 {
+        let c = [0.002f32; 3].map(|v| v + 0.004 * rng.normal());
+        if c[1].abs().max(c[2].abs()) >= c[0] {
+            signed += usize::from(c[1].max(c[2]) < c[0]);
+            assert_eq!(eye_pixel(c, 8.0, 8.0, &eyes), c, "{c:?} counted as red");
+        }
+    }
+    assert!(signed > 1000, "the sweep reaches pixels that only the sign keeps from red: {signed}");
+}
+
+/// A red eye in a dark, noisy raw is still found and corrected on signed samples: its red stands
+/// well above the noise, which is all the red gate asks of a pixel with a channel below zero.
+#[test]
+fn a_dark_red_eye_in_signed_noise_is_still_corrected() {
+    // skin 0.03, iris 0.01, a pupil of radius 8 whose green and blue dip below zero in the noise
+    let rng = std::cell::RefCell::new(Rng(0x5638_0001));
+    let src = Rgb32f::from_fn(N, N, |x, y| {
+        let d = (x as f32 + 0.5 - 176.0).hypot(y as f32 + 0.5 - 176.0);
+        let base = if d < 8.0 {
+            [0.06, 0.004, 0.004]
+        } else if d < 16.0 {
+            [0.01; 3]
+        } else {
+            [0.03, 0.022, 0.018]
+        };
+        base.map(|v| v + 0.003 * rng.borrow_mut().normal())
+    });
+    let n = N as f64;
+    let eye = RedEye { center: Point::new(170.0 / n, 180.0 / n), rx: 24.0 / n, ry: 24.0 / n, darken: 50.0, ..Default::default() };
+    let p = crate::redeye::detect(&src, lightcraft_geom::Orientation::Normal, n, n, &eye);
+    assert!(p.found, "{p:?}");
+    let off = (p.center.x * n - 176.0).hypot(p.center.y * n - 176.0);
+    assert!(off < 1.5 && (p.radius * n - 8.0).abs() < 2.0, "pupil at {off} px off, radius {}", p.radius * n);
+    let (fixed, _) = linear(&src, &DevelopSettings { red_eye: vec![eye], ..settings() }, true);
+    let (plain, _) = linear(&src, &settings(), true);
+    let (before, after) = (mean_in(&plain, |d| d < 6.0), mean_in(&fixed, |d| d < 6.0));
+    assert!(after[0] < 0.2 * before[0], "red {} → {}", before[0], after[0]);
+    assert!((after[0] - after[1]).abs() < 0.2 * (before[0] - before[1]), "pupil not neutral: {after:?} from {before:?}");
 }

@@ -246,7 +246,8 @@ fn redeye_k(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups
                 let k = min(lum2020(c), 0.04) * (1.0 - 0.85 * darken);
                 c = c + (vec3<f32>(k) - c) * m;
             } else {
-                let red = (c.x - max(c.y, c.z)) / max(c.x, 1e-6);
+                // (green and blue in magnitude: a signed near-black pixel is noise, not red)
+                let red = (c.x - max(abs(c.y), abs(c.z))) / max(c.x, 1e-6);
                 let a = m * sstep(0.25, 0.5, red);
                 let n = 0.5 * (c.y + c.z) * (1.0 - 0.9 * darken);
                 c = c + (vec3<f32>(n) - c) * a;

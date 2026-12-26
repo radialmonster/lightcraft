@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Red eye leaves dark noise alone
+- Red Eye Correction no longer takes the noise in a raw photo's deepest shadows for red. A near-black pixel whose
+  green or blue dipped below black counted as fully red and was turned black (#5638). Red pupils,
+  in dark photos too, are corrected as before.
+
 ### Move Files to Trash in the app
 - On macOS and other Unix systems, choose **Photo ▸ Move Files to Trash…** or use a photo's grid menu. The app asks
   first, then moves the files and their unshared XMP sidecars in the background. ✕ on the activity row stops after

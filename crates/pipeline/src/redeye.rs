@@ -165,6 +165,16 @@ pub fn resolve(src: &Rgb32f, s: &DevelopSettings, frame: &Frame, w: usize, h: us
         .collect()
 }
 
+/// What red has to exceed for a pixel to count as red: the larger of green and blue in magnitude.
+/// A channel below zero (the signed shadow noise process V19 keeps) is noise at least that large,
+/// not an absence of green or blue, so a near-black pixel such as `[0.001, -0.004, -0.003]` is not
+/// red. On a nonnegative pixel this is the larger of green and blue, as it always was. The GPU's
+/// `redeye_k` (map.wgsl) measures the same.
+#[inline]
+fn rival(c: [f32; 3]) -> f32 {
+    c[1].abs().max(c[2].abs())
+}
+
 /// One pixel (pixel centre `(x, y)` in output pixels) through every eye.
 #[inline]
 pub fn eye_pixel(c: [f32; 3], x: f32, y: f32, eyes: &[EyeK]) -> [f32; 3] {
@@ -178,7 +188,7 @@ pub fn eye_pixel(c: [f32; 3], x: f32, y: f32, eyes: &[EyeK]) -> [f32; 3] {
                 let k = lightcraft_color::luminance_2020(c).min(0.04) * (1.0 - 0.85 * e.darken);
                 c = c.map(|v| v + (k - v) * m);
             } else {
-                let red = (c[0] - c[1].max(c[2])) / c[0].max(1e-6);
+                let red = (c[0] - rival(c)) / c[0].max(1e-6);
                 let a = m * smooth(0.25, 0.5, red);
                 let n = 0.5 * (c[1] + c[2]) * (1.0 - 0.9 * e.darken);
                 c = c.map(|v| v + (n - v) * a);

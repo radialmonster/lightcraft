@@ -1820,6 +1820,41 @@ fn red_eye_matches() {
     check("red eye + spot", &src, &info, &s, &RenderRequest::fit(600, 600));
 }
 
+/// Red eye's red gate on a raw's signed samples (#5638): a pixel whose green and blue are below zero
+/// and larger than its red is noise, not red, on both renderers. Measured on the red alone it was
+/// replaced by its (negative) grey and clamped to black.
+#[test]
+fn red_eye_on_signed_samples_matches() {
+    if !gpu() {
+        return;
+    }
+    // a red pupil ringed by a dark red whose green and blue the black level left below zero
+    let src = Arc::new(Rgb32f::from_fn(400, 400, |x, y| {
+        let d = (x as f32 + 0.5 - 200.0).hypot(y as f32 + 0.5 - 200.0);
+        if d < 10.0 {
+            [0.3, 0.02, 0.02]
+        } else if d < 24.0 {
+            [0.03, -0.04, -0.035]
+        } else {
+            [0.2, 0.15, 0.12]
+        }
+    }));
+    let info = SourceInfo { raw: true, ..Default::default() };
+    let mut s = DevelopSettings::default();
+    s.detail.nr_color = 25.0;
+    s.red_eye = vec![lightcraft_develop::RedEye { center: Point::new(0.5, 0.5), rx: 0.05, ry: 0.05, darken: 50.0, ..Default::default() }];
+    let req = RenderRequest::fit(400, 400);
+    assert!(lightcraft_pipeline::plan(&src, &info, &s, &req).signed_nr, "the render keeps signed samples");
+    check("red eye, signed ring", &src, &info, &s, &req);
+    // the ring keeps its red inside the eye (12 px out: in the generous disc) on both
+    let plain = DevelopSettings { red_eye: Vec::new(), ..s.clone() };
+    let at = |img: &lightcraft_raster::Rgba8| img.data[200 * 400 + 212];
+    let g = lightcraft_gpu::try_render(&src, &info, &s, &req, None).expect("GPU render without fallback").image;
+    let (cpu, gpu_ring, plain) = (at(&render(&src, &info, &s, &req).image), at(&g), at(&render(&src, &info, &plain, &req).image));
+    assert!(plain[0] > 20, "the ring renders dark red: {plain:?}");
+    assert!(cpu[0] + 4 >= plain[0] && gpu_ring[0] + 4 >= plain[0], "ring kept: cpu {cpu:?}, gpu {gpu_ring:?}, plain {plain:?}");
+}
+
 fn saturated(s: &mut DevelopSettings) {
     typical(s);
     s.color.saturation = 70.0;
