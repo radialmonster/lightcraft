@@ -179,7 +179,8 @@ pub struct SourceInfo {
     /// What the spot area limit measures the photo's spots on: the catalog's size and lens data, so a render leaves
     /// out the spots the catalog's commands count as left out, whatever lens correction the decode found
     /// ([`spots::SpotBasis`]). `None` (a file rendered without a catalog record): the original's size and `lens`.
-    pub spot_basis: Option<spots::SpotBasis>,
+    /// (Shared: it holds a lens profile, and a cached source is charged for its facts.)
+    pub spot_basis: Option<Arc<spots::SpotBasis>>,
 }
 
 impl Default for SourceInfo {

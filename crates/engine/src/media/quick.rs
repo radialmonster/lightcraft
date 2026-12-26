@@ -245,7 +245,7 @@ pub fn source_info(p: &Photo) -> SourceInfo {
     // Procedural demo scenes are scene-referred HDR (like raw files): use the filmic tone map.
     // (They are drawn afresh at every size, so they have no original size.)
     // (the spot area limit is measured on the catalog's facts at every size: `spot_basis`)
-    let spot_basis = Some(spot_basis(p));
+    let spot_basis = Some(std::sync::Arc::new(spot_basis(p)));
     if matches!(p.source, Source::Demo { .. }) {
         return SourceInfo { raw: true, spot_basis, ..Default::default() };
     }
