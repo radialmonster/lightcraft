@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Tab to the photos and move between them with the arrows
+- With a photo in the grid or the photo in Detail reached by Tab, the arrow keys now move to the next or previous
+  photo, as they do when nothing has the keyboard focus. In the grid the focus moves with the selection, so a screen
+  reader reads the photo you moved to. Before, the arrows did nothing there (#5713).
+- The photo in Detail shows a focus ring while it has the keyboard focus.
+- Shift+Tab from a focused photo moves the focus back to the control before it. With nothing focused (after a click on
+  a photo, for example) Shift+Tab still hides all the panels.
+
 ### Move Files to Trash in the app
 - On macOS and other Unix systems, choose **Photo ▸ Move Files to Trash…** or use a photo's grid menu. The app asks
   first, then moves the files and their unshared XMP sidecars in the background. ✕ on the activity row stops after

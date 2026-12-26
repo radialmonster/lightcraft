@@ -468,6 +468,14 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
     if !fullscreen {
         photo.preview_only.as_deref().inspect(|why| preview_only_pill(ui, canvas, why));
     }
+    // Tab reaches the photo: its focus shows, and the arrows then move between photos as with nothing focused (#5713)
+    if resp.has_focus() {
+        super::grid::mark_photo_focus(ui.ctx(), &resp, Some(id));
+        // the arrows are the photos': egui keeps them from moving the focus to the nearest widget
+        let arrows = egui::EventFilter { tab: false, horizontal_arrows: true, vertical_arrows: true, escape: false };
+        ui.memory_mut(|m| m.set_focus_lock_filter(resp.id, arrows));
+        ui.painter().rect_stroke(canvas, 0.0, Stroke::new(2.0, t.focus), StrokeKind::Inside);
+    }
     loupe_context_menu(app, ui, &resp, id);
 }
 

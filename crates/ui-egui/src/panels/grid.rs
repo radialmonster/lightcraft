@@ -1123,6 +1123,7 @@ fn cell(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId, r: Rect, view: 
     if let Some(resp) = &resp {
         crate::widgets::register_response(format!("thumb:{}", id.0), r, resp);
         super::second::thumbnail(app, id, resp);
+        follow_focus(ui.ctx(), resp, id, app.session.active());
     }
     let hovered = resp.as_ref().is_some_and(|resp| resp.hovered());
     let p = ui.painter();
@@ -1151,6 +1152,59 @@ fn cell(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId, r: Rect, view: 
     let badge = crate::thumb::overlay(app, ui, &overlay);
     if let Some(resp) = &resp {
         cell_interaction(app, ui, resp, id, &photo, badge);
+    }
+}
+
+/// The photo surface that had the keyboard focus in the last pass (a grid cell, the Detail view's photo), with the
+/// photo that was active then.
+#[derive(Clone, Copy)]
+struct PhotoFocus {
+    widget: egui::Id,
+    active: Option<PhotoId>,
+}
+
+fn photo_focus_key() -> egui::Id {
+    egui::Id::unique("lc-photo-surface-focus")
+}
+
+/// Records that `response`, a photo surface (a grid cell, the Detail view's photo), has the keyboard focus, with
+/// `active`, the active photo when the focus came to it: [`photos_have_focus`] then holds, so the arrows reach photo
+/// navigation. A surface that keeps the focus keeps the photo it was recorded with, so [`follow_focus`] sees the
+/// active photo change whichever cell is drawn first.
+pub(crate) fn mark_photo_focus(ctx: &egui::Context, response: &egui::Response, active: Option<PhotoId>) {
+    if !response.has_focus() {
+        return;
+    }
+    ctx.data_mut(|d| {
+        if d.get_temp::<PhotoFocus>(photo_focus_key()).is_none_or(|was| was.widget != response.id) {
+            d.insert_temp(photo_focus_key(), PhotoFocus { widget: response.id, active });
+        }
+    });
+}
+
+/// Whether the keyboard focus is on a photo surface (a grid cell, the Detail view's photo): the arrows then move
+/// between photos, as with nothing focused, instead of being kept by the focused control (#5713).
+pub(crate) fn photos_have_focus(ctx: &egui::Context) -> bool {
+    let focused = ctx.memory(|m| m.focused());
+    focused.is_some() && focused == ctx.data(|d| d.get_temp::<PhotoFocus>(photo_focus_key())).map(|f| f.widget)
+}
+
+/// Keeps the keyboard focus with the active photo: while a grid cell has the focus and the active photo changes (an
+/// arrow, Home or End moved it), the active photo's cell takes the focus, so the focus ring, the screen reader and
+/// the next arrow follow the selection. A Tab between cells moves the focus without changing the active photo, so
+/// it stays where Tab put it.
+fn follow_focus(ctx: &egui::Context, response: &egui::Response, id: PhotoId, active: Option<PhotoId>) {
+    if response.has_focus() {
+        mark_photo_focus(ctx, response, active);
+        return;
+    }
+    if active != Some(id) || !photos_have_focus(ctx) {
+        return;
+    }
+    let Some(was) = ctx.data(|d| d.get_temp::<PhotoFocus>(photo_focus_key())) else { return };
+    if was.active != active {
+        response.request_focus();
+        ctx.data_mut(|d| d.insert_temp(photo_focus_key(), PhotoFocus { widget: response.id, active }));
     }
 }
 
