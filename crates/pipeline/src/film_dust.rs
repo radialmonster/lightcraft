@@ -439,7 +439,8 @@ impl Dsu {
 enum Reject {
     Weak,
     Shape,
-    Edge,
+    /// With the stroke, when it is one: scene structure a family of parallel strokes may count.
+    Edge(Option<Finding>),
     Colored,
     Glow,
     Soft,
@@ -842,13 +843,13 @@ fn analyze(scan: &Scan<'_>, comp: &[Cand], th: &Thresholds) -> Result<Finding, R
         let smooth = e.activity <= (0.4 * e.depth).max(8.0 * sf);
         // (a speck inside busy structure is a highlight or a detail of the scene)
         if e.activity > 1.0 * e.depth.max(8.0 * sf) {
-            return Err(Reject::Edge);
+            return Err(Reject::Edge(None));
         }
         if !smooth && rise > th.rise.max(0.8 * r0) {
             return Err(Reject::Soft);
         }
         if e.flat < 0.62 || e.asym > 0.4 * e.depth + 2.0 * sf {
-            return Err(Reject::Edge);
+            return Err(Reject::Edge(None));
         }
         if !channels_neutral(scan, &e) {
             return Err(Reject::Colored);
@@ -928,7 +929,8 @@ fn analyze(scan: &Scan<'_>, comp: &[Cand], th: &Thresholds) -> Result<Finding, R
     }
     // (a line in a busy scene is a wire, a frame or a fold; a hair lies on a calm surround)
     if e.activity > (0.7 * e.depth).max(8.0 * sf) || e.flat < 0.85 || e.asym > 0.25 * e.depth + 2.0 * sf {
-        return Err(Reject::Edge);
+        let kind = if scratch { Kind::Scratch } else { Kind::Fiber };
+        return Err(Reject::Edge(Some(Finding { kind, points: pts, radius: (w / 2.0).max(0.7), strength: 0.0 })));
     }
     if !channels_neutral(scan, &e) {
         return Err(Reject::Colored);
@@ -1046,13 +1048,16 @@ pub fn detect_where(
     }
     let refused = refused_marks(groups.iter().zip(&results).filter(|(_, r)| r.is_err()).flat_map(|(g, _)| g));
     let refused: Vec<(f32, f32, f32)> = refused.collect();
-    let mut findings = Vec::new();
+    let (mut findings, mut scene) = (Vec::new(), Vec::new());
     for r in results {
         match r {
             Ok(f) => findings.push(f),
             Err(Reject::Weak) => skipped.weak += 1,
             Err(Reject::Shape) => skipped.shape += 1,
-            Err(Reject::Edge) => skipped.edge += 1,
+            Err(Reject::Edge(stroke)) => {
+                skipped.edge += 1;
+                scene.extend(stroke);
+            }
             Err(Reject::Colored) => skipped.colored += 1,
             Err(Reject::Glow) => skipped.glow += 1,
             Err(Reject::Soft) => skipped.soft += 1,
@@ -1061,7 +1066,7 @@ pub fn detect_where(
     }
     findings.sort_by(|a, b| b.strength.total_cmp(&a.strength));
     drop_repeats(&mut findings);
-    let families = drop_parallel_families(&mut findings, &mut skipped, cancel);
+    let families = drop_parallel_families(&mut findings, &scene, &mut skipped, cancel);
     let families = families.iter().flat_map(|f| f.points.iter().map(|q| (q.0, q.1, f.radius)));
     let refused = Discs::new(refused.into_iter().chain(families));
     let (findings, avoid, capped) = select(findings, opts.max_findings, cancel, accept);
@@ -1142,47 +1147,74 @@ fn drop_repeats(findings: &mut Vec<Finding>) {
     findings.retain(|f| seen.insert((f.radius.to_bits(), f.points.iter().map(|p| (p.0.to_bits(), p.1.to_bits())).collect())));
 }
 
-/// Strokes with four or more neighbors of nearly the same direction close by (railings, lines of
-/// text, grids) belong to the scene. Returns those taken out of `findings`.
-fn drop_parallel_families(findings: &mut Vec<Finding>, skipped: &mut Skipped, cancel: &AtomicBool) -> Vec<Finding> {
+/// Strokes with four or more neighbors of nearly the same direction close by, two of them beside it
+/// (railings, lines of text, grids, blinds), belong to the scene. Neighbors are the other findings and
+/// the `scene` strokes refused as structure, such as the inner slats of a blind. Returns those taken
+/// out of `findings`.
+///
+/// A neighbor is beside a stroke when it lies level with it and more than two widths off its line:
+/// the pieces of one broken scratch or hair lie along it, within half a width of its line, while the
+/// members of a family the detector sees (rails, slats, rows of marks) lie five widths apart or more.
+/// Pieces along the line count toward the four, but they make no family alone, nor with one line
+/// beside them, such as a second scratch.
+fn drop_parallel_families(findings: &mut Vec<Finding>, scene: &[Finding], skipped: &mut Skipped, cancel: &AtomicBool) -> Vec<Finding> {
     // how close: 40 widths, and at least 80 pixels, the side of a bucket. A stroke reads the buckets in its own reach and
-    // stops at the fourth neighbor, so the work follows the area the strokes cover, not the square of their number
+    // stops once it has a family, so the work follows the area the strokes cover, not the square of their number
     const BUCKET: f32 = 80.0;
     let reach = |radius: f32| BUCKET * radius.max(1.0);
     let bucket = |m: (f32, f32)| ((m.0 / BUCKET) as i32, (m.1 / BUCKET) as i32);
-    // the middle and the direction of each stroke
-    let info: Vec<Option<((f32, f32), f32)>> = findings
+    // the middle, the direction and half the length of each stroke, the scene's after the findings
+    let strokes: Vec<&Finding> = findings.iter().chain(scene).collect();
+    let info: Vec<Option<((f32, f32), f32, f32)>> = strokes
         .iter()
         .map(|f| {
             if f.kind == Kind::Speck || f.points.len() < 2 {
                 return None;
             }
             let (a, b) = (f.points[0], f.points[f.points.len() - 1]);
-            Some(((0.5 * (a.0 + b.0), 0.5 * (a.1 + b.1)), (b.1 - a.1).atan2(b.0 - a.0).rem_euclid(std::f32::consts::PI)))
+            let ang = (b.1 - a.1).atan2(b.0 - a.0).rem_euclid(std::f32::consts::PI);
+            Some(((0.5 * (a.0 + b.0), 0.5 * (a.1 + b.1)), ang, 0.5 * (b.0 - a.0).hypot(b.1 - a.1)))
         })
         .collect();
     let mut grid: HashMap<(i32, i32), Vec<usize>> = HashMap::new();
     for (i, o) in info.iter().enumerate() {
-        if let Some((m, _)) = o {
+        if let Some((m, ..)) = o {
             grid.entry(bucket(*m)).or_default().push(i);
         }
     }
     let in_family = |i: usize| {
-        let Some((m, ang)) = info[i] else { return false };
+        let Some((m, ang, half)) = info[i] else { return false };
         if cancel.load(Ordering::Relaxed) {
             return false;
         }
-        let reach = reach(findings[i].radius);
-        let near = |j: &&usize| {
-            info[**j].is_some_and(|(m2, ang2)| {
-                let d = (ang - ang2).abs();
-                let d = d.min(std::f32::consts::PI - d);
-                **j != i && (m.0 - m2.0).hypot(m.1 - m2.1) <= reach && d < 15f32.to_radians()
-            })
+        let radius = findings[i].radius;
+        let reach = reach(radius);
+        // `Some(beside)` for a neighbor
+        let neighbor = |j: usize| {
+            let (m2, ang2, half2) = info[j]?;
+            let d = (ang - ang2).abs();
+            let d = d.min(std::f32::consts::PI - d);
+            let (dx, dy) = (m2.0 - m.0, m2.1 - m.1);
+            if j == i || dx.hypot(dy) > reach || d >= 15f32.to_radians() {
+                return None;
+            }
+            // off the stroke's line, and level with it rather than further along
+            let (across, along) = ((dy * ang.cos() - dx * ang.sin()).abs(), (dx * ang.cos() + dy * ang.sin()).abs());
+            Some(across > 4.0 * radius.max(strokes[j].radius) && along <= half + half2)
         };
         let (n, (cx, cy)) = ((reach / BUCKET).ceil() as i32, bucket(m));
         let cells = (-n..=n).flat_map(|dy| (-n..=n).map(move |dx| (cx + dx, cy + dy)));
-        cells.filter_map(|c| grid.get(&c)).flatten().filter(near).nth(3).is_some()
+        let (mut all, mut beside) = (0usize, 0usize);
+        for j in cells.filter_map(|c| grid.get(&c)).flatten() {
+            if let Some(b) = neighbor(*j) {
+                all += 1;
+                beside += usize::from(b);
+                if all >= 4 && beside >= 2 {
+                    return true;
+                }
+            }
+        }
+        false
     };
     let family: Vec<bool> = (0..findings.len()).into_par_iter().map(in_family).collect();
     let (dropped, kept): (Vec<_>, Vec<_>) = std::mem::take(findings).into_iter().zip(family).partition(|(_, family)| *family);
@@ -1629,6 +1661,52 @@ mod tests {
             paint(&mut img, line(vec![(x, 70.0), (x + 6.0, 220.0)], 1.0), 0.5, ALL);
         }
         assert_eq!(found_near(&img, &|f| f.points[0].1 > 60.0), 0, "a railing");
+        // blinds: slats, each cut into pieces along its length by the cords (at the closer spacing the inner slats are
+        // refused as structure, and the outer ones are left with them as neighbors)
+        for apart in [22.0f32, 26.0] {
+            let mut img = grain(15);
+            paint(&mut img, disc(speck.0, speck.1, 3.0), 0.6, ALL);
+            for k in 0..6 {
+                let y = 80.0 + apart * k as f32;
+                for c in 0..6 {
+                    let x = 70.0 + 38.0 * c as f32;
+                    paint(&mut img, line(vec![(x, y), (x + 28.0, y + 1.0)], 1.0), 0.5, ALL);
+                }
+            }
+            assert_eq!(found_near(&img, &|f| f.points[0].1 > 60.0), 0, "blinds {apart} apart");
+        }
+        // a weave: short strokes in rows, every other row shifted
+        let mut img = grain(16);
+        paint(&mut img, disc(speck.0, speck.1, 3.0), 0.6, ALL);
+        for row in 0..6 {
+            for c in 0..7 {
+                let (x, y) = (80.0 + 30.0 * c as f32 + 15.0 * (row % 2) as f32, 90.0 + 15.0 * row as f32);
+                paint(&mut img, line(vec![(x, y), (x + 18.0, y)], 1.0), 0.5, ALL);
+            }
+        }
+        assert_eq!(found_near(&img, &|f| f.points[0].1 > 60.0), 0, "a weave");
+    }
+
+    /// A scratch broken into many pieces is found along its whole length, the middle pieces too: the
+    /// pieces of one line are no family of parallel strokes.
+    #[test]
+    fn a_broken_scratch_keeps_its_middle_pieces() {
+        let mut img = grain(17);
+        let (a, b) = ((20.0f32, 110.0f32), (300.0f32, 135.0f32));
+        let at = |t: f32| (a.0 + t * (b.0 - a.0), a.1 + t * (b.1 - a.1));
+        // eight dashes with gaps between them, each closer to the next than a family's reach
+        let n = 8;
+        let dashes: Vec<(f32, f32)> = (0..n).map(|k| ((k as f32 + 0.2) / n as f32, (k as f32 + 0.8) / n as f32)).collect();
+        for (t0, t1) in &dashes {
+            paint(&mut img, line(vec![at(*t0), at(*t1)], 1.0), 0.5, ALL);
+        }
+        let found = run(&img, 50.0);
+        assert_eq!(found.skipped.parallel, 0, "{found:?}");
+        for (k, (t0, t1)) in dashes.iter().enumerate() {
+            let q = at(0.5 * (t0 + t1));
+            let on = found.findings.iter().any(|f| f.kind != Kind::Speck && dist_to(&f.points, q.0, q.1) < 3.0);
+            assert!(on, "dash {k} at {q:?}: {found:?}");
+        }
     }
 
     /// A higher sensitivity finds everything a lower one does.
@@ -1818,9 +1896,35 @@ mod tests {
             let far = (0..others).map(|i| stroke(1_000.0 + 200.0 * (i % 200) as f32, 1_000.0 + 200.0 * (i / 200) as f32, 1.5));
             let mut all: Vec<Finding> = far.chain(near.iter().cloned()).collect();
             let mut skipped = Skipped::default();
-            drop_parallel_families(&mut all, &mut skipped, &AtomicBool::new(false));
+            drop_parallel_families(&mut all, &[], &mut skipped, &AtomicBool::new(false));
             assert_eq!((all.len(), skipped.parallel), (others + 1, 6), "{others} others");
         }
+    }
+
+    /// The pieces of one line, a little off it, are no family, nor are those of two lines side by side; the same strokes
+    /// side by side are, and so are the pieces of the outer slat of a blind with two slats beside it.
+    #[test]
+    fn pieces_along_a_line_are_no_family() {
+        let stroke = |x: f32, y: f32| Finding { kind: Kind::Scratch, points: vec![(x, y), (x + 24.0, y + 2.0)], radius: 1.0, strength: 2.0 };
+        let wobble = [0.5f32, -0.5, 0.3, -0.4, 0.5, -0.2, 0.4, -0.5];
+        // `rows` lines, `apart` pixels apart, each cut into eight pieces
+        let broken = |rows: usize, apart: f32| -> Vec<Finding> {
+            (0..rows)
+                .flat_map(|r| {
+                    wobble.iter().enumerate().map(move |(k, d)| stroke(100.0 + 30.0 * k as f32, 100.0 + apart * r as f32 + 2.5 * k as f32 + d))
+                })
+                .collect()
+        };
+        let dropped = |strokes: Vec<Finding>| {
+            let (mut all, mut skipped) = (strokes, Skipped::default());
+            drop_parallel_families(&mut all, &[], &mut skipped, &AtomicBool::new(false));
+            skipped.parallel
+        };
+        assert_eq!(dropped(broken(1, 0.0)), 0, "one broken line");
+        assert_eq!(dropped(broken(2, 20.0)), 0, "two broken lines side by side");
+        assert_eq!(dropped(broken(3, 20.0)), 24, "three: the slats of a blind");
+        let side_by_side: Vec<Finding> = wobble.iter().enumerate().map(|(k, d)| stroke(100.0 + d, 100.0 + 10.0 * k as f32)).collect();
+        assert_eq!(dropped(side_by_side), wobble.len(), "strokes side by side");
     }
 
     /// Two candidates that settle on one mark are one finding, the stronger; a mark beside it or of another size stays.

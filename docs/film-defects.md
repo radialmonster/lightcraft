@@ -23,7 +23,10 @@ while the image is dye density with its own color. Its edges are sharp and it si
    defect's (the 20 to 80 % rise of its cross profile; a speck on a smooth surround may have a soft
    edge), when the surround farther out is brighter (the halo of a star or a highlight), when it lies
    in busy structure (the spread of the surround, for a speck and for the sides of a stroke), or when four
-   or more strokes of nearly the same direction lie close by (railings, text). Strokes are at most
+   or more strokes of nearly the same direction lie close by, two of them beside it (railings, text, blinds).
+   Beside means level with the stroke and more than two widths off its line: the pieces of one broken
+   scratch lie along it and do not make a family, nor do two broken scratches side by side, while strokes
+   refused as structure (such as the inner slats of a blind) count as neighbors. Strokes are at most
    0.05 mm wide, need 1.5 times the depth of a speck and cleaner flanks, and a straight one longer than
    2 mm has to run along the strip (within 6 degrees of the scan's long side, the way film scratches
    run), because longer straight lines in other directions are wires, rails and edges.
