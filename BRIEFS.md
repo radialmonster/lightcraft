@@ -541,3 +541,21 @@ Pull request #6942, next step, as FIX.md says (neighbour list and half-right-fix
 Then repeat the regression pass over the whole diff (FIX.md step on changed conditions); the list goes in the report.
 Run the memory, heic, binned, reduced, admit, opcode and merge tests of the engine (with the heif feature), the codecs, raster, raw and sysmem lib tests, fmt, clippy -D warnings, the wasm check.
 Report: reply lines for any thread whose text changes, one REVIEW line, exact sentences for the PR body, checks run and not run.
+
+## 5582-d3
+Pull request #5582, next step, as FIX.md says (neighbour list and half-right-fix tests included). Exception to the header: new branch claude/5582-d3 = claude/5582-d2 (e9bf770b7) plus ONE commit (run the tests before the first push so one commit is enough); no merge of main. Report claude/report-5582-d3. Read claude/report-5582-d2r-review.
+1. Its finding 1: from_stroke alone doesn't count as format-35 content (it changes nothing that renders); inverted_prefixes, accumulate and joins_previous stay. Check first what an older build does with such a mask after it drops the flag, and say it. Adjust the format table, docs/catalog-persistence.md and the format test; test that a paint stroke on an uninverted shape mask still appends in a library whose upgrade snapshot can't be written, and that one with a boundary doesn't.
+2. Its finding 2: a preset mask is skipped by main's rule for the whole-mask invert; only inverted_prefixes are compared on top. Test both.
+3. "Inverted above": follow the repository's way for new interface strings (see how other recent changes add one); if translations live in craft-i18n, a follow-up line only.
+Then look once more over the whole diff for any other case where masks people already have behave differently from main, and list it.
+Run the catalog format and journal tests, the presets and masks tests of develop and engine, fmt, clippy -D warnings, the wasm check.
+Report: one REVIEW line, exact sentences for the PR body and What's New if they change, checks run and not run.
+
+## 7012-d6
+Pull request #7012, next step, as FIX.md says (neighbour list and half-right-fix tests included). Exception to the header: new branch claude/7012-d6 = claude/7012-d5 (bcf1d14fd) plus ONE commit (run the tests before the first push so one commit is enough); no merge of main. Report claude/report-7012-d6. Read claude/report-7012-d5r-review and claude/report-7012-d5-review.
+1. The finding: an identity match decides only when the note at that folder agrees or says nothing usable (missing, unreadable, without a token). A readable note naming another process, or a token this process doesn't hold, answers with that note, as main does. Go through every pair of identity (same, other, unknown) and note (ours, another process's, stale, copied, missing) in a table in the report, with the answer and why, and test each pair. Stale notes beside a lock this process really holds (its own note couldn't be written) must still be told as this process: say how you tell that case from the shared-number case, and prefer the answer that names the other program only when that is certain.
+2. The doc sentence that a held file's number is no other file's: true wording (another volume, FAT and exFAT on macOS). No copied text from other projects.
+3. The nits of both reviews: no error-level log with a backtrace where this process keeps the lock by design (a trash move that isn't finished, a closed library), and wording true there too; the CLI's advice about other clients left out for this process's own lock if it is a small change; the assertion for a note with this pid from another host.
+Then list once more every open, switch, close or probe whose answer differs from main.
+Run the catalog lib tests, the engine library tests, tests::launch_library, tests::switch_library and tests::library_problem of ui-egui, fmt, clippy -D warnings, the wasm check.
+Report: corrected reply lines for any thread whose text changes, one REVIEW line, exact sentences for the PR body, checks run and not run.
