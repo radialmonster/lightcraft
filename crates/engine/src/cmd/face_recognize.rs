@@ -754,6 +754,10 @@ mod imp {
         };
         s.faces.retry_at = None;
         let (embedded, _) = collect(s);
+        // a cache refused for want of memory is loaded once there is room, also when no new face waits to be saved
+        if s.faces.index.retry_failed_load() {
+            s.faces.last_save_error = None;
+        }
         if (s.faces.index.has_unsaved() || s.faces.scanned.has_unsaved()) && s.faces.saved_at.is_none_or(|t| t.elapsed() >= SAVE_EVERY) {
             match s.faces.index.save() {
                 Ok(()) => s.faces.last_save_error = None,

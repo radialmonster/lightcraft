@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### A face cache too big for the free memory waits instead of starting over
+- When the face cache was too big to load into the memory that was free, the scan read every face again into that
+  same memory, and could never save what it read (#6020). Now the faces the cache already has are left alone while it
+  waits, and it loads by itself once there is room, also when no new face has been read.
+
 ### Move Files to Trash in the app
 - On macOS and other Unix systems, choose **Photo ▸ Move Files to Trash…** or use a photo's grid menu. The app asks
   first, then moves the files and their unshared XMP sidecars in the background. ✕ on the activity row stops after

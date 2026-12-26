@@ -9,7 +9,9 @@
 //! with a damaged header is simply ignored and rebuilt. A file that cannot be opened or read, is over the size cap
 //! ([`MAX_FILE`]) or would not fit in the memory that is free (in [`UNKNOWN_MEMORY_LIMIT`] where the system does not
 //! say) is a failed load instead: it is left as it is, nothing is written over it (the session's new faces stay in
-//! memory and the load is tried again from time to time), and saving also refuses to grow it past the cap.
+//! memory and the load is tried again from time to time, also when there is nothing new to save), and saving also refuses
+//! to grow it past the cap. A file refused for the memory it needs still has its faces' keys read (far smaller than their
+//! numbers), so those faces are not embedded again into the memory that was short while it waits.
 //! Embeddings are kept out of the catalog on purpose: they are large, rebuildable, and not comparable between models.
 //!
 //! Each face also keeps the box to cut its picture from (its "view"): the detector's box when the detector found the same
@@ -38,6 +40,9 @@ const MAX_FILE: u64 = 16 << 30;
 /// Memory one face costs beyond its numbers: the table's slot (key and entry, with spare slots), the `Arc` counts and the
 /// allocator's rounding.
 const ENTRY_OVERHEAD: u64 = 144;
+/// Memory one face of a cache too big to load costs when only its key is held ([`Index::held`]): the key and its slot in
+/// the set, with spare slots, so a cache whose faces don't fit can still say which faces it has.
+const KEY_COST: u64 = 64;
 /// The memory a cache may take when the system does not say how much is free: half of the 8 GB that the merge assumes
 /// for a computer whose memory it cannot read ([`crate::merge`]), so a cache that big is still refused rather than
 /// loaded without any bound.
@@ -115,6 +120,9 @@ pub(crate) struct Index {
     retry_load_at: Option<web_time::Instant>,
     /// Photos forgotten while the load had failed: dropped again from what a later load brings in.
     forgotten: std::collections::HashSet<u64>,
+    /// The faces a cache too big for the free memory holds (only their keys), while its load has failed: they are not
+    /// embedded again, so the scan does not fill the memory that was short, and they come with the load once it fits.
+    held: std::collections::HashSet<Key>,
     /// The size cap, when a test lowers it.
     #[cfg(test)]
     max_file: Option<u64>,
@@ -164,7 +172,7 @@ impl Index {
     /// Whether this face still has to be embedded.
     pub fn needs(&self, photo: u64, rect: &Rect) -> bool {
         let key = (photo, region_key(rect));
-        !self.entries.contains_key(&key) && !self.skipped.contains(&key)
+        !self.entries.contains_key(&key) && !self.skipped.contains(&key) && !self.held.contains(&key)
     }
 
     pub fn skip(&mut self, photo: u64, rect: &Rect) {
@@ -193,6 +201,7 @@ impl Index {
             !dropped
         });
         self.skipped.retain(|k| !photos.contains(&k.0));
+        self.held.retain(|k| !photos.contains(&k.0));
         if self.load_failed {
             self.forgotten.extend(photos);
         }
@@ -241,6 +250,7 @@ impl Index {
         self.load_failed = false;
         self.retry_load_at = None;
         self.forgotten.clear();
+        self.held.clear();
         if let Some(p) = self.path.clone() {
             // a cache written for another model (or another hash of this one) is moved aside, not
             // overwritten, so switching never destroys the embeddings already made. The header is read
@@ -366,6 +376,7 @@ impl Index {
     /// The load failed: nothing of the file is kept, and saving leaves it alone until a later load succeeds.
     fn fail_load(&mut self) {
         self.entries.clear();
+        self.held.clear();
         self.file_matches = false;
         self.rewrite = false;
         self.load_failed = true;
@@ -431,8 +442,10 @@ impl Index {
             true
         };
         let live = faces - faces / OUTDATED_SHARE;
+        let start = 7 + tag_len as u64 + 4;
         if too_big(live) {
             self.fail_load();
+            self.hold(&mut reader, path, start, faces, record, free);
             return;
         }
         if let Err(e) = self.entries.try_reserve(usize::try_from(live).unwrap_or(usize::MAX)) {
@@ -443,54 +456,112 @@ impl Index {
         // read from the last record to the first: the last one of a face is the one that counts, so an outdated record is
         // known for one before it takes any memory
         let mut dropped = std::collections::HashSet::new();
-        let start = 7 + tag_len as u64 + 4;
-        let per_block = (READ_BLOCK / record).max(1);
-        let mut block = vec![0u8; per_block * record];
-        let mut left = faces;
-        while left > 0 {
-            let n = left.min(per_block as u64);
-            left -= n;
-            let block = &mut block[..n as usize * record];
-            if let Err(e) = reader.seek(std::io::SeekFrom::Start(start + left * record as u64)).and_then(|_| reader.read_exact(block)) {
-                log::warn!("could not read face embeddings cache {}: {e}", path.display());
+        enum Stop {
+            Memory,
+            Exhausted(std::collections::TryReserveError),
+        }
+        let mut stop = None;
+        let read = read_back(&mut reader, start, faces, record, |key, view, rec| {
+            if self.entries.contains_key(&key) || dropped.contains(&key) {
+                return true;
+            }
+            let numbers = || rec[40..].as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c));
+            // (a damaged record says nothing of an earlier one)
+            if !numbers().all(f32::is_finite) {
+                return true;
+            }
+            if is_drop(numbers()) {
+                dropped.insert(key);
+                return true;
+            }
+            if self.entries.len() as u64 >= live && too_big(self.entries.len() as u64 + 1) {
+                stop = Some(Stop::Memory);
+                return false;
+            }
+            if let Err(e) = self.entries.try_reserve(1) {
+                stop = Some(Stop::Exhausted(e));
+                return false;
+            }
+            // one allocation, straight from the record's bytes
+            self.entries.insert(key, (numbers().collect(), view));
+            true
+        });
+        drop(dropped);
+        if let Err(e) = read {
+            log::warn!("could not read face embeddings cache {}: {e}", path.display());
+            self.fail_load();
+            return;
+        }
+        match stop {
+            Some(Stop::Memory) => {
+                self.fail_load();
+                self.hold(&mut reader, path, start, faces, record, free);
+                return;
+            }
+            Some(Stop::Exhausted(e)) => {
+                log::warn!("face embeddings cache {} exhausted memory: {e}", path.display());
                 self.fail_load();
                 return;
             }
-            for rec in block.rchunks_exact(record) {
-                let photo = u64::from_le_bytes([rec[0], rec[1], rec[2], rec[3], rec[4], rec[5], rec[6], rec[7]]);
-                let int = |at: usize| i32::from_le_bytes([rec[at], rec[at + 1], rec[at + 2], rec[at + 3]]);
-                let key = (photo, [int(8), int(12), int(16), int(20)]);
-                let view = [int(24), int(28), int(32), int(36)];
-                if self.entries.contains_key(&key) || dropped.contains(&key) {
-                    continue;
-                }
-                let numbers = || rec[40..].as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c));
-                // (a damaged record says nothing of an earlier one)
-                if !numbers().all(f32::is_finite) {
-                    continue;
-                }
-                if is_drop(numbers()) {
-                    dropped.insert(key);
-                    continue;
-                }
-                if self.entries.len() as u64 >= live && too_big(self.entries.len() as u64 + 1) {
-                    self.fail_load();
-                    return;
-                }
-                if let Err(e) = self.entries.try_reserve(1) {
-                    log::warn!("face embeddings cache {} exhausted memory: {e}", path.display());
-                    self.fail_load();
-                    return;
-                }
-                // one allocation, straight from the record's bytes
-                self.entries.insert(key, (numbers().collect(), view));
-            }
+            None => {}
         }
         self.file_matches = true;
         self.file_records = faces;
         // a half-written last record (a crash while appending): written fresh at the next save, so later records are not
         // appended after it and shifted
         self.rewrite = !remaining.is_multiple_of(record as u64);
+    }
+
+    /// After a load refused for the memory it needs: remember which faces the cache holds (their keys only, when even those
+    /// fit in the memory `free`), so they are not embedded again while it cannot be loaded.
+    fn hold<R: Read + Seek>(&mut self, reader: &mut R, path: &Path, start: u64, faces: u64, record: usize, free: Option<u64>) {
+        if !fits_in_memory(faces.saturating_mul(KEY_COST), free) {
+            log::warn!("face embeddings cache {} has too many faces to remember which they are; they are embedded again", path.display());
+            return;
+        }
+        let mut held = std::collections::HashSet::new();
+        let mut dropped = std::collections::HashSet::new();
+        let mut exhausted = false;
+        let read = read_back(reader, start, faces, record, |key, _, rec| {
+            if held.contains(&key) || dropped.contains(&key) {
+                return true;
+            }
+            let numbers = || rec[40..].as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c));
+            if !numbers().all(f32::is_finite) {
+                return true;
+            }
+            let set = if is_drop(numbers()) { &mut dropped } else { &mut held };
+            if set.try_reserve(1).is_err() {
+                exhausted = true;
+                return false;
+            }
+            set.insert(key);
+            true
+        });
+        match read {
+            Ok(()) if !exhausted => {
+                log::info!("face embeddings cache {}: its {} faces are not embedded again until it can be loaded", path.display(), held.len());
+                self.held = held;
+            }
+            Ok(()) => log::warn!("face embeddings cache {}: no memory to remember which faces it has", path.display()),
+            Err(e) => log::warn!("could not read face embeddings cache {}: {e}", path.display()),
+        }
+    }
+
+    /// Whether a failed load may be tried again now ([`Self::retry_failed_load`]).
+    pub fn load_due(&self) -> bool {
+        self.load_failed && self.retry_load_at.is_none_or(|t| web_time::Instant::now() >= t)
+    }
+
+    /// Try a failed load again once its time has come, also when there is nothing to save (the faces it holds are not
+    /// embedded meanwhile, so no save would come to try it). Returns whether the cache is loaded now.
+    pub fn retry_failed_load(&mut self) -> bool {
+        let Some(path) = self.path.clone() else { return false };
+        if self.archival_blocked || !self.load_due() {
+            return false;
+        }
+        self.retry_load(&path);
+        !self.load_failed
     }
 
     /// After a failed load, once its retry time has come: load the cache again, keeping this session's faces on top of
@@ -608,6 +679,37 @@ impl Drop for Index {
     fn drop(&mut self) {
         let _ = self.save();
     }
+}
+
+/// Read the `faces` records of `record` bytes from `start` on, from the last to the first, giving `f` each one's key,
+/// view box and bytes; `f` returns false to stop. An I/O error is returned.
+fn read_back<R: Read + Seek>(
+    reader: &mut R,
+    start: u64,
+    faces: u64,
+    record: usize,
+    mut f: impl FnMut(Key, [i32; 4], &[u8]) -> bool,
+) -> std::io::Result<()> {
+    let per_block = (READ_BLOCK / record).max(1);
+    let mut block = vec![0u8; per_block * record];
+    let mut left = faces;
+    while left > 0 {
+        let n = left.min(per_block as u64);
+        left -= n;
+        let block = &mut block[..n as usize * record];
+        reader.seek(std::io::SeekFrom::Start(start + left * record as u64))?;
+        reader.read_exact(block)?;
+        for rec in block.rchunks_exact(record) {
+            let photo = u64::from_le_bytes([rec[0], rec[1], rec[2], rec[3], rec[4], rec[5], rec[6], rec[7]]);
+            let int = |at: usize| i32::from_le_bytes([rec[at], rec[at + 1], rec[at + 2], rec[at + 3]]);
+            let key = (photo, [int(8), int(12), int(16), int(20)]);
+            let view = [int(24), int(28), int(32), int(36)];
+            if !f(key, view, rec) {
+                return Ok(());
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The file at `path` to append to. `None` when a fresh write must take its place: it is gone or can't be written to, or
@@ -1435,6 +1537,37 @@ mod tests {
         unknown.free_memory = Some(None);
         unknown.reset("m@abc", 2, Some(path));
         assert_eq!(unknown.len(), 4);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A cache refused for the memory it needs still says which faces it has: they are not embedded again into the memory
+    /// that was short, a dropped face is, and once there is room the cache loads without anything new to save.
+    #[test]
+    fn faces_of_a_cache_refused_for_memory_are_not_embedded_again_and_load_later() {
+        let dir = scratch("held");
+        let (path, bytes) = small_cache(&dir, 4);
+        let mut tight = Index::default();
+        // too little for the faces, enough for their keys
+        tight.free_memory = Some(Some(4 * KEY_COST));
+        tight.reset("m@abc", 2, Some(path.clone()));
+        assert!(tight.load_failed && tight.len() == 0);
+        assert!(!tight.needs(0, &rect(0.1)) && !tight.needs(3, &rect(0.1)), "the cache's faces are not embedded again");
+        assert!(tight.needs(9, &rect(0.1)) && tight.needs(0, &rect(0.5)), "faces it lacks still are");
+        tight.forget_photo(2);
+        assert!(tight.needs(2, &rect(0.1)), "a forgotten photo's faces are embedded again");
+        assert!(!tight.retry_failed_load(), "the retry waits for its time");
+        // memory comes free; no new face has to be saved for the cache to load
+        tight.free_memory = Some(Some(1 << 20));
+        tight.retry_load_at = Some(web_time::Instant::now());
+        assert!(tight.retry_failed_load());
+        assert!(!tight.load_failed && tight.len() == 3, "photos 0, 1 and 3");
+        assert!(!tight.needs(0, &rect(0.1)) && tight.needs(2, &rect(0.1)));
+        assert_eq!(std::fs::read(&path).unwrap(), bytes, "nothing was written over while it could not load");
+        // where even the keys do not fit, nothing is held, as before
+        let mut tighter = Index::default();
+        tighter.free_memory = Some(Some(KEY_COST));
+        tighter.reset("m@abc", 2, Some(path));
+        assert!(tighter.load_failed && tighter.needs(0, &rect(0.1)));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
