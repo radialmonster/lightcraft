@@ -19,5 +19,5 @@ Checks run (RUST_TEST_THREADS=2):
 - cargo fmt --all --check: clean. No CRLF, no scratch files, no other vendors' names in the diff or commit message.
 - lightcraft-pipeline lib tests filtered "spots" "upright": 78 passed, 1 ignored.
 - Reverted the plan_with fix (measure on resolved settings): tests_geometry::spots_left_out_under_an_unsolved_upright_are_those_the_catalog_counts fails (assertion at tests_geometry.rs:509, 1200x800). Restored.
-- lightcraft-engine lib tests filtered film_defects/spot/dust: still compiling at the deadline; see a follow-up commit on this branch for the result.
+- lightcraft-engine lib tests filtered film_defects/spot/dust: NOT RUN, the build was stopped at its time limit before any test ran.
 Not run: clippy -D warnings --all-targets (time), wasm check, full pipeline/engine suites, ui-egui tests (not touched), revert run of the two engine tests (the c2 report says the coverage test fails reverted with duplicate 1; not re-verified here), cargo xtask ci, macOS/Windows.
