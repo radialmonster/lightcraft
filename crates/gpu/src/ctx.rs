@@ -27,10 +27,16 @@ const MODULES: &[Module] = &[
         ],
         entries: &["main"],
     },
+    Module { src: include_str!("wgsl/pack_u16.wgsl"), bindings: &[("marked", false, "u32"), ("dst", true, "u32")], entries: &["pack_u16"] },
     Module {
         src: include_str!("wgsl/blur.wgsl"),
         bindings: &[("src", false, "f32"), ("dst", true, "f32")],
         entries: &["box_h", "box_v", "minmax", "median_h", "median_v", "transpose"],
+    },
+    Module {
+        src: include_str!("wgsl/lens_blur.wgsl"),
+        bindings: &[("src", true, "f32"), ("coc", false, "f32"), ("cells", true, "vec4<f32>"), ("blurred", true, "f32")],
+        entries: &["lens_gather", "lens_gather_group", "lens_disc", "lens_compose"],
     },
     Module {
         src: include_str!("wgsl/gauss.wgsl"),
@@ -56,6 +62,10 @@ const MODULES: &[Module] = &[
             "clamp_rgb_k",
             "nr_lum",
             "chroma_k",
+            "lum_pos_k",
+            "chroma_weigh_k",
+            "chroma_weight_k",
+            "chroma_unweigh_k",
             "nr_col",
             "subsample",
             "redeye_k",
@@ -98,14 +108,24 @@ const MODULES: &[Module] = &[
     },
     Module { src: include_str!("wgsl/hist.wgsl"), bindings: &[("px", false, "u32"), ("bins", true, "atomic<u32>")], entries: &["histogram"] },
     Module {
+        src: concat!(include_str!("wgsl/hist.wgsl"), include_str!("wgsl/profile_hist.wgsl")),
+        bindings: &[("px", false, "u32"), ("bins", true, "atomic<u32>"), ("srgb", false, "f32")],
+        entries: &["profile_histogram"],
+    },
+    Module {
         src: include_str!("wgsl/mask.wgsl"),
         bindings: &[("img", false, "f32"), ("log_l", false, "f32"), ("aux", false, "f32"), ("c", true, "f32"), ("alpha", true, "f32")],
-        entries: &["shape", "combine", "finalize"],
+        entries: &["shape", "shape_pressure", "combine", "finalize"],
     },
     Module {
         src: include_str!("wgsl/present.wgsl"),
         bindings: &[("px", false, "u32"), ("dst", true, "u32"), ("count", true, "atomic<u32>")],
         entries: &["unwritten", "pad_rows"],
+    },
+    Module {
+        src: include_str!("wgsl/correct_rows.wgsl"),
+        bindings: &[("px", false, "u32"), ("dst", true, "u32"), ("curves", false, "u32")],
+        entries: &["correct_rows"],
     },
     Module {
         src: concat!(include_str!("wgsl/grid.wgsl"), include_str!("wgsl/geom.wgsl")),
@@ -207,11 +227,10 @@ fn build_jobs(
             layout: Some(&p.pipeline_layout),
             module: &p.module,
             entry_point: Some(entry),
-            // Only the median kernels and `transpose` (`blur.wgsl`, `med_tile`, `tr_tile`) use
-            // workgroup memory, and they write every element they read before the barrier, so
-            // wgpu's default zeroing is not needed. On DX12 it is written out as one assignment per
-            // element, which made FXC take about 87 s over these kernels at every start of a
-            // release build.
+            // The kernels using workgroup memory write every workgroup element they
+            // read before the barrier, so wgpu's default zeroing is not needed. On DX12 it is
+            // written out as one assignment per element, which made FXC take about 87 s over
+            // these kernels at every start of a release build.
             compilation_options: wgpu::PipelineCompilationOptions { zero_initialize_workgroup_memory: false, ..Default::default() },
             cache: None,
         });
@@ -472,6 +491,21 @@ fn constants() -> String {
     use lightcraft_pipeline::masks::{AUTO_TOL_CHROMA, AUTO_TOL_EV};
     s += &format!("const AUTO_TOL_EV: f32 = {AUTO_TOL_EV:?};\nconst AUTO_TOL_CHROMA: f32 = {AUTO_TOL_CHROMA:?};\n");
     s += &format!("const SHADOW_TINT_K: f32 = {:?};\n", lightcraft_pipeline::colorops::SHADOW_TINT);
+    {
+        use lightcraft_pipeline::haze;
+        for (name, value) in [
+            ("HZ_G_MAX", haze::G_MAX),
+            ("HZ_OMEGA", haze::OMEGA),
+            ("HZ_T_FLOOR", haze::T_FLOOR),
+            ("HZ_SKY_K", haze::SKY_K),
+            ("HZ_CHROMA_KEEP", haze::CHROMA_KEEP),
+            ("HZ_VEIL", haze::VEIL),
+            ("HZ_VEIL_LIMIT", haze::VEIL_LIMIT),
+        ] {
+            s += &format!("const {name}: f32 = {value:?};\n");
+        }
+        s += &format!("const HZ_COMP_N: u32 = {}u;\n", haze::COMP_N);
+    }
     s += &format!("const GAMUT_WARN: f32 = {:?};\n", lightcraft_pipeline::finish::GAMUT_WARN);
     s += &format!("const NCAND: u32 = {}u;\n", lightcraft_pipeline::spots::candidates(1.0).len());
     use lightcraft_pipeline::output::{PROOF_DEST_WARNING, PROOF_DISPLAY_WARNING};
@@ -487,6 +521,8 @@ fn constants() -> String {
         TORI[0], TORI[1], TILE_PER_LONG as f32
     );
     s += &format!("const DEEP_WRITTEN: u32 = {}u;\n", crate::params::DEEP_WRITTEN);
+    s += &format!("const U16_PACK_PIXELS: u32 = {}u;\n", crate::render::U16_PACK_PIXELS);
+    s += &format!("const DEEP_U16: u32 = {}u;\n", crate::params::DEEP_U16);
     for (name, idx) in crate::params::finish_fields() {
         s += &format!("const F_{name}: u32 = {idx}u;\n");
     }
@@ -509,10 +545,8 @@ impl Gpu {
     /// Create a device on the best available adapter (no software adapter unless
     /// `LIGHTCRAFT_GPU_ALLOW_SOFTWARE`), or why there is none.
     pub fn new(backends: wgpu::Backends) -> Result<Gpu, String> {
-        // only these drivers are loaded (`crate::backend`: never Vulkan on Windows unless asked)
-        let instance = crate::backend::compute_instance(backends);
         // the card LIGHTCRAFT_GPU_ADAPTER names, else the high-performance one
-        let adapter = crate::backend::pick_adapter(&instance, backends)?;
+        let (_instance, adapter) = crate::backend::compute_adapter(backends)?;
         let info = adapter.get_info();
         if refuse_adapter(info.device_type, software_allowed()) {
             log::info!("gpu: only a software adapter ({}), using the CPU pipeline", info.name);
@@ -877,8 +911,8 @@ impl Gpu {
     ///
     /// A failed readback (device lost, map error, timeout) or a `len` past the buffer's end fails
     /// the render ([`FailKind::Fatal`]) and returns zeros, which the caller discards; after an
-    /// earlier failure in the same render nothing more is submitted. `T` is always a 32-bit type
-    /// at the call sites (the copy and the readback tail are defined in 32-bit words).
+    /// earlier failure in the same render nothing more is submitted. On success the returned
+    /// vector contains as many `T` values as fit in the requested words.
     pub fn finish_and_read<T: bytemuck::Pod>(&self, mut enc: wgpu::CommandEncoder, src: &Buf, len: usize) -> Vec<T> {
         let zeros = || vec![<T as bytemuck::Zeroable>::zeroed(); len];
         if failed() {
@@ -1493,6 +1527,7 @@ mod tests {
         };
         let full = device.limits().max_storage_buffer_binding_size.min(device.limits().max_buffer_size);
         if full <= 12 << 20 {
+            // a reason xtask's HARDWARE_SKIPS accepts in a `--hardware` run: keep the two in step
             lightcraft_testkit::skip!(Gpu, "the adapter's buffers are already ≤ 12 MiB");
             return;
         }
@@ -1521,8 +1556,10 @@ mod tests {
         let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
         desc.backends = backends;
         desc.backend_options = crate::backend::backend_options();
-        let instance = wgpu::Instance::new(desc);
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).ok()?;
+        let (_instance, adapter) = crate::backend::instance_and_adapter(desc, |instance| {
+            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).map_err(|e| e.to_string())
+        })
+        .ok()?;
         let info = adapter.get_info();
         if info.device_type == wgpu::DeviceType::Cpu {
             return None;
@@ -1551,8 +1588,9 @@ mod tests {
     }
 
     /// Run `child` (an ignored test in this module) in its own process: it loses the device, which
-    /// no other test running beside it may see. Returns its stdout, or `None` without a GPU.
-    fn run_child(child: &str) -> Option<String> {
+    /// no other test running beside it may see. Returns its stdout, or why it couldn't run: "no GPU
+    /// device", or what the child printed after `CHILD: skip: ` when its device can't do it.
+    fn run_child(child: &str) -> Result<String, String> {
         let exe = std::env::current_exe().unwrap();
         // output goes to files: a pipe nobody reads while we wait could fill and stall the child
         let log = |stream: &str| std::env::temp_dir().join(format!("lc-gpu-{child}-{}.{stream}", std::process::id()));
@@ -1579,13 +1617,53 @@ mod tests {
         let stdout = std::fs::read_to_string(&out_path).unwrap_or_default();
         let stderr = std::fs::read_to_string(&err_path).unwrap_or_default();
         let _ = (std::fs::remove_file(&out_path), std::fs::remove_file(&err_path));
-        if stdout.contains("CHILD: no GPU") {
-            return None;
-        }
+        child_outcome(child, if status.success() { Ok(()) } else { Err(format!("{status:?}")) }, stdout, &stderr)
+    }
+
+    /// What a child's run says: its stdout when it survived, or why it couldn't run here. A child
+    /// that didn't exit successfully failed, whatever skip it printed first: an out-of-memory
+    /// probe can print one and then abort during GPU cleanup.
+    fn child_outcome(child: &str, exit: Result<(), String>, stdout: String, stderr: &str) -> Result<String, String> {
         // an abort (SIGABRT, "panic in a destructor during cleanup") has no exit code
-        assert!(status.success(), "{child}: {status:?}\n{stdout}\n{stderr}");
+        if let Err(status) = exit {
+            panic!("{child}: {status}\n{stdout}\n{stderr}");
+        }
+        if let Some(why) = child_skip(&stdout) {
+            return Err(why.to_owned());
+        }
+        if stdout.contains("CHILD: no GPU") {
+            return Err("no GPU device".to_owned());
+        }
         assert!(stdout.contains("CHILD: survived"), "{child}: {stdout}");
-        Some(stdout)
+        Ok(stdout)
+    }
+
+    /// A child that printed a skip, or that it had no GPU, and then crashed is a failure, not a
+    /// skip; one that exited cleanly after either is a skip.
+    #[test]
+    fn a_child_that_crashes_after_a_skip_fails() {
+        for out in ["CHILD: skip: its memory never ran out\n", "CHILD: no GPU\n"] {
+            let crashed = std::panic::catch_unwind(|| child_outcome("c", Err("signal: 6 (SIGABRT)".to_owned()), out.to_owned(), ""));
+            assert!(crashed.is_err(), "{out}");
+            assert!(child_outcome("c", Ok(()), out.to_owned(), "").is_err(), "{out}");
+        }
+    }
+
+    /// What a child printed after `CHILD: skip: `, when it did. The marker may come after other text
+    /// on its line: with `--nocapture` at one test thread, libtest writes `test <name> ... ` first.
+    fn child_skip(stdout: &str) -> Option<&str> {
+        const MARKER: &str = "CHILD: skip: ";
+        stdout.lines().find_map(|l| l.find(MARKER).and_then(|at| l.get(at + MARKER.len()..)))
+    }
+
+    /// A child's skip reason is found after the test name libtest prints on the same line, and a
+    /// child that printed none has none.
+    #[test]
+    fn a_child_skip_is_found_after_libtests_test_line() {
+        let out = "\nrunning 1 test\ntest ctx::tests::really_lost_child ... CHILD: skip: not a Metal device\nok\n";
+        assert_eq!(child_skip(out), Some("not a Metal device"));
+        assert_eq!(child_skip("CHILD: skip: its memory never ran out\n"), Some("its memory never ran out"));
+        assert_eq!(child_skip("test ctx::tests::x ... CHILD: survived\nok\n"), None);
     }
 
     /// A small copy is one task and a large one a few, never more, and the task count never falls as the size grows.
@@ -1679,8 +1757,8 @@ mod tests {
     /// the pool polls again from a destructor, and that second panic aborted the app.
     #[test]
     fn a_poll_on_a_lost_device_neither_panics_nor_aborts() {
-        if run_child("lost_poll_child").is_none() {
-            lightcraft_testkit::skip!(Gpu, "no GPU device");
+        if let Err(why) = run_child("lost_poll_child") {
+            lightcraft_testkit::skip!(Gpu, "{why}");
         }
     }
 
@@ -1688,8 +1766,8 @@ mod tests {
     /// returns an error instead of panicking, stops the GPU, and doesn't poll the device again.
     #[test]
     fn a_view_readback_on_a_lost_device_fails_without_a_panic() {
-        if run_child("lost_readback_child").is_none() {
-            lightcraft_testkit::skip!(Gpu, "no GPU device");
+        if let Err(why) = run_child("lost_readback_child") {
+            lightcraft_testkit::skip!(Gpu, "{why}");
         }
     }
 
@@ -1723,8 +1801,8 @@ mod tests {
     /// A Metal device really lost (its command buffers exhausted) is never polled again.
     #[test]
     fn a_really_lost_device_is_not_polled_again() {
-        if run_child("really_lost_child").is_none() {
-            lightcraft_testkit::skip!(Gpu, "no GPU device, or one that can't be lost on purpose here");
+        if let Err(why) = run_child("really_lost_child") {
+            lightcraft_testkit::skip!(Gpu, "{why}");
         }
     }
 
@@ -1761,8 +1839,8 @@ mod tests {
     /// still released, which takes a poll.
     #[test]
     fn a_retired_but_live_device_is_still_polled() {
-        if run_child("retired_child").is_none() {
-            lightcraft_testkit::skip!(Gpu, "no GPU device");
+        if let Err(why) = run_child("retired_child") {
+            lightcraft_testkit::skip!(Gpu, "{why}");
         }
     }
 
@@ -1785,8 +1863,8 @@ mod tests {
     /// mapping the second failed buffer, and the panic stopped GPU use for the session (issue #1764).
     #[test]
     fn running_out_of_device_memory_falls_back_without_stopping_the_gpu() {
-        if run_child("out_of_memory_child").is_none() {
-            lightcraft_testkit::skip!(Gpu, "no GPU device, or its memory never ran out");
+        if let Err(why) = run_child("out_of_memory_child") {
+            lightcraft_testkit::skip!(Gpu, "{why}");
         }
     }
 
@@ -1822,7 +1900,8 @@ mod tests {
             }
         }
         if !full {
-            println!("CHILD: no GPU (its memory never ran out)");
+            // the `CHILD: skip: ` reasons are ones xtask's HARDWARE_SKIPS accepts: keep the two in step
+            println!("CHILD: skip: its memory never ran out");
             return;
         }
         // a render that needs more than is left: a larger one when the driver still finds room for the first
@@ -1842,7 +1921,7 @@ mod tests {
         assert_eq!(crate::unavailable_reason(), None, "the GPU stays in use");
         drop(held);
         if !ran_out {
-            println!("CHILD: no GPU (the renders found room anyway)");
+            println!("CHILD: skip: the renders found room anyway");
             return;
         }
         println!("CHILD: survived");
@@ -1890,10 +1969,14 @@ mod tests {
     #[test]
     #[ignore = "run in its own process by a_really_lost_device_is_not_polled_again"]
     fn really_lost_child() {
-        let Some(g) = crate::device().filter(|g| g.info.backend == wgpu::Backend::Metal) else {
+        let Some(g) = crate::device() else {
             println!("CHILD: no GPU");
             return;
         };
+        if g.info.backend != wgpu::Backend::Metal {
+            println!("CHILD: skip: not a Metal device"); // one of xtask's HARDWARE_SKIPS
+            return;
+        }
         // wgpu-hal's Metal backend treats a command buffer past its 4096 unsubmitted as a lost device
         let b = g.upload(&[1u32; 16]);
         let held: Vec<wgpu::CommandBuffer> = (0..4200)
