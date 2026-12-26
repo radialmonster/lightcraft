@@ -942,6 +942,9 @@ pub struct Session {
     /// Serialize duplicate claims with ownership changes. Workers resolve any new paths off the UI thread.
     cleanup_identity: Arc<std::sync::Mutex<()>>,
     cleanup_changes: Vec<std::sync::mpsc::Sender<(PhotoId, Option<String>)>>,
+    /// A Move's originals waiting for removal ([`import::MoveFiles`]): the photos that left the
+    /// library or their file (undo, removal, relink), sent under the `cleanup_identity` claim.
+    move_changes: Vec<std::sync::mpsc::Sender<PhotoId>>,
     /// The last Synchronize Folder scan, which `folder.synchronize` acts on while it is current
     /// (see [`Session::take_folder_changes`]).
     pub folder_changes: Option<sync::FolderChanges>,
@@ -1163,6 +1166,7 @@ impl Session {
             import_probes: Default::default(),
             cleanup_identity: Arc::default(),
             cleanup_changes: Vec::new(),
+            move_changes: Vec::new(),
             folder_changes: None,
             folder_scans: Default::default(),
             detector_region_edits: Default::default(),
@@ -1558,18 +1562,19 @@ impl Session {
     }
 
     /// Track paths that can gain or lose an owner during duplicate cleanup.
-    fn track_cleanup_ownership(&self, op: &Op, ownership: &mut Vec<PhotoId>) {
-        if !self.cleanup_changes.is_empty() {
-            match op {
-                Op::SetContent { id, .. }
-                | Op::Relink { id, .. }
-                | Op::SetFile { id, .. }
-                | Op::RemovePhoto { id }
-                | Op::SetLocal { id, .. }
-                | Op::SetDeleted { id, .. } => ownership.push(*id),
-                Op::AddPhoto { photo } => ownership.push(photo.id),
-                _ => {}
+    /// (`true` beside the id: the photo leaves the library or its file, which a Move's waiting
+    /// original must know. A Move's own later batches, which only add photos, take no claim.)
+    fn track_cleanup_ownership(&self, op: &Op, ownership: &mut Vec<(PhotoId, bool)>) {
+        let (id, leaves) = match op {
+            Op::SetContent { id, .. } => (*id, false),
+            Op::Relink { id, .. } | Op::SetFile { id, .. } | Op::RemovePhoto { id } | Op::SetLocal { id, .. } | Op::SetDeleted { id, .. } => {
+                (*id, true)
             }
+            Op::AddPhoto { photo } => (photo.id, false),
+            _ => return,
+        };
+        if !self.cleanup_changes.is_empty() || (leaves && !self.move_changes.is_empty()) {
+            ownership.push((id, leaves));
         }
     }
 
@@ -1610,8 +1615,9 @@ impl Session {
         // import batch here would clone every photo, although commit already keeps the journal copy.
         let mut invalidated = Vec::new();
         let mut ownership = Vec::new();
-        if !self.cleanup_changes.is_empty() && Arc::weak_count(&self.cleanup_identity) == 0 {
+        if (!self.cleanup_changes.is_empty() || !self.move_changes.is_empty()) && Arc::weak_count(&self.cleanup_identity) == 0 {
             self.cleanup_changes.clear();
+            self.move_changes.clear();
         }
         let mut denoise_changed = Vec::new();
         // photos whose Convert Negative goes on or off (the eye, Undo, a paste)
@@ -1707,7 +1713,7 @@ impl Session {
             Some(
                 self.cleanup_identity
                     .try_lock()
-                    .map_err(|_| EngineError::Other("Duplicate cleanup is in progress. Try again when it finishes.".into()))?,
+                    .map_err(|_| EngineError::Other("An import is removing files it no longer needs. Try again in a moment.".into()))?,
             )
         };
         let applied = {
@@ -1727,12 +1733,17 @@ impl Session {
             }
             applied
         };
-        for id in ownership {
-            let path = self.catalog.photo(id).and_then(|p| match &p.source {
-                lightcraft_catalog::Source::File { path } => Some(path.to_owned()),
-                _ => None,
-            });
-            self.cleanup_changes.retain(|tx| tx.send((id, path.clone())).is_ok());
+        for (id, leaves) in ownership {
+            if !self.cleanup_changes.is_empty() {
+                let path = self.catalog.photo(id).and_then(|p| match &p.source {
+                    lightcraft_catalog::Source::File { path } => Some(path.to_owned()),
+                    _ => None,
+                });
+                self.cleanup_changes.retain(|tx| tx.send((id, path.clone())).is_ok());
+            }
+            if leaves {
+                self.move_changes.retain(|tx| tx.send(id).is_ok());
+            }
         }
         drop(claim);
 
