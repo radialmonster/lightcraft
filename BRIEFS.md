@@ -146,3 +146,18 @@ PR storytold/lightcraft#6977 is fork branch fix/issue-5769 at abbe8f200 (for #57
 2. Two profiles may name the same copy (the loader allows it, cmd/lut_profiles.rs about 434). Never remove a copy the saved preferences still name for any profile; also check remove_luts for the same.
 3. docs/whats-new.md says the import "reads and reports" every file when the preferences can't be saved; the command then returns the error and no rows. Say only what happens.
 Tests for 1 and 2 that fail without the change. List PR body sentences that must change. Report claude/report-6977-r1.
+
+## review-6020-6021
+Two separate changes: claude/6020-fix at b949ba3ac and claude/6021-fix at 8e7c99300; PR texts in claude/report-6020. Review each on its own, then say whether they merge cleanly together. For 6020: a cache whose keys fit but never the faces (does the person ever get a scan of new faces, and a saved result), the retry each tick (cost of repeated failed loads of a multi-GB file), faces embedded meanwhile. For 6021: what else on Windows changes once total and free memory are known (budgets, merge, export, refusals that did not happen before), reading free memory on a busy machine, 32-bit. One report with a verdict for each: claude/report-6020-review.
+
+## 6751
+The map clusters every point on every frame (crates/ui-egui/src/panels/map.rs about 798 and 1386) though viewport and points are unchanged. Keep the last result keyed by exactly what it depends on, used for drawing and for hit tests. Measure a frame with 10,000 and 100,000 located photos before and after.
+
+## 5729
+app.exportPrevious answers a control or MCP caller with only a background marker; its errors are only a toast (crates/ui-egui/src/menus/run.rs about 2621, control.rs about 594 has the reply_later path that undo and redo use). Read the issue's state on main first: part of it is done already. The caller must get the written files or the error. Keep what a person at the window sees.
+
+## 6792
+Leaving Detail keeps its render stages, textures and queued look-ahead until the 60 s idle cleanup (crates/ui-egui/src/panels/compare.rs about 578-606, render.rs about 3081 Renderer::forget). Release what only Detail uses and drop its queued look-ahead when the view changes, without making a quick Detail-Grid-Detail visit noticeably slower: measure both the memory released and the time to come back, and pick the rule from the numbers. Running jobs' late results must not bring the stages back.
+
+## 6269
+Remainder only: a recursive expand in the Local panel stops at its 256-folder cap without a word, and the command still reports success (crates/ui-egui/src/panels/left.rs about 432-531, local.rs about 143-177). Tell the person and the caller that the cap was reached, and document it where the command is documented.
