@@ -19,8 +19,8 @@ No production code changed.
 - The new assertions are a guard on the stated behaviour, not a bug reproduction: they also pass on the PR head (no code changed), so there is no "fails without" run to report.
 
 ## Checks
-- Ran: rustfmt --check on the changed Rust file (clean); the window_place lib tests above.
-- Not run: clippy -D warnings --all-targets for lightcraft-ui-egui (only a test file changed; see the second report for whether it ran later), the full ui-egui suite (runs out of memory here), cargo xtask ci, the wasm check (no shared code changed). Nothing ran on Windows, macOS or a real 1366 x 768 screen.
+- Ran: rustfmt --check on the changed Rust file (clean); the window_place lib tests above; cargo clippy -p lightcraft-ui-egui --all-targets -- -D warnings: only the 20 known drop_non_drop errors in other ui-egui test files, none in window_place.
+- Not run: the full ui-egui suite (runs out of memory here), cargo xtask ci, the wasm check (no shared code changed). Nothing ran on Windows, macOS or a real 1366 x 768 screen.
 
 ## Follow-ups
 - A real work-area fit needs the usable area from the window system: winit has no API for it. Options: an upstream winit addition in the fork, or a small sysmem-style helper crate. Until then, crates/ui-egui/src/window_place.rs:424 (`side`) cannot leave room for a taskbar it cannot see.
