@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Export with Previous tells automation how it went
+- In the desktop app, a control or MCP client that runs Export with Previous to a saved folder now gets the files
+  written, the Export dialog that opened to choose another folder, or the error, once the folder has been checked.
+  It no longer gets only a "running in the background" answer. The window shows the same messages as before.
+
 ### Move Files to Trash in the app
 - On macOS and other Unix systems, choose **Photo ▸ Move Files to Trash…** or use a photo's grid menu. The app asks
   first, then moves the files and their unshared XMP sidecars in the background. ✕ on the activity row stops after
