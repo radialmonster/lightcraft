@@ -45,5 +45,8 @@ Checks run
 - GPU equivalence on llvmpipe as above (with RUST_TEST_THREADS=2), plus two mutations and one probe, reverted.
 - cargo fmt --all --check: clean.
 - cargo test -p lightcraft-pipeline --lib masks (RUST_TEST_THREADS=2): 49 passed.
-Not run (still building at push time unless a later commit says otherwise): engine mask_geometry tests and their
-revert, clippy -D warnings --all-targets on the changed crates, wasm check, ui-egui, other platforms, real GPUs.
+- cargo test -p lightcraft-engine --lib mask_geometry (RUST_TEST_THREADS=2): 42 passed.
+- cargo clippy -p lightcraft-develop -p lightcraft-pipeline -p lightcraft-gpu -p lightcraft-engine --all-targets
+  -D warnings: clean.
+Not run: the revert runs of the engine tests (the author reports them), wasm check, ui-egui, other platforms,
+real GPUs.
