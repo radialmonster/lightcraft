@@ -30,7 +30,7 @@ Ran:
 - clippy -D warnings lightcraft-ui-egui --lib: passed.
 - engine lib tests filtered to "import": 451 passed, 0 failed, 1 ignored.
 - Revert check described above for the linked-photo test.
-- ui-egui lib tests filtered to dialogs::import (including the changed keyboard test): still building when this report was pushed; result added below if it finishes.
+- ui-egui lib tests filtered to dialogs::import (including the changed keyboard test): 41 passed, 0 failed.
 Not run: mcp tests (mcp not touched this round), ui-egui clippy --all-targets, full engine and ui-egui suites, cargo xtask wasm/layers/parity/ci, Windows and macOS. FileKeys uses only std::fs calls that exist on wasm32 (they return errors there), but the wasm build was not run. No timing on a network share: the bound is a count of calls.
 
 ## Follow-ups (not in this PR)
