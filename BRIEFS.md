@@ -524,3 +524,24 @@ See "PR round" above, twice, with separate branches and reports. First PR #6988 
 
 ## review-6901-r3
 Short review of claude/6901-r3 at e70660e6ad29424a915b22f905496970c5c24286, only its last commit on fb5009d51 (the rest was reviewed: claude/report-6901-r2-review); claude/report-6901-r3. Check the one finding and the nits are settled, and that no way out of a lost device is silent, loops, or shows a dialog twice, on each system. Report claude/report-6901-r3-review, done within 40 minutes.
+
+## 6885-c2
+claude/6885-c1 (682f8b75c, a round on PR #6885) got a review: REPORT.md on claude/report-6885-c1-review, one finding and nits. New branch claude/6885-c2: 682f8b75c plus ONE commit settling them. A library whose upgrade was put off must go on saving everything as today. Report claude/report-6885-c2 with one reply line per thread of threads/6885.md (still true after your change) and PR body changes.
+
+## 6997-c2
+PR #6997 has five new threads by wanikhawar (threads/6997.md, see "PR round"). claude/6997-c1 (af753e404; report-6997-c1) settles the three CodeRabbit ones and the matching new ones. New branch claude/6997-c2: af753e404 plus ONE commit for the rest: admission, inspection and rendering use one resolved geometry (imported automatic Upright included), duplicate coverage uses the rendered prefix, response shapes tested without defaulting. Report claude/report-6997-c2 with one reply line for every open thread.
+
+## docs-6979-6996-7001
+Three small rounds in one lane (see "PR round"), separate branches, one report claude/report-6979-6996-7001-c2 with a reply line per thread. #6979 (threads/6979.md): branch claude/6979-c2 merges upstream/main into the PR head as a merge commit, keeping both What's New entries; run the crate tests of what the PR touches. #6996: claude/6996-c2, one docs commit on the PR head with the condition as the code decides it. #7001: claude/7001-c2, one commit on the PR head: the reply's contract, background and queued cases included, in the protocol doc and What's New, checked against the code; no claim that export.last matches one request.
+
+## 7002-c2
+PR #7002 has three new threads by wanikhawar (threads/7002.md, see "PR round"). claude/7002-c1 (3b545e62e; report-7001-7002-c1) settles two of them and both CodeRabbit ones. New branch claude/7002-c2: 3b545e62e plus ONE commit: capped expansions carry the place as well as the path (and errors and pending the same way if that keeps the answer consistent and is small; documented), overlapping places tested. If claude/report-6980-7002-review has findings for 7002, settle them too. Report claude/report-7002-c2 with a reply line for all five threads.
+
+## 7009-c2
+PR #7009 has four threads by wanikhawar (threads/7009.md, see "PR round"). New branch claude/7009-c2: the PR head 6c9ff8d5d plus ONE commit. Each changed test must prove its setup really happened, not depend on speed, and end by itself. The wait counter is bumped before the deadline check since the head: say whether that already settles the second thread. Report claude/report-7009-c2 with a reply line per thread.
+
+## 6931-6934-c2
+Two rounds in one lane, separate branches and reports: PR #6931 (threads/6931.md; branch claude/6931-c2, report claude/report-6931-c2) and PR #6934 (threads/6934.md; branch claude/6934-c2, report claude/report-6934-c2). For #6934 also take nit 1 of claude/report-6931-6934-review: a preview set aside never gets stuck (a crash at any step, a volume without hard links, the name taken by the same or a complete preview).
+
+## review-6693-r3
+Review claude/6693-r3: its last commit 97ed7213e on 3439c9a80, against claude/report-6693-r2-review; claude/report-6693-r3. Above all the photo's grain level: alike at every output size, crop, band, zoomed window and on CPU and GPU, no jump in the mask while zooming or cropping, grainy photos with little flat area, and that processes before 36 are byte-identical. Report claude/report-6693-r3-review, done by 11:15 UTC.
