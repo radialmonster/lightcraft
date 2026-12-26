@@ -638,3 +638,9 @@ Review claude/5837-r2 at 4ab29ff4e (one commit on upstream/main) for #5713 and p
 
 ## review-6209-r2
 Review claude/6209-r2 at c711098a2 (one commit on upstream/main) for #6209; claude/report-6209-r2 (PR text), the review before is claude/report-6209-review. The two findings settled and nothing new: above all what the relaxed stale-result guard now lets land (targets deleted, trashed, relinked, hidden by a library switch; a second paste; Auto Sync), and undo/redo counters. No full suites. Report claude/report-6209-r2-review, verdict by 12:10 UTC.
+
+## 6933-c2
+Two small PR rounds, verify each thread first, one commit each, no full suites. (1) PR #6933, two threads (threads/6933.md) plus nit 1 of claude/report-6933-c1-review: claude/6933-c2 on the PR head 983c8d601, report claude/report-6933-c2. (2) PR #6934, two threads (threads/6934.md): claude/6934-c3 on the PR head 52e153a94, report claude/report-6934-c3; an unreadable named file is left alone and reported; for the other thread prefer the simplest safe rule (check again right before the replacement, or never replace anything but our own empty placeholder), no cross-process locking. Reply lines "PRRT_x: text". Push each as soon as ready, both by 12:12 UTC.
+
+## 6941-c2
+PR #6941, two threads (threads/6941.md): claude/6941-c2 on the PR head 6af9d32a4, one commit, report claude/report-6941-c2, reply lines "PRRT_x: text". The infrared state reaches the import's DNG colour tags; an older conversion that holds the neutral fallback still verifies (the full comparison stays). Tests for both. Push by 12:12 UTC.
