@@ -620,3 +620,9 @@ Do section review-6792 first (report claude/report-6792-review). Then review the
 
 ## 6942-c4
 PR #6942, two new threads (threads/6942.md). New branch claude/6942-c4 on the PR head 1f659676a, ONE small commit: arithmetic 8-bit JPEG frames (SOF9 to SOF11) are priced as the decoder really holds them, and a binned raw whose short side can't give one block is priced and loaded the same way (one shared rule). Look once for any other frame type or shape where the loader falls back to a larger path than admission priced, and settle it here too. Header-only tests as in the last round (claude/report-6942-c3). Report claude/report-6942-c4 with the reply lines ("PRRT_x: text") and body changes. Push by 12:05 UTC.
+
+## 7019-c1
+Draft PR #7019 (#5771), two threads (threads/7019.md). New branch claude/7019-c1 on the PR head ad88d7ecf, ONE small commit: Auto Sync sends a changed profile's reference whole (look once for any other place that sends changed leaves of the settings), the What's New line limited to what is true. Test: an Auto Sync between two photos with references that share a name. Report claude/report-7019-c1 with reply lines "PRRT_x: text" and body changes. Push by 12:05 UTC.
+
+## 6961-c2
+claude/6961-c1 (753c61364, PR #6961) got a review: part (b) of REPORT.md on claude/report-6941-6961-review, NOT CLEAN. New branch claude/6961-c2: 753c61364 plus ONE commit settling the finding at the cause as the review says (eligibility and availability apart in the answer) and the nits, docs included. Report claude/report-6961-c2 with final reply lines "PRRT_x: text" for all threads of threads/6961.md (see claude/report-6961-c1) and the full body changes. Push by 12:05 UTC.
