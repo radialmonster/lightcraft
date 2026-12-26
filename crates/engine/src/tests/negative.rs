@@ -2476,6 +2476,39 @@ fn a_pasted_conversion_that_cannot_be_measured_is_listed_and_still_converts() {
     assert!(n.enabled && n.measured.is_none(), "{n:?}");
 }
 
+/// A pasted conversion that is measured on a target on Auto white balance gives it the Auto of the scan the paste read: the
+/// commit reads the file no more (in the app it runs on the window's thread after the scans were read on a worker), so a
+/// scan no longer in memory by then changes nothing.
+#[test]
+fn a_measured_paste_works_out_auto_white_balance_on_the_scan_it_read() {
+    use crate::cmd::paste::PastePlan;
+    let ready = || {
+        let (mut s, ids) = roll(vec![roll_frame(0.0), roll_frame(1.5)]);
+        s.execute("library.select", &json!({"ids": [ids[1]], "active": ids[1]})).unwrap();
+        s.execute("develop.wb", &json!({"mode": "auto"})).unwrap();
+        copy_from(&mut s, ids[0], json!(["convertNegative"]));
+        s.execute("library.select", &json!({"ids": [ids[1]], "active": ids[1]})).unwrap();
+        (s, crate::PhotoId(ids[1]))
+    };
+    // in place, with the scan in memory throughout
+    let (mut s, target) = ready();
+    let before = s.develop_of(target).unwrap().wb;
+    s.execute("develop.paste", &json!({})).unwrap();
+    let in_place = s.develop_of(target).unwrap();
+    assert!(in_place.negative.measured.is_some() && in_place.wb.mode == lightcraft_develop::WbMode::Auto);
+    assert_ne!((in_place.wb.temp, in_place.wb.tint), (before.temp, before.tint), "the converted scan has an Auto of its own");
+    // read and measured, then the scan leaves memory before the paste is written
+    let (mut s, target) = ready();
+    let plan = PastePlan::new(&mut s, "develop.paste", &json!({})).unwrap();
+    assert_eq!(plan.frames(), 1);
+    let run = plan.run(&std::sync::atomic::AtomicBool::new(false), &|_, _| {}).unwrap();
+    s.media.forget(target);
+    let r = s.execute_fn("develop.paste", |s| run.apply(s)).unwrap();
+    assert!(r.get("autoWbKept").is_none(), "{r}");
+    let wb = s.develop_of(target).unwrap().wb;
+    assert_eq!((wb.mode, wb.temp, wb.tint), (in_place.wb.mode, in_place.wb.temp, in_place.wb.tint), "the Auto of the scan the paste read");
+}
+
 #[test]
 fn a_saved_selection_naming_the_old_group_still_carries_both() {
     let (mut s, ids) = roll(vec![roll_frame(0.0), roll_frame(1.5)]);

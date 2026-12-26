@@ -1225,10 +1225,38 @@ impl crate::Session {
             self.learn_as_shot_wb(facts.id, &facts.info);
         }
     }
+
+    /// The facts [`Session::sources_with`] gives with the pixels of `read`, worked out before the read so that a worker
+    /// can give them with its own decode ([`ReadFacts::of`]).
+    pub(crate) fn read_facts(&self, read: &FrameRead) -> ReadFacts {
+        let photo = read.photo.as_deref();
+        ReadFacts {
+            header: photo.map(|p| self.media.with_profiles_for(p, source_info(p))).unwrap_or_default(),
+            own: photo.map(|p| self.source_info_of(p)).unwrap_or_default(),
+        }
+    }
+}
+
+/// What [`Session::read_facts`] gives.
+pub(crate) struct ReadFacts {
+    /// The photo's header facts, for a decode that gave its own.
+    header: SourceInfo,
+    /// The photo's facts, for a decode that gave none.
+    own: SourceInfo,
+}
+
+impl ReadFacts {
+    /// The facts of `read`, a decode of the photo, as [`Session::sources_with`] gives them.
+    pub(crate) fn of(&self, read: &super::source::DecodedSource) -> SourceInfo {
+        match read.info {
+            Some(_) => read.info_or(self.header.clone()),
+            None => self.own.clone(),
+        }
+    }
 }
 
 /// What an error says when the camera profiles changed during a photo's read, twice.
-const PROFILES_CHANGED: &str = "the camera profiles changed while the photo was read: try again";
+pub(crate) const PROFILES_CHANGED: &str = "the camera profiles changed while the photo was read: try again";
 
 /// `read`, a decode of a photo, as it is when its camera profiles are those there are now; else what `again` reads
 /// (its pixels and the facts the decoder gave come from one decode, not one that is stale), or an error when that is
@@ -1272,6 +1300,12 @@ pub(crate) struct FrameRead {
 }
 
 impl FrameRead {
+    /// A read of photo `id` served by `source`, a decode in memory.
+    #[cfg(test)]
+    pub(crate) fn of_decoded(id: PhotoId, source: super::source::DecodedSource) -> FrameRead {
+        FrameRead { id, photo: None, source: Some(SourceRef::Loaded(Box::new(source))), learns: false, stores: false, other_profile: false }
+    }
+
     /// What `source`, this read's, can teach the catalog.
     pub fn learned(&self, source: &super::source::DecodedSource) -> Option<LearnedFacts> {
         let info = source.info.clone().filter(|_| self.learns)?;

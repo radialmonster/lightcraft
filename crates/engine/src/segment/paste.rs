@@ -82,7 +82,8 @@ impl Session {
             let changed = ops.len();
             // nothing to change: no empty undo step, which would clear the redo history
             if changed > 0 {
-                self.commit(label, Op::Batch { ops })?;
+                // (an Auto the paste worked out on the scans it read is stored as it is: no file is read again here)
+                self.commit_keeping_wb_of(label, Op::Batch { ops }, &paste.auto_wb)?;
             }
             paste.failed.remember(self);
             return Ok(crate::cmd::pasted(changed, &paste.failed.listed));
@@ -101,6 +102,7 @@ impl Session {
             pending.supplied = supplied;
             pending.kept_profiles = paste.kept_profiles;
             pending.failed = paste.failed;
+            pending.auto_wb = paste.auto_wb;
             let targets = pending.targets.len();
             if self.segmenter.background {
                 let task = pending.task.id();
@@ -264,6 +266,11 @@ pub(super) struct Pending {
     kept_profiles: HashSet<PhotoId>,
     /// The photos a conversion could not be measured on, noted once the paste is committed.
     failed: crate::cmd::negative::NotMeasured,
+    /// The photos whose Auto white balance the paste worked out already ([`crate::cmd::PasteItems::auto_wb`]).
+    auto_wb: Vec<PhotoId>,
+    /// The undos and redos made when the paste was asked for ([`Session::rewinds`]): one made since would have its redo
+    /// history dropped by the paste's commit.
+    rewinds: u64,
     #[cfg(test)]
     targets_checked: std::cell::Cell<usize>,
 }
@@ -333,6 +340,8 @@ impl Pending {
             supplied: crate::Supplied::default(),
             kept_profiles: HashSet::new(),
             failed: Default::default(),
+            auto_wb: Vec::new(),
+            rewinds: s.rewinds(),
             #[cfg(test)]
             targets_checked: std::cell::Cell::new(0),
         })
@@ -456,7 +465,7 @@ impl Pending {
         let changed = ops.len();
         // nothing to change: no empty undo step, which would clear the redo history
         if changed > 0 {
-            s.commit(&self.label, Op::Batch { ops })?;
+            s.commit_keeping_wb_of(&self.label, Op::Batch { ops }, &self.auto_wb)?;
         }
         self.failed.remember(s);
         Ok(changed)
@@ -465,6 +474,12 @@ impl Pending {
     fn check_current(&self, s: &Session, targets: &[Target]) -> Result<()> {
         // A user edit, deletion, file replacement or library switch while waiting or computing
         // must not be overwritten.
+        // An undo or a redo since the paste was asked for: committing now would drop the redo history it made.
+        if s.rewinds() != self.rewinds {
+            return Err(crate::EngineError::Other(
+                "An undo or a redo happened while the AI masks were computed. No settings were pasted; try again.".into(),
+            ));
+        }
         if !Arc::ptr_eq(&self.library, &s.library_identity)
             || !targets.iter().all(|t| {
                 #[cfg(test)]

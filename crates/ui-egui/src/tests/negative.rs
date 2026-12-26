@@ -664,9 +664,16 @@ fn bare() -> LightcraftApp {
 
 /// The first `n` photos of a demo session, each with a small scan that has a tonal range, selected.
 fn small_frames(app: &mut LightcraftApp, n: usize) -> Vec<u64> {
-    use lightcraft_engine::media::SourceLevel;
     let ids: Vec<u64> = app.session.visible_cloned().iter().map(|p| p.0).take(n).collect();
     assert_eq!(ids.len(), n);
+    small_scans(app, &ids);
+    app.run("library.select", json!({"ids": ids, "active": ids[0]})).unwrap();
+    ids
+}
+
+/// Gives each of `ids` a small scan that has a tonal range.
+fn small_scans(app: &mut LightcraftApp, ids: &[u64]) {
+    use lightcraft_engine::media::SourceLevel;
     for (i, id) in ids.iter().enumerate() {
         let shift = 0.05 * i as f32;
         let scan = std::sync::Arc::new(lightcraft_raster::Rgb32f::from_fn(48, 32, |x, _| {
@@ -676,8 +683,6 @@ fn small_frames(app: &mut LightcraftApp, n: usize) -> Vec<u64> {
         app.session.media.insert(lightcraft_catalog::PhotoId(*id), SourceLevel::Thumb, scan.clone());
         app.session.media.insert(lightcraft_catalog::PhotoId(*id), SourceLevel::Preview, scan);
     }
-    app.run("library.select", json!({"ids": ids, "active": ids[0]})).unwrap();
-    ids
 }
 
 fn app_negative_of(app: &LightcraftApp, id: u64) -> lightcraft_develop::Negative {
@@ -832,7 +837,11 @@ fn wait_runs_the_negative_commands_in_place() {
 /// The paste commands, each readied on three small frames: the first converted and measured, the other two the
 /// targets → (the frames, the call that pastes the conversion without the measurement onto the targets).
 fn paste_ready(command: &str) -> (LightcraftApp, Vec<u64>, serde_json::Value) {
-    let mut app = bare();
+    paste_ready_in(bare(), command)
+}
+
+/// [`paste_ready`] in `app`.
+fn paste_ready_in(mut app: LightcraftApp, command: &str) -> (LightcraftApp, Vec<u64>, serde_json::Value) {
     let ids = small_frames(&mut app, 3);
     app.run("library.select", json!({"ids": [ids[0]], "active": ids[0]})).unwrap();
     app.run("develop.negative", json!({"wait": true})).unwrap();
@@ -965,8 +974,11 @@ fn a_second_paste_is_refused_and_wait_pastes_in_place() {
     let (mut app, ids, params) = paste_ready("develop.paste");
     app.run("develop.paste", params.clone()).unwrap();
     for command in PASTES {
+        app.ui.toast = None;
         let e = app.run(command, params.clone()).unwrap_err();
         assert!(e.contains("still measuring"), "{command}: {e}");
+        // (the menus, the shortcuts and the grid's menu drop a paste's error: the window says it)
+        assert!(app_toast(&app).contains("still measuring"), "{command}: {}", app_toast(&app));
     }
     finish_job(&mut app, PASTE_LABEL);
     app.run("edit.undo", json!({})).unwrap();
@@ -978,4 +990,136 @@ fn a_second_paste_is_refused_and_wait_pastes_in_place() {
     let r = app.run("develop.paste", json!({})).unwrap();
     assert!(r.get("pending").is_none(), "{r}");
     assert!(app.tasks.is_empty());
+}
+
+/// A paste or sync that names an `interaction` serial that has ended is refused as the engine refuses it, before any
+/// scan is read; one that names the live serial measures in the background and is journaled without it, as the engine
+/// journals a call (a replay would find the serial ended).
+#[test]
+fn a_background_paste_checks_the_interaction_serial_and_journals_without_it() {
+    for command in PASTES {
+        let (mut app, ids, params) = paste_ready(command);
+        // (on the active photo: for a sync it is the source, not a target)
+        let serial = app.run("develop.beginInteraction", json!({"label": "Drag"})).unwrap()["interaction"].clone();
+        app.run("develop.endInteraction", json!({})).unwrap();
+        let mut ended = params.clone();
+        ended["interaction"] = serial;
+        let e = app.run(command, ended).unwrap_err();
+        assert!(e.contains("ended"), "{command}: {e}");
+        assert!(job_rows(&app).is_empty() && app.tasks.is_empty(), "{command}: nothing is read");
+        assert!(app.session.journal.iter().all(|(c, _)| c != command), "{command}");
+        if command == "develop.sync" {
+            let live = app.run("develop.beginInteraction", json!({"label": "Drag"})).unwrap()["interaction"].clone();
+            let mut named = params.clone();
+            named["interaction"] = live;
+            let r = app.run(command, named).unwrap();
+            assert_eq!(r["pending"], json!(true), "{r}");
+            let (_, journaled) = app.session.journal.iter().rev().find(|(c, _)| c == command).expect("journaled").clone();
+            assert!(journaled.get("interaction").is_none(), "{journaled}");
+            finish_job(&mut app, crate::negative_task::PASTE_LABEL);
+            app.run("develop.endInteraction", json!({})).unwrap();
+            let (_, kept) = app.session.journal.iter().rev().find(|(c, _)| c == command).expect("still journaled").clone();
+            assert_eq!(kept, journaled, "the entry is the one the paste made");
+            assert!(ids[1..].iter().all(|id| app_negative_of(&app, *id).measured.is_some()), "{command}");
+        }
+    }
+}
+
+/// A background paste whose copied profile is made for another camera than a target's says that the target kept its own
+/// profile, as the paste in place does, instead of plain success.
+#[test]
+fn a_background_paste_says_which_photos_kept_their_own_profile() {
+    use crate::negative_task::PASTE_LABEL;
+    let dir = std::env::temp_dir().join(format!("lc-ui-negative-kept-profile-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("s1.xmp");
+    std::fs::write(&file, super::kept_profile::made_for("Synthetic S1")).unwrap();
+    let mut app = bare();
+    let photos: Vec<(u64, bool)> = app.session.catalog.photos().map(|p| (p.id.0, p.meta.camera.contains("Synthetic S1"))).collect();
+    let s1 = photos.iter().find(|p| p.1).unwrap().0;
+    let others: Vec<u64> = photos.iter().filter(|p| !p.1).map(|p| p.0).take(2).collect();
+    assert_eq!(others.len(), 2);
+    small_scans(&mut app, &[s1, others[0], others[1]]);
+    let r = app.run("profile.import", json!({"paths": [file.to_string_lossy()]})).unwrap();
+    let id = r["imported"][0]["id"].as_str().unwrap().to_string();
+    app.run("library.select", json!({"ids": [s1], "active": s1})).unwrap();
+    app.run("develop.profile", json!({"id": id, "amount": 100})).unwrap();
+    app.run("develop.negative", json!({"wait": true})).unwrap();
+    app.run("develop.copy", json!({"groups": ["profile", "convertNegative"]})).unwrap();
+    app.run("library.select", json!({"ids": others, "active": others[0]})).unwrap();
+    let r = app.run("develop.paste", json!({})).unwrap();
+    assert_eq!(r["pending"], json!(true), "{r}");
+    app.ui.toast = None;
+    finish_job(&mut app, PASTE_LABEL);
+    assert!(others.iter().all(|id| app_negative_of(&app, *id).measured.is_some()), "the paste is written");
+    let kept = crate::app::kept_own_profile_text(2).unwrap();
+    assert_eq!(app_toast(&app), kept, "the notice, not plain success");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A catalog store whose appends fail while `full` is set (a full drive).
+#[derive(Clone, Default)]
+struct FullDrive {
+    files: lightcraft_catalog::MemStore,
+    full: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl FullDrive {
+    fn is_full(&self) -> bool {
+        self.full.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+impl lightcraft_catalog::Store for FullDrive {
+    fn read(&mut self, name: &str) -> std::io::Result<Option<Vec<u8>>> {
+        self.files.read(name)
+    }
+    fn write_atomic(&mut self, name: &str, data: &[u8]) -> std::io::Result<()> {
+        if self.is_full() {
+            return Err(std::io::Error::other("disk full"));
+        }
+        self.files.write_atomic(name, data)
+    }
+    fn append(&mut self, name: &str, data: &[u8]) -> std::io::Result<()> {
+        if self.is_full() {
+            return Err(std::io::Error::other("disk full"));
+        }
+        self.files.append(name, data)
+    }
+    fn truncate(&mut self, name: &str, len: u64) -> std::io::Result<()> {
+        self.files.truncate(name, len)
+    }
+    fn describe(&self) -> String {
+        "full drive".into()
+    }
+}
+
+/// A background paste written while the catalog can't be saved stays applied, and the next save writes it: the journal
+/// keeps the call, so a replay pastes it too.
+#[test]
+fn a_background_paste_that_is_applied_but_not_saved_stays_in_the_journal() {
+    use crate::negative_task::PASTE_LABEL;
+    let drive = FullDrive::default();
+    let mut session = lightcraft_engine::Session::new();
+    let stores = lightcraft_engine::library::LibraryStores {
+        dir: "full".into(),
+        catalog: Box::new(drive.clone()),
+        files: Box::new(lightcraft_catalog::MemStore::new()),
+        on_disk: false,
+    };
+    session.open_library_in(stores, true).unwrap();
+    let app = LightcraftApp::new(session, Services { png: None, ..Default::default() });
+    let (mut app, ids, params) = paste_ready_in(app, "develop.paste");
+    let r = app.run("develop.paste", params).unwrap();
+    assert_eq!(r["pending"], json!(true), "{r}");
+    drive.full.store(true, std::sync::atomic::Ordering::SeqCst);
+    finish_job(&mut app, PASTE_LABEL);
+    assert!(ids[1..].iter().all(|id| app_negative_of(&app, *id).measured.is_some()), "applied in memory");
+    assert!(app.session.unsaved().is_some(), "and waiting to be saved");
+    assert!(app.session.journal.iter().any(|(c, _)| c == "develop.paste"), "{:?}", app.session.journal);
+    drive.full.store(false, std::sync::atomic::Ordering::SeqCst);
+    app.run("library.info", json!({})).unwrap();
+    assert!(app.session.unsaved().is_none(), "the retry saved it");
+    assert!(app.session.journal.iter().any(|(c, _)| c == "develop.paste"), "{:?}", app.session.journal);
 }

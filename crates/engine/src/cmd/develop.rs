@@ -120,6 +120,9 @@ pub(crate) struct PasteItems {
     pub(crate) kept_profiles: HashSet<PhotoId>,
     /// The photos a conversion could not be measured on ([`super::negative::MeasurePlan`]), once it has run.
     pub(crate) failed: super::negative::NotMeasured,
+    /// The photos whose Auto white balance was worked out on the scan the paste read to measure them: their numbers
+    /// are stored as they are, not read again from the file when the paste is written.
+    pub(crate) auto_wb: Vec<PhotoId>,
 }
 
 /// Prepare the settings `partial` gives each of `ids` for a paste or sync. A conversion that comes without its
@@ -139,7 +142,7 @@ pub(crate) fn paste_items(s: &mut Session, ids: &[PhotoId], source: Option<&str>
             Some((*id, d))
         })
         .collect();
-    PasteItems { settings, kept_profiles, failed: Default::default() }
+    PasteItems { settings, kept_profiles, failed: Default::default(), auto_wb: Vec::new() }
 }
 
 /// For a Convert Negative group the preset holds (`conversion`: the film, tone and sliders, `measurement`: the

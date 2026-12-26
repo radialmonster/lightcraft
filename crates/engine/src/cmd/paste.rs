@@ -155,7 +155,10 @@ impl PasteRun {
         let PasteRun { plan, measured } = self;
         let PastePlan { command, label, partial, copied_ai, from, mut items, unchanged, .. } = plan;
         unchanged.check(s, command)?;
-        items.failed = measured.fill(s, &mut items.settings);
+        // (noted when the plan was made, which in the app is outside the command that writes the paste: a note made
+        // there is dropped by the next command. The session keeps them in a set, so the in-place command counts each once)
+        items.kept_profiles.iter().for_each(|id| s.note_kept_own_profile(*id));
+        measured.fill(s, &mut items);
         let mut out = s.paste_commit(items, &partial, copied_ai, &label)?;
         if let Some(prev) = from {
             out["from"] = json!(prev.0);

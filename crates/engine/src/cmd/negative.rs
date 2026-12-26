@@ -439,12 +439,17 @@ pub(crate) struct MeasurePlan {
     /// The indexes in `items` of the photos to measure, each with the settings it will have.
     asked: Vec<(usize, std::sync::Arc<DevelopSettings>)>,
     reads: Vec<crate::media::FrameRead>,
+    /// For each photo asked that is on Auto white balance, the facts its read gives with the pixels: its Auto is worked
+    /// out on the worker too, from the scan it read, so that writing the paste reads no file on the session's thread.
+    auto_wb: Vec<Option<crate::media::ReadFacts>>,
 }
 
 /// What [`MeasurePlan::run`] found: one result per photo asked.
 pub(crate) struct Measured {
     asked: Vec<(usize, std::sync::Arc<DevelopSettings>)>,
     found: Vec<Found>,
+    /// Each photo's Auto white balance, worked out on its scan with its measurement (`None`: not on Auto, or not read).
+    wb: Vec<Option<lightcraft_develop::WhiteBalance>>,
     learned: Vec<LearnedFacts>,
 }
 
@@ -461,7 +466,9 @@ impl MeasurePlan {
             .collect();
         let wanted: Vec<_> = asked.iter().filter_map(|(i, d)| Some((items.get(*i)?.0, Some(d.clone())))).collect();
         let reads = s.frame_reads(&wanted, SCAN);
-        MeasurePlan { asked, reads }
+        let auto_wb =
+            asked.iter().zip(&reads).map(|((_, d), read)| (d.wb.mode == lightcraft_develop::WbMode::Auto).then(|| s.read_facts(read))).collect();
+        MeasurePlan { asked, reads, auto_wb }
     }
 
     /// Whether pasting `partial` can measure: only a paste that brings the conversion (a key of `negative` that is not
@@ -475,7 +482,7 @@ impl MeasurePlan {
 
     /// A plan that reads nothing.
     pub(crate) fn none() -> MeasurePlan {
-        MeasurePlan { asked: Vec::new(), reads: Vec::new() }
+        MeasurePlan { asked: Vec::new(), reads: Vec::new(), auto_wb: Vec::new() }
     }
 
     /// How many scans are read.
@@ -485,30 +492,52 @@ impl MeasurePlan {
 
     /// Reads and measures each scan, `progress(done, total)` after each. `None` when `cancel` was set.
     pub(crate) fn run(self, cancel: &std::sync::atomic::AtomicBool, progress: &(dyn Fn(u64, u64) + Sync)) -> Option<Measured> {
-        let MeasurePlan { asked, reads } = self;
+        let MeasurePlan { asked, reads, auto_wb } = self;
         let mut found = Vec::with_capacity(reads.len());
+        let mut wb = Vec::with_capacity(reads.len());
         let learned = read_batches(
             &reads,
             cancel,
             progress,
-            |i, src| match asked.get(i) {
-                Some((_, d)) => measure_read(src, d, "paste"),
-                None => Err(Unmeasured { why: "the photo is no longer part of the paste".into(), flat: None }),
+            |i, src| {
+                let Some((_, d)) = asked.get(i) else {
+                    return (Err(Unmeasured { why: "the photo is no longer part of the paste".into(), flat: None }), None);
+                };
+                let got = measure_read(&src.image, d, "paste");
+                // (its Auto on the positive the paste writes: with the measurement, or from the preset's levels when
+                // the frame could not be measured)
+                let auto = auto_wb.get(i).and_then(Option::as_ref).map(|facts| {
+                    let mut next = (**d).clone();
+                    next.negative.measured = got.as_ref().ok().cloned();
+                    crate::work_out_auto_wb(&src.image, &facts.of(src), &mut next);
+                    next.wb
+                });
+                (got, auto)
             },
-            |_, got| found.push(got.unwrap_or_else(|why| Err(Unmeasured { why, flat: None }))),
+            |_, got| {
+                let (got, auto) = got.unwrap_or_else(|why| (Err(Unmeasured { why, flat: None }), None));
+                found.push(got);
+                wb.push(auto);
+            },
         )?;
-        Some(Measured { asked, found, learned })
+        Some(Measured { asked, found, wb, learned })
     }
 }
 
 impl Measured {
-    /// Puts each measurement on its photo in `items` (the items the plan was made from). The photos that could not be
-    /// measured, with the reason, are returned; they convert from the preset's levels.
-    pub(crate) fn fill(self, s: &mut Session, items: &mut [(crate::PhotoId, DevelopSettings)]) -> NotMeasured {
+    /// Puts each measurement on its photo in `items.settings` (the items the plan was made from), with the Auto white
+    /// balance worked out on the same scan (those photos are listed in `items.auto_wb`). The photos that could not be
+    /// measured, with the reason, go to `items.failed`; they convert from the preset's levels.
+    pub(crate) fn fill(self, s: &mut Session, items: &mut super::PasteItems) {
         s.learn_from_reads(&self.learned);
         let mut failed = NotMeasured::default();
-        for ((i, _), found) in self.asked.into_iter().zip(self.found) {
-            let Some((id, d)) = items.get_mut(i) else { continue };
+        let wb = self.wb.into_iter().chain(std::iter::repeat(None));
+        for (((i, _), found), wb) in self.asked.into_iter().zip(self.found).zip(wb) {
+            let Some((id, d)) = items.settings.get_mut(i) else { continue };
+            if let Some(wb) = wb {
+                d.wb = wb;
+                items.auto_wb.push(*id);
+            }
             match found {
                 Ok(m) => d.negative.measured = Some(m),
                 Err(u) => {
@@ -517,7 +546,7 @@ impl Measured {
                 }
             }
         }
-        failed
+        items.failed = failed;
     }
 }
 
@@ -650,12 +679,15 @@ fn refuse_during_drag(s: &Session, ids: &[crate::PhotoId], c: &str) -> Result<()
 
 /// What a batch conversion, a roll or a paste checks before it writes, as it was when the command was planned: the
 /// library, the undos and redos made ([`Session::rewinds`]: writing after an undo would drop the redo history the user
-/// just made), each target's settings (an edit, committed or live, changes them), and whether it is in Recently Deleted and
+/// just made), the camera profiles, each target's settings (an edit, committed or live, changes them), and whether it is in Recently Deleted and
 /// which file it is (a relinked photo's measurement would be the old file's). Edits, ratings and imports of other photos
 /// meanwhile leave the result as valid as it was, so they let it through.
 pub(crate) struct Unchanged {
     library: u64,
     rewinds: u64,
+    /// The camera profiles there were ([`crate::camera_profiles::profiles_key`]): a raw read with them measures in
+    /// colours the photo has only while they stay.
+    profiles: u64,
     settings: Vec<(crate::PhotoId, std::sync::Arc<DevelopSettings>)>,
     /// Each target's deleted flag and source, in the order of `settings` (`None`: not in the catalog).
     files: Vec<Option<(bool, lightcraft_catalog::Source)>>,
@@ -664,7 +696,7 @@ pub(crate) struct Unchanged {
 impl Unchanged {
     pub(crate) fn of(s: &Session, settings: Vec<(crate::PhotoId, std::sync::Arc<DevelopSettings>)>) -> Unchanged {
         let files = settings.iter().map(|(id, _)| Self::file_of(s, *id)).collect();
-        Unchanged { library: s.library_generation(), rewinds: s.rewinds(), settings, files }
+        Unchanged { library: s.library_generation(), rewinds: s.rewinds(), profiles: crate::camera_profiles::profiles_key(), settings, files }
     }
 
     fn file_of(s: &Session, id: crate::PhotoId) -> Option<(bool, lightcraft_catalog::Source)> {
@@ -678,6 +710,8 @@ impl Unchanged {
             "another library was opened"
         } else if s.rewinds() != self.rewinds {
             "an undo or a redo happened"
+        } else if crate::camera_profiles::profiles_key() != self.profiles {
+            "the camera profiles changed"
         } else if self.settings.iter().zip(&self.files).any(|((id, _), before)| Self::file_of(s, *id) != *before) {
             "one of its photos was removed, moved or relinked"
         } else if self.settings.iter().any(|(id, before)| s.develop_of(*id).is_none_or(|now| now != *before)) {
@@ -703,7 +737,7 @@ fn read_batches<T: Send>(
     reads: &[crate::media::FrameRead],
     cancel: &std::sync::atomic::AtomicBool,
     progress: &(dyn Fn(u64, u64) + Sync),
-    each: impl Fn(usize, &std::sync::Arc<lightcraft_raster::Rgb32f>) -> T + Sync,
+    each: impl Fn(usize, &crate::media::DecodedSource) -> T + Sync,
     mut sink: impl FnMut(usize, std::result::Result<T, String>),
 ) -> Option<Vec<LearnedFacts>> {
     use rayon::prelude::*;
@@ -725,7 +759,12 @@ fn read_batches<T: Send>(
                     return Err("stopped".to_string());
                 }
                 let source = read.load()?;
-                let made = each(first + i, &source.image);
+                // (a raw decoded with other camera profiles than there are now, one the plan found in memory before
+                // they changed, would be measured in colours the photo no longer has)
+                if !source.fits_profiles(crate::camera_profiles::profiles_key()) {
+                    return Err(crate::media::PROFILES_CHANGED.to_string());
+                }
+                let made = each(first + i, &source);
                 Ok((made, read.learned(&source)))
             })
             .collect();
@@ -857,6 +896,7 @@ impl ConvertPlan {
             cancel,
             progress,
             |i, src| {
+                let src = &src.image;
                 let (id, d) = &asked[i];
                 if self.checks.get(id).is_some_and(|hash| *hash == crate::media::scan_fingerprint(src)) {
                     return None;
@@ -1006,6 +1046,7 @@ impl RollPlan {
             cancel,
             progress,
             |i, src| {
+                let src = &src.image;
                 // each frame as its own measurement would read it
                 let d = &before[i].1;
                 frame_scan(src, d, d.negative.measure_border, c).map_err(reason)
@@ -1304,6 +1345,26 @@ mod tests {
         d.crop.geometry.rect = Rect::new(rect[0], rect[1], rect[2], rect[3]);
         d.crop.geometry.angle = angle;
         d
+    }
+
+    /// A frame read from a raw decoded with other camera profiles than there are now (a decode the plan found in memory
+    /// before they changed) is not measured: its colours are not the photo's any more.
+    #[test]
+    fn a_frame_decoded_with_other_camera_profiles_is_not_measured() {
+        let now = crate::camera_profiles::profiles_key();
+        let mut d = DevelopSettings::default();
+        d.negative.enabled = true;
+        let plan = |profiles: u64| {
+            let info = lightcraft_pipeline::SourceInfo { raw: true, ..Default::default() };
+            let decoded = crate::media::DecodedSource { profiles, ..crate::media::DecodedSource::new(std::sync::Arc::new(scan(64, 48)), Some(info)) };
+            let read = crate::media::FrameRead::of_decoded(crate::PhotoId(1), decoded);
+            MeasurePlan { asked: vec![(0, std::sync::Arc::new(d.clone()))], reads: vec![read], auto_wb: vec![None] }
+        };
+        let never = std::sync::atomic::AtomicBool::new(false);
+        let why = |profiles| plan(profiles).run(&never, &|_, _| {}).unwrap().found.remove(0).err().map(|u| u.why);
+        assert_eq!(why(now), None, "a decode with the profiles there are is measured");
+        let stale = why(!now).unwrap_or_default();
+        assert!(stale.contains("camera profiles"), "{stale}");
     }
 
     /// A turned crop is measured only where it overlaps the turned scan: the bounding box of the

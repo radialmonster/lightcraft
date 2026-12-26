@@ -95,8 +95,9 @@ measured on its own scan (one that can't be measured converts from the preset's 
 `notMeasured`). In the app those scans are read in the background, as for the conversion of several photos below:
 an activity row (**Measuring pasted negatives**, kind `pasteNegatives`) counts them and stops with its ✕, and the paste
 is written as one undo step when the last scan is measured. Stopping writes nothing, and so does an edit of one of the
-targets, its removal or relinking, an undo, a redo or another library meanwhile (a toast says which: paste again); rating or editing other photos
-does not. Another paste or sync is refused until it is done.
+targets, its removal or relinking, an undo, a redo, another library or a change of the camera profiles meanwhile (a toast
+says which: paste again); rating or editing other photos does not. A target on Auto white balance has its Auto worked out
+in the background too, on the scan just measured. Another paste or sync is refused until it is done, and says so.
 
 With both ticked the targets convert with the source's measurement, as a lab scans a roll. A
 saved selection, preset or command that names the old group, `negative`, means both. A copy states the whole
@@ -169,7 +170,7 @@ converted.
 
 The measurement and the selectors read the preview-size copy of the scan. A selection is read and measured a few frames at a time, in parallel, on rayon's thread pool.
 
-In the app, the conversion of several photos and **Measure Selection as a Roll** run in the background: the window stays usable, the activity stack shows a row (**Converting negatives**, kind `convertNegatives`, or **Measuring the roll**, kind `measureRoll`) that counts the frames and stops with its ✕, and the result is written as one undo step when the last frame is done. Stopping writes nothing. If the library, the undo history or the settings of one of the frames changed while the frames were read (an edit, an undo, another library), nothing is written and a toast says the selection changed: run the command again. Only one of the two runs at a time. A call with `wait: true`, and the CLI and scripts that run without a window, run the command in place and answer with its result; the app answers `{pending: true}` otherwise, also to an MCP call while a window is open (it goes to the window and adds no `wait`: pass `wait: true`, or watch `activity.list`). The measurement uses the
+In the app, the conversion of several photos and **Measure Selection as a Roll** run in the background: the window stays usable, the activity stack shows a row (**Converting negatives**, kind `convertNegatives`, or **Measuring the roll**, kind `measureRoll`) that counts the frames and stops with its ✕, and the result is written as one undo step when the last frame is done. Stopping writes nothing. If one of the frames was edited, removed, moved or relinked while the frames were read, or an undo, a redo, another library or a change of the camera profiles came in between, nothing is written and a toast says which: run the command again. Only one of the two runs at a time. A call with `wait: true`, and the CLI and scripts that run without a window, run the command in place and answer with its result; the app answers `{pending: true}` otherwise, also to an MCP call while a window is open (it goes to the window and adds no `wait`: pass `wait: true`, or watch `activity.list`). The measurement uses the
 crop as the render shows it: a straighten angle is applied, so the measured area is the turned crop.
 Lens and perspective corrections are not.
 

@@ -783,6 +783,27 @@ fn background_paste_rejects_open_destination_interactions_without_changing_histo
     }
 }
 
+/// An undo of another photo while the AI masks of a paste are computed: committing the paste would drop the redo
+/// history the undo made, so it writes nothing and says why.
+#[cfg(feature = "sam")]
+#[test]
+fn an_undo_while_the_ai_masks_are_computed_writes_nothing() {
+    let (mut s, source, target) = copied();
+    let unrelated = s.catalog.photos().find(|p| p.id != source && p.id != target).unwrap().id;
+    let mut edited = (*s.develop_of(unrelated).unwrap()).clone();
+    edited.light.exposure = 0.7;
+    s.set_develop(unrelated, edited, "Unrelated edit").unwrap();
+    let before = s.develop_of(target).unwrap();
+    s.segmenter.paste = Some(completed_paste(&s, &[target]));
+    assert_eq!(s.undo_step().unwrap(), "Unrelated edit");
+    let redo = s.redo.len();
+    let polled = s.segment_poll();
+    assert!(!polled.changed);
+    assert!(polled.messages.iter().any(|m| m.contains("undo")), "{:?}", polled.messages);
+    assert_eq!(s.develop_of(target).unwrap(), before, "nothing is pasted");
+    assert_eq!(s.redo.len(), redo, "the redo history stays");
+}
+
 #[cfg(feature = "sam")]
 #[test]
 fn background_paste_allows_interactions_on_unrelated_photos() {
