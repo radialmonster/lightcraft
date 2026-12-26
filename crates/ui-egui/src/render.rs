@@ -361,6 +361,9 @@ pub trait RenderOffload {
     fn try_start(&mut self, slot: Slot, job: RenderJob) -> Option<RenderJob>;
     /// Finished jobs since the last call: (slot, result, run time in ms).
     fn finished(&mut self) -> Vec<(Slot, RenderResult, f64)>;
+    /// The views' stage caches are let go of ([`Renderer::leave_detail`]): an offload that keeps its own per-view
+    /// caches drops them, and a job of those views it was given before this call doesn't fill them again.
+    fn retire_stages(&mut self, _views: &[Slot]) {}
 }
 
 /// A job's result as the pool hands it back: the render and its texture pixels, converted on the
@@ -1312,15 +1315,28 @@ impl Renderer {
     }
 
     /// The Detail view is no longer shown: let go of what only it uses. The stage caches of the
-    /// loupe, Before and Hover go (a slider drag's intermediate images, often over 100 MB), and so does
-    /// the queued work of Before, Hover and the full-size camera preview, but every finished picture
+    /// loupe, Before and Hover go (a slider drag's intermediate images, often over 100 MB), here and in
+    /// an offload's workers, and so does the queued work of the loupe, Before, Hover and the full-size
+    /// camera preview (a queued job holds its view's stage cache, and an edit not rendered yet is
+    /// rendered on return rather than in a view that doesn't show it), but every finished picture
     /// stays (the loupe, Before, Hover, the camera preview), so going back shows them at once and only
     /// the first edit there redoes every stage. A job already running finishes: its picture is kept,
-    /// but it never brings its stage cache back. Cheap when there is nothing to let go of (it runs
-    /// every frame outside Detail).
+    /// and its stage cache goes with it. Cheap when there is nothing to let go of (it runs every frame
+    /// outside Detail).
     pub fn leave_detail(&mut self) {
+        let mut retired = Vec::new();
         for slot in [Slot::Main, Slot::Before, Slot::Hover] {
-            self.stages.remove(&slot);
+            if self.stages.remove(&slot).is_some() {
+                retired.push(slot);
+            }
+        }
+        if !retired.is_empty()
+            && let Some(off) = self.offload.as_mut()
+        {
+            off.retire_stages(&retired);
+        }
+        if self.pending.contains_key(&Slot::Main) {
+            self.drop_queued(Slot::Main);
         }
         for slot in [Slot::Before, Slot::Hover, Slot::QuickFull] {
             // (a dropped stand-in is asked for again on return: it no longer counts as asked for)
@@ -1328,6 +1344,12 @@ impl Renderer {
                 self.quick_tried.remove(&slot);
             }
         }
+    }
+
+    /// The stage cache `slot`'s next render reuses, to check its lifetime.
+    #[cfg(test)]
+    pub(crate) fn stage_cache(&self, slot: Slot) -> Option<std::sync::Weak<StageCache>> {
+        self.stages.get(&slot).map(Arc::downgrade)
     }
 
     /// The Detail view is no longer shown: drop the look-ahead's stand-ins still queued or running

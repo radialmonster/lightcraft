@@ -594,13 +594,55 @@ mod in_the_loupe {
         assert!(!h.app.renderer.is_pending(Slot::Before), "no new Before render to go back");
     }
 
-    // Given a photo open in Detail with an edit still rendering, when the grid is shown, then the
-    // loupe's stage cache is let go of at once (not after a minute idle) and the late render does
-    // not bring it back; its picture stays, so going back shows the photo with no new render (#6792)
+    /// Runs every job at once, except the loupe's, which it starts and keeps running until the test
+    /// finishes it ([`finish_main`]); records the views whose stages it was told to retire.
+    #[derive(Default)]
+    struct Running {
+        main: Vec<RenderJob>,
+        done: Vec<(Slot, RenderResult, f64)>,
+        retired: Vec<Vec<Slot>>,
+    }
+
+    struct RunningOffload(Rc<RefCell<Running>>);
+
+    impl RenderOffload for RunningOffload {
+        fn try_start(&mut self, slot: Slot, job: RenderJob) -> Option<RenderJob> {
+            let mut w = self.0.borrow_mut();
+            if slot == Slot::Main {
+                w.main.push(job);
+            } else {
+                let r = job.run();
+                w.done.push((slot, r, 0.0));
+            }
+            None
+        }
+        fn finished(&mut self) -> Vec<(Slot, RenderResult, f64)> {
+            std::mem::take(&mut self.0.borrow_mut().done)
+        }
+        fn retire_stages(&mut self, views: &[Slot]) {
+            self.0.borrow_mut().retired.push(views.to_vec());
+        }
+    }
+
+    /// Run the loupe's started jobs to their end (each lets go of its stage cache) and hand back their results.
+    fn finish_main(work: &Rc<RefCell<Running>>) {
+        let jobs = std::mem::take(&mut work.borrow_mut().main);
+        for job in jobs {
+            let r = job.run();
+            work.borrow_mut().done.push((Slot::Main, r, 0.0));
+        }
+    }
+
+    // Given a photo open in Detail with an edit still queued behind a busy renderer, when the grid is
+    // shown, then the queued job goes with the loupe's stage cache (nothing holds it any more) and no
+    // render starts in the grid; the picture shown before the edit stays, and going back renders the
+    // edit (#6792)
     #[test]
-    fn leaving_detail_lets_go_of_its_stage_cache_but_not_its_picture() {
+    fn leaving_detail_retires_a_queued_edit_and_its_stage_cache() {
         let (_fx, mut h, _) = detail();
         assert!(stage_bytes(&h) > 0, "the loupe keeps its stages for the next drag");
+        let cache = h.app.renderer.stage_cache(Slot::Main).expect("the loupe's stage cache");
+        let shown = h.app.renderer.textures.get(&Slot::Main).map(|t| t.key).expect("the photo is shown");
         let open = Rc::new(std::cell::Cell::new(false));
         h.app.renderer.set_offload(Box::new(crate::headless::RenderGate::holding(open.clone(), |s| s == Slot::Main)));
         h.request("engine.execute", json!({"command": "develop.set", "params": {"control": "light.exposure", "value": 0.5}}), T);
@@ -608,9 +650,42 @@ mod in_the_loupe {
         assert!(h.app.renderer.is_pending(Slot::Main), "the edit's render waits");
         h.request("ui.set", json!({"view": "photoGrid"}), T);
         h.step();
-        assert_eq!(stage_bytes(&h), 0, "nothing of the loupe's stages is kept in the grid");
+        assert!(cache.upgrade().is_none(), "nothing holds the loupe's stage cache in the grid, not even the queued edit");
+        assert!(!h.app.renderer.is_pending(Slot::Main), "the queued edit is retired");
         open.set(true);
         h.settle(SETTLE);
+        assert_eq!(h.app.renderer.textures.get(&Slot::Main).map(|t| t.key), Some(shown), "no obsolete render ran in the grid");
+        assert_eq!(stage_bytes(&h), 0, "and no stages came back");
+        h.request("ui.set", json!({"view": "detail"}), T);
+        h.settle(SETTLE);
+        let now = h.app.renderer.textures.get(&Slot::Main).map(|t| t.key);
+        assert!(now.is_some() && now != Some(shown), "back in Detail, the edit is rendered");
+    }
+
+    // Given a photo open in Detail with an edit already rendering, when the grid is shown, then the
+    // loupe's stage cache is let go of at once (also in the workers of an offload): only the running
+    // job holds it, until it ends; its picture stays, so going back shows the photo with no new render
+    // (#6792)
+    #[test]
+    fn leaving_detail_lets_a_running_edit_end_without_its_stage_cache() {
+        let (_fx, mut h, _) = detail();
+        let cache = h.app.renderer.stage_cache(Slot::Main).expect("the loupe's stage cache");
+        let work = Rc::new(RefCell::new(Running::default()));
+        h.app.renderer.set_offload(Box::new(RunningOffload(work.clone())));
+        h.request("engine.execute", json!({"command": "develop.set", "params": {"control": "light.exposure", "value": 0.5}}), T);
+        h.step();
+        assert!(!work.borrow().main.is_empty(), "the edit's render is running");
+        h.request("ui.set", json!({"view": "photoGrid"}), T);
+        h.step();
+        assert_eq!(stage_bytes(&h), 0, "nothing of the loupe's stages is kept in the grid");
+        assert!(work.borrow().retired.iter().any(|v| v.contains(&Slot::Main)), "the offload's workers retire theirs");
+        let retirements = work.borrow().retired.len();
+        h.step();
+        assert_eq!(work.borrow().retired.len(), retirements, "once, not every frame");
+        assert!(cache.upgrade().is_some() && h.app.renderer.is_pending(Slot::Main), "the running edit still holds it");
+        finish_main(&work);
+        h.settle(SETTLE);
+        assert!(cache.upgrade().is_none(), "the finished edit let go of it");
         let key = h.app.renderer.textures.get(&Slot::Main).map(|t| t.key).expect("the late render is shown");
         assert_eq!(stage_bytes(&h), 0, "the late render brought no stages back");
         h.request("ui.set", json!({"view": "detail"}), T);
