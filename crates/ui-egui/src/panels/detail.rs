@@ -192,12 +192,12 @@ pub enum Gesture {
 }
 
 /// Outside the Detail view (every frame; cheap once done): let go of what only it uses, see
-/// [`crate::render::Renderer::leave_detail`], and drop its look-ahead (stand-ins, prepared decodes
-/// and thumbnails of the photos next to the open one), whose queued jobs would otherwise run before
-/// the view now shown gets its own. Running ones finish and their results are thrown away.
+/// [`crate::render::Renderer::leave_detail`], and drop its look-ahead's work (stand-ins, prepared
+/// decodes and thumbnails of the photos next to the open one), whose queued jobs would otherwise run
+/// before the view now shown gets its own; finished stand-ins stay for a quick return.
 pub(crate) fn leave(app: &mut LightcraftApp) {
     app.renderer.leave_detail();
-    look_ahead::clear(app);
+    look_ahead::leave(app);
 }
 
 /// Draw the Develop loupe: the optional filmstrip, the fitted or zoomed photo (before/after and
