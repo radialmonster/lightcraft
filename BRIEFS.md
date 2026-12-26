@@ -161,3 +161,12 @@ Leaving Detail keeps its render stages, textures and queued look-ahead until the
 
 ## 6269
 Remainder only: a recursive expand in the Local panel stops at its 256-folder cap without a word, and the command still reports success (crates/ui-egui/src/panels/left.rs about 432-531, local.rs about 143-177). Tell the person and the caller that the cap was reached, and document it where the command is documented.
+
+## 3064-r2
+claude/3064-clock (5cd17716b) got a review: REPORT.md on claude/report-3064-review. New branch claude/3064-r2, ONE commit on current upstream/main, settling its three findings and nits: every rewritten test must fail when the behaviour it guards breaks (redo the reviewer's three reverts and your own for each test) and still pass under the nice 19 load. A failure must end within seconds, not minutes. Report claude/report-3064-r2 with the draft PR title and body; decide from the issue's list whether it is "Part of #3064" or "Fixes #3064".
+
+## review-2556-r3
+Short review of claude/2556-r3 at e0692b307 (one commit, "Part of #2556"); the review before it is claude/report-2556-r2-review, PR text in claude/report-2556-r3. Check that its findings are settled without new ones, that ordinary photos (dust, a few hundred spots, strokes) render byte-identical to main, and that the claims in the text match the code. A remaining limit that the PR text states openly is no finding. Report claude/report-2556-r3-review.
+
+## review-6866
+Review claude/6866-fix at 2cba846ee (one commit), for #6866 and #6276; PR text in claude/report-6866-b. Above all: histories with several waiting masks on one and on two photos, edits made between the request and its result (the fill rewrites those steps: can a step's label or its diff become wrong), component indices after a removal or a reorder, undo limits, the catalog's saved history, memory kept by large selections in many steps, and the sam-less and web builds. Report claude/report-6866-review.
