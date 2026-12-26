@@ -133,3 +133,9 @@ Review claude/5771-fix at 6b22293b0 (one commit), for #5771; PR text in claude/r
 
 ## review-6693
 Review claude/6693-color-range at 54c39f87c (one commit), for #6693; PR text in claude/report-6693. Above all: fine detail and edges on real-looking textures (foliage, hair, fabric) that the blur now selects or drops, small and large photos, crops and 1:1 windows against the export, cost at 60 MP on the CPU and GPU buffers, and everything a new process needs. Report claude/report-6693-review.
+
+## 6188-r2
+claude/6188-fix (753ea38f9) got a review: REPORT.md on claude/report-6188-review. New branch claude/6188-r2, ONE commit on current upstream/main, settling it: compare the evidence for both scales as proposed and decline only when the 120 band fits, so that thin, soft-edged and slightly small-gate 35 mm strips crop as on main. Tests: the reviewer's thin and soft cases still crop, the 120 cases say why they are declined where that is certain. Correct the doc sentence and the PR text. Report claude/report-6188-r2, `Fixes #6188`.
+
+## review-2683
+Short review of claude/2683-r2 at 0f46f3c8f (one commit, "Part of #2683"); the first review is claude/report-2683-review, PR text in claude/report-2683-r2. Check that its points are settled without new ones: the held-locks list against forks, panics, a failed unlock and two threads; every match on LockError; that nothing shows a false message. Report claude/report-2683-r2-review.
