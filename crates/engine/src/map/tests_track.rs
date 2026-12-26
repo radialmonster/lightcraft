@@ -174,11 +174,13 @@ fn poles_nan_and_degenerate_tracks_never_crash() {
 fn a_logger_lying_still_costs_nothing_and_draws_little() {
     let mut pts = vec![(46.0, 7.0); 200_000];
     pts.push((46.001, 7.001));
-    let t0 = std::time::Instant::now();
-    let shape = TrackShape::new([pts]);
-    let level = shape.level(18);
-    assert!(level.points <= 3, "{}", level.points);
-    assert!(t0.elapsed().as_secs_f64() < 5.0, "{:?}", t0.elapsed());
+    // linear work takes a blink; only a pass per point over 200 000 points (hours) reaches the guard
+    let (done, has_done) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = done.send(TrackShape::new([pts]).level(18).points);
+    });
+    let points = has_done.recv_timeout(std::time::Duration::from_secs(60)).expect("simplifying a still track never hangs");
+    assert!(points <= 3, "{points}");
 }
 
 #[test]

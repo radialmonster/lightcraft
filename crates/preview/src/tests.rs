@@ -395,10 +395,40 @@ fn pool_shutdown_reports_workers_and_drop_does_not_wait_again() {
     assert_eq!(p.live_workers(), 0);
 
     let (mut p, _release) = pool_with_a_running_job();
+    let warned = pool_gave_up_waiting();
     assert!(!p.shutdown(std::time::Duration::ZERO));
-    let t0 = std::time::Instant::now();
+    assert_eq!(pool_gave_up_waiting(), warned + 1, "a wait that leaves a job running says so");
     drop(p);
-    assert!(t0.elapsed() < std::time::Duration::from_secs(1), "dropped after a shutdown: no second wait");
+    assert_eq!(pool_gave_up_waiting(), warned + 1, "dropped after a shutdown: no second wait");
+}
+
+/// The job pool's warnings, by the thread that logged them.
+struct PoolWarnings(std::sync::Mutex<Vec<std::thread::ThreadId>>);
+
+impl log::Log for PoolWarnings {
+    fn enabled(&self, m: &log::Metadata<'_>) -> bool {
+        m.level() == log::Level::Warn && m.target() == "lightcraft_preview::pool"
+    }
+    fn log(&self, r: &log::Record<'_>) {
+        if self.enabled(r.metadata()) {
+            self.0.lock().unwrap().push(std::thread::current().id());
+        }
+    }
+    fn flush(&self) {}
+}
+
+static POOL_WARNINGS: PoolWarnings = PoolWarnings(std::sync::Mutex::new(Vec::new()));
+
+/// How many times the job pool gave up waiting for running jobs on this thread: it warns each
+/// time a wait ends with jobs still running, so a call that never waited leaves this unchanged.
+fn pool_gave_up_waiting() -> usize {
+    static INSTALL: std::sync::Once = std::sync::Once::new();
+    INSTALL.call_once(|| {
+        log::set_logger(&POOL_WARNINGS).unwrap();
+        log::set_max_level(log::LevelFilter::Warn);
+    });
+    let me = std::thread::current().id();
+    POOL_WARNINGS.0.lock().unwrap().iter().filter(|id| **id == me).count()
 }
 
 #[test]
@@ -435,14 +465,14 @@ fn pool_stops_after_a_job_panicked_and_when_dropped_by_its_own_job() {
                 }
                 std::thread::yield_now();
             };
-            let t0 = std::time::Instant::now();
+            let warned = pool_gave_up_waiting();
             drop(own);
-            let _ = dropped.send(t0.elapsed());
+            let _ = dropped.send(pool_gave_up_waiting() - warned);
         }),
     );
     *slot.lock().unwrap() = Some(p);
-    let waited = has_dropped.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
-    assert!(waited < std::time::Duration::from_secs(1), "{waited:?}");
+    let gave_up = has_dropped.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+    assert_eq!(gave_up, 0, "the worker never waited for itself");
 }
 
 #[test]

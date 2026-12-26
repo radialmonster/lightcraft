@@ -1075,7 +1075,7 @@ fn summaries_name_merged_album_and_recently_added() {
 
 /// A chain of smart albums each testing the one before twice ("all of: album is X(k-1), album is
 /// X(k-1)") costs a pass per album, not 2^depth: each album's answer for a photo is worked out once
-/// per question. 25 albums deep stays instant.
+/// per question, at most once per album and photo however deep the chain goes.
 #[test]
 fn chains_of_smart_albums_stay_linear() {
     let mut c = Catalog::new();
@@ -1090,9 +1090,10 @@ fn chains_of_smart_albums_stay_linear() {
     for i in 0..20 {
         photo(&mut c, &format!("p{i}.jpg"), "2026-09-01T10:00:00");
     }
-    let start = std::time::Instant::now();
+    crate::rules::EVALUATED.with(|n| n.set(0));
     assert_eq!(c.album_count(AlbumId(26)), 20);
-    assert!(start.elapsed() < std::time::Duration::from_secs(2), "took {:?}", start.elapsed());
+    let worked = crate::rules::EVALUATED.with(std::cell::Cell::get);
+    assert!(worked <= 26 * 20, "{worked} evaluations for 26 albums of 20 photos");
 }
 
 /// A smart album's own album filter (not only its rules) counts in loops: A filtered to "in A" is
