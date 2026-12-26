@@ -1123,3 +1123,34 @@ fn alpha_cache_is_tied_to_the_mattes() {
     assert_eq!(c.take(Some(&a)).len(), 1);
     assert!(c.is_empty());
 }
+
+/// A Color Range's grain-free planes ([`RangePlanes`]) outlive the render that built them: a Refine change on the
+/// same frame and image reuses them (and selects what a fresh evaluation does), and another image builds new ones.
+#[test]
+fn evaluate_cached_keeps_the_colour_range_planes() {
+    let s = DevelopSettings { process: lightcraft_develop::Process::V36.version(), ..Default::default() };
+    let f = Frame::new(64, 48, &s, true);
+    assert!(f.color_range_grain_free);
+    let img = Rgb32f::from_fn(64, 48, |x, y| if (x / 3 + y) % 2 == 0 { [0.1, 0.2, 0.4] } else { [0.12, 0.2, 0.35] });
+    let log_l = Plane::new(64, 48);
+    let range = |refine| {
+        let shape = MaskShape::ColorRange { samples: vec![[0.55, -0.02, -0.08]], refine };
+        vec![Mask { id: 1, components: vec![MaskComponent { name: None, op: MaskOp::Add, invert: false, shape }], ..Default::default() }]
+    };
+    // (each held, so that a new one cannot take its address)
+    let held = |c: &AlphaCache| c.range.iter().flat_map(|(_, r)| r.iter().map(|(_, _, p)| p.clone())).collect::<Vec<_>>();
+    let same = |a: &[Arc<RangePlanes>], b: &[Arc<RangePlanes>]| a.len() == b.len() && a.iter().zip(b).all(|(a, b)| Arc::ptr_eq(a, b));
+    let mut cache = AlphaCache::default();
+    let keys = AlphaKeys { geo: 1, image: 2 };
+    evaluate_cached(&range(50.0), &f, (&img, &log_l), 0.0, None, keys, &mut cache);
+    let first = held(&cache);
+    assert_eq!(first.len(), 1, "one set of planes held");
+    let out = evaluate_cached(&range(30.0), &f, (&img, &log_l), 0.0, None, keys, &mut cache);
+    assert!(same(&held(&cache), &first), "a Refine change reuses the planes");
+    assert_eq!(cache.range_bytes().map(|(_, n)| n).sum::<usize>(), 64 * 48 * 16, "and counts their bytes");
+    let fresh = evaluate(&range(30.0), &f, 64, 48, &img, &log_l, 0.0, None);
+    assert_eq!(out[0].alpha.data, fresh[0].alpha.data, "and selects what a fresh evaluation does");
+    evaluate_cached(&range(30.0), &f, (&img, &log_l), 0.0, None, AlphaKeys { image: 3, ..keys }, &mut cache);
+    let other = held(&cache);
+    assert!(other.len() == 1 && !same(&other, &first), "another image builds its own planes");
+}

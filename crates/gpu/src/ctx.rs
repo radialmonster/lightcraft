@@ -111,7 +111,7 @@ const MODULES: &[Module] = &[
     Module {
         src: include_str!("wgsl/mask.wgsl"),
         bindings: &[("img", false, "f32"), ("log_l", false, "f32"), ("aux", false, "f32"), ("c", true, "f32"), ("alpha", true, "f32")],
-        entries: &["shape", "shape_pressure", "select_lab", "combine", "finalize"],
+        entries: &["shape", "shape_pressure", "select_lab", "range_level", "combine", "finalize"],
     },
     Module {
         src: include_str!("wgsl/present.wgsl"),

@@ -2265,8 +2265,8 @@ fn masks(
         cx.copy_into(ch, &alpha, n * list.len());
     }
     let comp_plane = cx.gpu.buffer(n);
-    // the colour ranges' `masks::RangePlanes` (the mean colours, three floats a pixel, then the mean squares) and
-    // the blur they were made with
+    // the colour ranges' `masks::RangePlanes` (the mean colours, three floats a pixel, then the mean squares, then
+    // the grain level) and the blur they were made with
     let mut range: Option<(u32, Buf)> = None;
     for (mi, m) in list.iter().enumerate() {
         let key = alphas.is_some().then(|| alpha_key(m, keys, ev));
@@ -2338,10 +2338,17 @@ fn masks(
                         // (three floats a pixel, then one: the Gaussian takes at most three channels)
                         let (lab, sq) = (cx.gpu.buffer(3 * n), cx.gpu.buffer(n));
                         cx.run("select_lab", &[n as u32, ev.exp2().to_bits()], &[Some(lin), None, None, Some(&sq), Some(&lab)], groups1(n));
-                        let planes = cx.gpu.buffer(4 * n);
+                        let planes = cx.gpu.buffer(4 * n + 1);
                         let (mean, mean_sq) = (gaussian(cx, &lab, w, h, 3, sigma), gaussian(cx, &sq, w, h, 1, sigma));
                         cx.copy_into(&mean, &planes, 0);
                         cx.copy_into(&mean_sq, &planes, 3 * n);
+                        // then the photo's grain level (`masks::RangePlanes::level`)
+                        // (every binding a buffer of its own or a read one: a shared stand-in would be read and written)
+                        let (level, unused) = (cx.gpu.buffer(1), cx.gpu.buffer(1));
+                        let mut lp = vec![w as u32, h as u32];
+                        lp.extend(cpu_masks::color_range_level_params());
+                        cx.run("range_level", &lp, &[Some(lin), Some(&planes), Some(lin), Some(&unused), Some(&level)], [1, 1, 1]);
+                        cx.copy_into(&level, &planes, 4 * n);
                         range = Some((sigma.to_bits(), planes));
                     }
                     Some(3)

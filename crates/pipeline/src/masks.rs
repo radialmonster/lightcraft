@@ -223,17 +223,20 @@ pub struct AlphaCache<P = Plane> {
     /// owner counts their bytes and frees them with it).
     mattes: Option<Weak<Mattes>>,
     slots: Vec<(u64, Arc<P>)>,
+    /// The Color Ranges' [`RangePlanes`] of the last render, keyed by its frame and image ([`AlphaKeys`]): a Refine
+    /// drag, a sample or Amount changes no plane (the CPU's; a renderer keeps its own).
+    range: Option<((u64, u64), RangeHeld)>,
 }
 
 impl<P> Clone for AlphaCache<P> {
     fn clone(&self) -> Self {
-        AlphaCache { mattes: self.mattes.clone(), slots: self.slots.clone() }
+        AlphaCache { mattes: self.mattes.clone(), slots: self.slots.clone(), range: self.range.clone() }
     }
 }
 
 impl<P> Default for AlphaCache<P> {
     fn default() -> Self {
-        AlphaCache { mattes: None, slots: Vec::new() }
+        AlphaCache { mattes: None, slots: Vec::new(), range: None }
     }
 }
 
@@ -254,6 +257,22 @@ impl<P> AlphaCache<P> {
     pub fn keep(&mut self, mattes: Option<&Arc<Mattes>>, slots: Vec<(u64, Arc<P>)>) {
         self.mattes = mattes.map(Arc::downgrade);
         self.slots = slots;
+    }
+
+    /// The Color Range planes held for a render with `keys`, taken out of the cache: hand back the ones the render
+    /// used with [`Self::keep_range`].
+    fn take_range(&mut self, keys: AlphaKeys) -> RangeHeld {
+        self.range.take().filter(|(k, _)| *k == (keys.geo, keys.image)).map(|(_, r)| r).unwrap_or_default()
+    }
+
+    /// Hold the Color Range planes a render with `keys` used, dropping any others.
+    fn keep_range(&mut self, keys: AlphaKeys, held: RangeHeld) {
+        self.range = (!held.is_empty()).then_some(((keys.geo, keys.image), held));
+    }
+
+    /// The bytes of the Color Range planes held, each counted once with its address.
+    pub fn range_bytes(&self) -> impl Iterator<Item = (usize, usize)> {
+        self.range.iter().flat_map(|(_, r)| r.iter().map(|(_, _, p)| (Arc::as_ptr(p) as usize, p.bytes())))
     }
 
     /// The alphas held.
@@ -443,7 +462,8 @@ pub(crate) fn evaluate_cached(
     let (w, h) = (img.width, img.height);
     let old = cache.take(mattes);
     let mut used = Vec::new();
-    let memo = RangeMemo::default();
+    // (the last render's Color Range planes, when its frame and image are this one's)
+    let memo = RangeMemo(std::sync::Mutex::new(cache.take_range(keys)));
     // (the same first `max_masks` as `evaluate`: the cache holds no more planes than a render keeps)
     let out = evaluated(masks, frame, w, h)
         .map(|m| {
@@ -457,6 +477,7 @@ pub(crate) fn evaluate_cached(
         })
         .collect();
     cache.keep(mattes, used);
+    cache.keep_range(keys, memo.0.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner));
     out
 }
 
@@ -952,8 +973,9 @@ pub fn color_range_tolerance(refine: f64) -> f32 {
 /// less averaged, and their grain leaves the tolerance: a flat area came out speckled at 1:1 and an export selected
 /// about half of what the preview showed. The photo without its grain ([`RangePlanes`]) is the same at every output
 /// size, so a preview, a zoomed view and an export select the same areas; it does not cross lines and edges, so a
-/// thin line of another colour across the selected one, or the rim beside a near colour, stays out as before (and a
-/// clean photo selects what it did); and the pixel as it is still counts, so nothing is selected less than before.
+/// thin line of another colour across the selected one, or the rim beside a near colour, stays out as before; it takes no
+/// more variance for grain than the photo's own grain level, so an even texture stays itself (and a clean photo with
+/// flat areas selects what it did); and the pixel as it is still counts, so nothing is selected less than before.
 /// V1 to V31 compare each output pixel alone.
 pub fn color_range_grain_free(s: &lightcraft_develop::DevelopSettings) -> bool {
     s.process.process() >= lightcraft_develop::Process::V36
@@ -987,6 +1009,8 @@ pub struct RangePlanes {
     mean: Rgb32f,
     mean_sq: Plane,
     step: usize,
+    /// The photo's own grain: the most variance a pixel's grain can have ([`RangePlanes::level`]).
+    level: f32,
 }
 
 impl RangePlanes {
@@ -998,7 +1022,32 @@ impl RangePlanes {
         let sq = lab.map(|[l, a, b]| l * l + a * a + b * b);
         // (each blurred in place: at 60 MP every plane of these is a gigabyte or near it)
         let mean = lightcraft_raster::blur::gaussian_owned(lab, sigma);
-        RangePlanes { mean, mean_sq: lightcraft_raster::blur::gaussian_owned(sq, sigma), step: color_range_grain_step(sigma) }
+        let mut planes =
+            RangePlanes { mean, mean_sq: lightcraft_raster::blur::gaussian_owned(sq, sigma), step: color_range_grain_step(sigma), level: 0.0 };
+        planes.level = planes.level();
+        planes
+    }
+
+    /// The photo's own grain level: [`COLOR_RANGE_GRAIN_BOUND`] times the variance that a [`COLOR_RANGE_LEVEL`]
+    /// share of the windows on a fixed grid of the frame ([`color_range_level_grid`]) stay below, binned as the GPU's
+    /// `masks` bins it ([`color_range_level_bin`]). Grain covers the whole photo, so the flattest windows hold it and
+    /// little else; a clean photo has flat areas (sky, walls, skin, out of focus), so its level is about 0, and an even
+    /// texture has a variance well above the grain of a grainy one.
+    fn level(&self) -> f32 {
+        let (w, h) = (self.mean.width, self.mean.height);
+        let mut bins = [0u32; COLOR_RANGE_LEVEL_BINS];
+        for (x, y) in color_range_level_grid(w, h) {
+            let ([l, a, b], sq) = self.at(x, y);
+            if let Some(n) = bins.get_mut(color_range_level_bin((sq - (l * l + a * a + b * b)).max(0.0))) {
+                *n += 1;
+            }
+        }
+        color_range_level_of(&bins)
+    }
+
+    /// The bytes the planes hold.
+    fn bytes(&self) -> usize {
+        (self.mean.data.len() * 3 + self.mean_sq.data.len()) * std::mem::size_of::<f32>()
     }
 
     /// The window centred on (x, y), clamped to the frame: its mean colour (L less 0.5) and mean squared norm.
@@ -1008,9 +1057,10 @@ impl RangePlanes {
         (self.mean.data.get(i).copied().unwrap_or_default(), self.mean_sq.data.get(i).copied().unwrap_or_default())
     }
 
-    /// The variance of the window centred on (x, y) (`.0`), and the grain's around it (`.1`): the least of that and
-    /// of the windows [`COLOR_RANGE_GRAIN_STEP`] sigmas left, right, above and below it. A line or an edge adds its
-    /// contrast to the variance of a window it crosses, and hardly to one beside it.
+    /// The variance of the window centred on (x, y) (`.0`), and the grain's around it (`.1`): the least of that, of
+    /// the windows [`COLOR_RANGE_GRAIN_STEP`] sigmas left, right, above and below it, and of the photo's grain level
+    /// ([`RangePlanes::level`]). A line or an edge adds its contrast to the variance of a window it crosses, and hardly
+    /// to one beside it; an even texture adds its contrast to all of them, but not to the level.
     fn variance(&self, x: usize, y: usize) -> (f32, f32) {
         let o = self.step;
         let var = |(x, y)| {
@@ -1019,13 +1069,13 @@ impl RangePlanes {
         };
         let own = var((x, y));
         let sides = [(x.saturating_sub(o), y), (x.saturating_add(o), y), (x, y.saturating_sub(o)), (x, y.saturating_add(o))];
-        (own, sides.into_iter().map(var).fold(own, f32::min))
+        (own, sides.into_iter().map(var).fold(own.min(self.level), f32::min))
     }
 
     /// The pixel at (x, y), of selection colour `lab`, without its grain (an adaptive Wiener filter): its window's
     /// mean where the window varies no more than grain does, itself where something else varies there (a line, a
-    /// letter, the rim of an edge, or anything on a clean photo), and in between by the share of the window's variance
-    /// that is more than grain. `tol` is the Color Range's tolerance ([`color_range_tolerance`]).
+    /// letter, the rim of an edge, an even texture, or anything on a clean photo with flat areas), and in between by
+    /// the share of the window's variance that is more than grain. `tol` is the Color Range's tolerance ([`color_range_tolerance`]).
     fn grain_free(&self, lab: [f32; 3], tol: f32, x: usize, y: usize) -> [f32; 3] {
         let (own, grain) = self.variance(x, y);
         let keep = (own - grain) / (own + color_range_flat(tol));
@@ -1052,6 +1102,59 @@ impl RangePlanes {
     }
 }
 
+/// The windows on a fixed grid of a `w` x `h` frame ([`COLOR_RANGE_LEVEL_GRID`] by as many, at the centres of equal
+/// cells) that measure the photo's grain level ([`RangePlanes::level`]; the GPU's `range_level` takes the same).
+fn color_range_level_grid(w: usize, h: usize) -> impl Iterator<Item = (usize, usize)> {
+    let n = COLOR_RANGE_LEVEL_GRID;
+    (0..n * n).map(move |k| ((2 * (k % n) + 1) * w / (2 * n), (2 * (k / n) + 1) * h / (2 * n)))
+}
+
+/// The histogram bin of a window's variance `v` for [`RangePlanes::level`]: its float exponent and the first two bits
+/// of its mantissa (bins a fifth of an octave or less apart), from 2^-40 (bin 0, and all below) to 2^8.
+fn color_range_level_bin(v: f32) -> usize {
+    ((v.to_bits() >> 21) as usize).saturating_sub(COLOR_RANGE_LEVEL_LOW).min(COLOR_RANGE_LEVEL_BINS - 1)
+}
+
+/// The grain level of a histogram of [`color_range_level_bin`]s: [`COLOR_RANGE_GRAIN_BOUND`] times the upper edge of
+/// the bin where a [`COLOR_RANGE_LEVEL`] share of the windows is reached (0 in the lowest bin).
+pub fn color_range_level_of(bins: &[u32]) -> f32 {
+    let total: u32 = bins.iter().sum();
+    let want = (total as f32 * COLOR_RANGE_LEVEL).ceil().max(1.0) as u32;
+    let mut seen = 0u32;
+    for (b, n) in bins.iter().enumerate() {
+        seen = seen.saturating_add(*n);
+        if seen >= want {
+            return if b == 0 { 0.0 } else { COLOR_RANGE_GRAIN_BOUND * f32::from_bits(((b + COLOR_RANGE_LEVEL_LOW + 1) << 21) as u32) };
+        }
+    }
+    0.0
+}
+
+/// The parameters of the GPU's `range_level` (after the frame's width and height): [`color_range_level_grid`]'s
+/// windows across, the windows [`color_range_level_of`] reaches, the lowest bin and the bins of
+/// [`color_range_level_bin`], and [`COLOR_RANGE_GRAIN_BOUND`] (`f32` bits).
+pub fn color_range_level_params() -> [u32; 5] {
+    let n = COLOR_RANGE_LEVEL_GRID * COLOR_RANGE_LEVEL_GRID;
+    [
+        COLOR_RANGE_LEVEL_GRID as u32,
+        (n as f32 * COLOR_RANGE_LEVEL).ceil().max(1.0) as u32,
+        COLOR_RANGE_LEVEL_LOW as u32,
+        COLOR_RANGE_LEVEL_BINS as u32,
+        COLOR_RANGE_GRAIN_BOUND.to_bits(),
+    ]
+}
+
+/// [`color_range_level_grid`]'s windows across and down.
+const COLOR_RANGE_LEVEL_GRID: usize = 64;
+/// [`color_range_level_bin`]: the bins, and the lowest one's (`f32::to_bits() >> 21`): 2^-40.
+const COLOR_RANGE_LEVEL_BINS: usize = 192;
+const COLOR_RANGE_LEVEL_LOW: usize = (127 - 40) << 2;
+/// The share of the windows below the photo's grain level ([`RangePlanes::level`]).
+const COLOR_RANGE_LEVEL: f32 = 0.25;
+/// How far a pixel's grain may exceed the photo's grain level ([`RangePlanes::level`]): grain is weaker in the
+/// shadows and the highlights than in the mid-tones, where the flattest windows may not be.
+const COLOR_RANGE_GRAIN_BOUND: f32 = 4.0;
+
 /// The variance below which a window counts as flat in [`RangePlanes::grain_free`], for a tolerance `tol` (the GPU's
 /// `masks` takes it too).
 pub fn color_range_flat(tol: f32) -> f32 {
@@ -1067,7 +1170,10 @@ pub fn color_range_grain_step(sigma: f32) -> usize {
 /// planes depend on the exposure and the blur (the frame), which a render's masks share but a lens blur's mask (no
 /// exposure) may not.
 #[derive(Default)]
-pub(crate) struct RangeMemo(std::sync::Mutex<Vec<(u32, u32, Arc<RangePlanes>)>>);
+pub(crate) struct RangeMemo(std::sync::Mutex<RangeHeld>);
+
+/// The [`RangePlanes`] a [`RangeMemo`] holds, by gain and blur (`f32` bits).
+type RangeHeld = Vec<(u32, u32, Arc<RangePlanes>)>;
 
 impl RangeMemo {
     fn planes(&self, img: &Rgb32f, gain: f32, sigma: f32) -> Arc<RangePlanes> {

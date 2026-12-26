@@ -213,3 +213,52 @@ fn colour_range_adds_no_rim_at_edges() {
         }
     }
 }
+
+/// Even textures of a clean photo (by name; colour at source pixel x, y), at about 4 to 5 window sigmas
+/// ([`crate::masks::color_range_blur`]) where a purely local grain estimate takes them for grain.
+const TEXTURES: [(&str, fn(usize, usize) -> [f32; 3]); 5] = [
+    ("stripes 8", |x, _| if (x / 4).is_multiple_of(2) { [0.02; 3] } else { [0.6; 3] }),
+    ("stripes 16", |x, _| if (x / 8).is_multiple_of(2) { [0.02; 3] } else { [0.6; 3] }),
+    ("checker 8", |x, y| if (x / 4 + y / 4).is_multiple_of(2) { [0.02; 3] } else { [0.6; 3] }),
+    ("weave 3", |x, y| if (x / 3 + y / 3).is_multiple_of(2) { [0.35, 0.03, 0.04] } else { [0.03, 0.05, 0.4] }),
+    ("foliage 2", |x, y| [[0.02, 0.06, 0.015], [0.10, 0.25, 0.05], [0.005; 3]][(uniform((((y / 2) << 20) | (x / 2)) as u64) * 3.0) as usize % 3]),
+];
+
+/// The share of the texture (left half) that a Color Range sampled on the wall (right half, the texture's mean
+/// colour) selects, under `process` at `refine`, in a `req` render.
+fn texture_selected(texture: fn(usize, usize) -> [f32; 3], process: Process, refine: f64, req: RenderRequest) -> f64 {
+    let n = (W / 2 * H) as f32;
+    let mut wall = [0f32; 3];
+    for y in 0..H {
+        for x in 0..W / 2 {
+            let c = texture(x, y);
+            (0..3).for_each(|k| wall[k] += c[k] / n);
+        }
+    }
+    let src = Rgb32f::from_fn(W, H, |x, y| if x < W / 2 { texture(x, y) } else { wall });
+    let mut s = with_range(process, sample_at(&src, Point::new(0.75, 0.5)));
+    if let MaskShape::ColorRange { refine: r, .. } = &mut s.masks[0].components[0].shape {
+        *r = refine;
+    }
+    let (mask, all) = mask_of(&src, &s, req);
+    share(&mask, all, |u, v| u < 0.45 && (0.05..0.95).contains(&u) && (0.05..0.95).contains(&v))
+}
+
+/// A clean, evenly textured area beside a wall of its mean colour stays out of a Color Range sampled on the wall as
+/// it did under V31, at full size and in a preview: its texture is not the photo's grain (the photo's grain level,
+/// about 0 here, bounds the local estimate). Before the bound, V36 selected up to half of each texture.
+#[test]
+fn colour_range_keeps_clean_textures_out() {
+    let cases = TEXTURES.iter().flat_map(|t| [(t, 50.0, RenderRequest::exact(W, H)), (t, 50.0, RenderRequest::fit(1280, 1280))]);
+    let extra =
+        TEXTURES.iter().filter(|(n, _)| n.starts_with("stripes 8") || n.starts_with("foliage")).map(|t| (t, 25.0, RenderRequest::exact(W, H)));
+    for ((name, texture), refine, req) in cases.chain(extra) {
+        let (old, new) = (texture_selected(*texture, Process::V31, refine, req), texture_selected(*texture, Process::V36, refine, req));
+        assert!(
+            new <= old + 0.02,
+            "{name}, Refine {refine}, {}x{}: {new:.3} of the texture selected under V36, {old:.3} under V31",
+            req.max_w,
+            req.max_h
+        );
+    }
+}

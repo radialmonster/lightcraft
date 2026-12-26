@@ -12,8 +12,8 @@ fn pos(x: u32, y: u32) -> vec2<f32> {
 //   0 linear: a.xy, d.xy, |d|²         1 radial: centre.xy, cos, sin, rx, ry, feather, invert
 //   2 luminance range: lo, hi, lo feather, hi feather, ev
 //   3 colour range: tol, gain, sample count (OkLab triples in aux), grain free, grain step (px), flat
-//     variance (grain free: log_l holds the blurred `select_lab`, `masks::RangePlanes`: process V36,
-//     `masks::color_range_grain_free`)
+//     variance (grain free: log_l holds the blurred `select_lab`, then the grain level, `range_level`:
+//     `masks::RangePlanes`, process V36, `masks::color_range_grain_free`)
 //   4 brush: stroke count (stroke records + dabs in aux)
 // `masks::chromaticity` of pixel i.
 fn chroma_at(i: u32) -> vec3<f32> {
@@ -214,11 +214,50 @@ fn grain_free(lab: vec3<f32>, x: u32, y: u32, o: u32, flat: f32) -> vec3<f32> {
     let yi = i32(y);
     let oi = i32(o);
     let own = window_variance(xi, yi);
-    let sides = min(min(window_variance(xi - oi, yi), window_variance(xi + oi, yi)), min(window_variance(xi, yi - oi), window_variance(xi, yi + oi)));
+    // (bounded by the photo's grain level, after the planes)
+    let level = log_l[4u * pu(0u) * pu(1u)];
+    let sides = min(min(min(window_variance(xi - oi, yi), window_variance(xi + oi, yi)), min(window_variance(xi, yi - oi), window_variance(xi, yi + oi))), level);
     let keep = (own - min(own, sides)) / (own + flat);
     let i = y * pu(0u) + x;
     let soft = vec3<f32>(log_l[3u * i] + 0.5, log_l[3u * i + 1u], log_l[3u * i + 2u]);
     return soft + keep * (lab - soft);
+}
+
+// `masks::RangePlanes::level`: the photo's grain level → alpha[0], from the planes in log_l (one workgroup).
+// P: w, h, grid (windows across and down), the windows to reach, lowest bin (`f32` bits >> 21), bins (at most
+// 192), bound (f32).
+var<workgroup> level_bins: array<atomic<u32>, 192>;
+
+@compute @workgroup_size(256)
+fn range_level(@builtin(local_invocation_index) t: u32) {
+    if (t < 192u) {
+        atomicStore(&level_bins[t], 0u);
+    }
+    workgroupBarrier();
+    let n = pu(2u);
+    let low = pu(4u);
+    let last = min(pu(5u), 192u) - 1u;
+    for (var k = t; k < n * n; k += 256u) {
+        let x = (2u * (k % n) + 1u) * pu(0u) / (2u * n);
+        let y = (2u * (k / n) + 1u) * pu(1u) / (2u * n);
+        let b = min(max(bitcast<u32>(window_variance(i32(x), i32(y))) >> 21u, low) - low, last);
+        atomicAdd(&level_bins[b], 1u);
+    }
+    workgroupBarrier();
+    if (t == 0u) {
+        var seen = 0u;
+        var level = 0.0;
+        for (var b = 0u; b <= last; b++) {
+            seen += atomicLoad(&level_bins[b]);
+            if (seen >= pu(3u)) {
+                if (b > 0u) {
+                    level = pf(6u) * bitcast<f32>((b + low + 1u) << 21u);
+                }
+                break;
+            }
+        }
+        alpha[0] = level;
+    }
 }
 
 // The selection-space OkLab a colour range compares (`masks::RangePlanes`: L less 0.5) → `alpha`, three

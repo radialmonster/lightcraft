@@ -7,7 +7,8 @@
   1:1, and an export selects what the preview shows instead of as little as half of it (#6693). This is rendering
   process 36: photos you already edited keep their look until you choose Photo ▸ Update to Current Process. After
   the update, a Color Range on a grainy photo selects more of its flat areas, mostly at full size; fine lines and
-  edges of other colours stay out, and on a clean photo it selects what it did.
+  edges of other colours stay out, and on a clean photo, even textures such as stripes, fabric or foliage included,
+  it selects what it did.
 
 ### Move Files to Trash in the app
 - On macOS and other Unix systems, choose **Photo ▸ Move Files to Trash…** or use a photo's grid menu. The app asks

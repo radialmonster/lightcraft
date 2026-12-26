@@ -537,6 +537,9 @@ impl StageCache {
             for p in planes.chain(pl.dark.iter().map(|x| &x.1)).chain(e.masks.planes()) {
                 add(Arc::as_ptr(p) as usize, size(p));
             }
+            for (p, n) in e.masks.range_bytes() {
+                add(p, n);
+            }
             // the chroma plane of a Moiré or Noise mask is a whole colour image (#6007)
             if let Some((_, c)) = &pl.chroma {
                 add(Arc::as_ptr(c) as usize, size(c));

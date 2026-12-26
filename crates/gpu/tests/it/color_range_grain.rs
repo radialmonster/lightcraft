@@ -120,3 +120,36 @@ fn clean_colour_ranges_match_the_cpu() {
         }
     }
 }
+
+/// A clean, evenly striped area beside a wall of its mean colour: the GPU, like the CPU, takes no more variance for
+/// grain than the photo's grain level (`masks::RangePlanes::level`, about 0 here), so a Color Range sampled on the
+/// wall leaves the stripes out, at full size and in a preview.
+#[test]
+fn clean_texture_stays_out_on_the_gpu() {
+    if !super::equivalence::gpu() {
+        return;
+    }
+    let stripe = |x: usize| if (x / 4).is_multiple_of(2) { 0.02 } else { 0.6 };
+    let wall = (0..W / 2).map(stripe).sum::<f32>() / (W / 2) as f32;
+    let src = Arc::new(Rgb32f::from_fn(W, H, |x, _| [if x < W / 2 { stripe(x) } else { wall }; 3]));
+    let info = SourceInfo::default();
+    let sample =
+        lightcraft_pipeline::color_range_sample(&src, &info, &DevelopSettings::default(), &RenderRequest::fit(192, 192), Point::new(0.75, 0.5))
+            .unwrap();
+    let shape = MaskShape::ColorRange { samples: vec![sample], refine: 50.0 };
+    let mask = Mask { id: 1, components: vec![MaskComponent { name: None, op: MaskOp::Add, invert: false, shape }], ..Default::default() };
+    let overlay = Overlay::Mask { id: 1, view: MaskView::WhiteOnBlack, color: [255, 0, 0], opacity: 100 };
+    let striped = |m: &Rgba8| {
+        let (w, h) = (m.width, m.height);
+        (h / 4..h * 3 / 4).flat_map(|y| (w / 20..w * 9 / 20).map(move |x| (x, y))).map(|(x, y)| m.data[y * w + x][0] as f64 / 255.0).sum::<f64>()
+            / ((h * 3 / 4 - h / 4) * (w * 9 / 20 - w / 20)) as f64
+    };
+    for req in [RenderRequest::exact(W, H), RenderRequest::fit(1280, 1280)] {
+        let req = RenderRequest { overlay, ..req };
+        let settings = |p: Process| DevelopSettings { process: p.version(), masks: vec![mask.clone()], ..Default::default() };
+        let old = striped(&render(&src, &info, &settings(Process::V31), &req).image);
+        let gpu =
+            striped(&lightcraft_gpu::try_render(&src, &info, &settings(Process::V36), &req, None).expect("GPU render without CPU fallback").image);
+        assert!(gpu <= old + 0.02, "{} px wide: the GPU selects {gpu:.3} of the stripes, V31 {old:.3}", req.max_w);
+    }
+}
