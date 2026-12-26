@@ -429,3 +429,9 @@ Pull request #7019, next step, as FIX.md says (neighbour list and half-right-fix
 4. Its nits in docs/xmp-interop.md; for AGENTS rule 9 one sentence for the PR body on why look_amount.rs is here and that it can move to craft-metadata.
 Run the develop lib tests, the engine look_profiles, look_amount, profile_refs, sidecar and presets tests, fmt, clippy -D warnings, the wasm check.
 Report: the reply line for PRRT_kwDOU1ac_M7JL_dY, one REVIEW line that answers finding 2, exact sentences for the PR body, checks run and not run.
+
+## 6977-d6
+Pull request #6977, next step, as FIX.md says (neighbour list and half-right-fix tests included). Exception to the header: new branch claude/6977-d6 = claude/6977-d5 (b5a9a7d18) plus ONE commit (run the tests before the first push so one commit is enough); no merge of main. Report claude/report-6977-d6. Read claude/report-6977-d5-review; do its finding 1 as it proposes (the lengths of named files whose identity can't be read; the per-pair answer of same_file_strict, still one read per file) with an injected identity reader in the tests, for remove_unnamed_copies and remove_luts, and its nit on the doc comment. A copy that stays because it can't be told apart is reported, not silent, if the command already reports copies that stay.
+Compile the Windows branch: `rustup target add x86_64-pc-windows-gnu` and `cargo check --target x86_64-pc-windows-gnu -p lightcraft-catalog` (and -p lightcraft-engine if its dependencies check there); say what worked.
+Run the look_profiles, lut_profiles, dcp and safe_file tests, fmt, clippy -D warnings, the wasm check.
+Report: the reply lines of report-6977-d5 (corrected where this changes them) and one REVIEW line for both commits together, the PR body sentences for the final state, checks run and not run.
