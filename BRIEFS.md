@@ -653,3 +653,6 @@ claude/6792-fix (93528fe16) got a review: REPORT.md on claude/report-6792-review
 
 ## review-6077-r2
 Review claude/6077-r2 at 6501a7207 (one commit on upstream/main, process 39) for #6077; claude/report-6077-r2 (PR text), the review before is claude/report-6077-review. The two findings settled; processes before 39 and SDR identical; CPU against GPU on llvmpipe (LIGHTCRAFT_GPU_ALLOW_SOFTWARE=1, the one filtered test only). Exception to the header: report claude/report-6077-r2-review, verdict by 12:32 UTC.
+
+## 6077-r3
+claude/6077-r2 (6501a7207) got a review: claude/report-6077-r2-review, one medium finding with its fix (fit to the top that hold clamps to, the table's white, on CPU and GPU, plus the test it names) and nits. New branch claude/6077-r3: 6501a7207 plus ONE commit doing exactly that. If a luminance above that top makes gamut_map_to go wrong, say what you did instead and why. Run the color_table tests and the one GPU test (LIGHTCRAFT_GPU_ALLOW_SOFTWARE=1) only. Exception to the header: report claude/report-6077-r3 with the measured numbers against V31 for the reviewer's colours and the full PR title and body, pushed by 12:42 UTC at the latest; unfinished: push what there is and say what is missing.
