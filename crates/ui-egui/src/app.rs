@@ -1103,23 +1103,25 @@ impl LightcraftApp {
             (Some((n, e)), false) => {
                 self.ui.unsaved_seen = true;
                 let t = self.tick_now();
-                self.ui.toast = Some((
-                    crate::i18n::tr_format!(
-                        "{n} change{} saved in memory but not written to disk: {e} — LightCraft will retry",
-                        if n == 1 { "" } else { "s" },
-                        n = n,
-                        e = e
-                    ),
-                    t + 6.0,
-                    None,
-                ));
+                let text = crate::i18n::tr_format!(
+                    "{n} change{} saved in memory but not written to disk: {e} — LightCraft will retry",
+                    if n == 1 { "" } else { "s" },
+                    n = n,
+                    e = e
+                );
+                // a notice that joins this toast (`toast_once_saved`) stays after "Library saved" once a save lands
+                self.ui.toast_once_saved = Some((text.clone(), crate::i18n::tr("Library saved").to_string()));
+                self.ui.toast = Some((text, t + 6.0, None));
             }
             (None, true) => {
                 self.ui.unsaved_seen = false;
                 let now = self.tick_now();
-                // a toast still up that tells of more than the save keeps the rest, until the same time
+                // a toast still up that tells of more than the save keeps the rest, at least as long as a new toast
                 match (self.ui.toast.as_mut(), self.ui.toast_once_saved.take()) {
-                    (Some((text, until, _)), Some((shown, rest))) if *text == shown && *until > now => *text = rest,
+                    (Some((text, until, _)), Some((shown, rest))) if *text == shown && *until > now => {
+                        *text = rest;
+                        *until = until.max(now + TOAST_SECONDS);
+                    }
                     _ => self.toast(ctx, crate::i18n::tr("Library saved")),
                 }
             }

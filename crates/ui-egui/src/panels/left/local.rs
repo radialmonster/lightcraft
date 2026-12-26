@@ -1013,11 +1013,12 @@ impl LocalListings {
 
 /// Show `text` as a toast, after the one still on screen if there is one (a toast only holds one text).
 /// A toast that also tells of a failed save keeps the part a save that lands leaves on screen (`toast_once_saved`):
-/// the notice joins both, so that save takes off only its own error.
+/// the notice joins both, so that save takes off only its own error. A notice says what to do next, so it stays as
+/// long as an error toast, and the joined toast drops a colour label's styling (the notice is not label feedback).
 fn tell(app: &mut LightcraftApp, ctx: &egui::Context, text: String) {
     let now = app.tick_now();
     match app.ui.toast.take() {
-        Some((shown, until, label)) if until >= now => {
+        Some((shown, until, _label)) if until >= now => {
             let joined = join_notice(&shown, &text);
             if joined != shown
                 && let Some((once_saved, rest)) = app.ui.toast_once_saved.as_mut()
@@ -1026,9 +1027,9 @@ fn tell(app: &mut LightcraftApp, ctx: &egui::Context, text: String) {
                 *rest = join_notice(rest, &text);
                 once_saved.clone_from(&joined);
             }
-            app.ui.toast = Some((joined, until.max(now + crate::TOAST_SECONDS), label));
+            app.ui.toast = Some((joined, until.max(now + crate::ERROR_TOAST_SECONDS), None));
         }
-        _ => app.toast(ctx, text),
+        _ => app.toast_for(ctx, text, crate::ERROR_TOAST_SECONDS),
     }
 }
 
@@ -1381,6 +1382,76 @@ mod tests {
         let (once_saved, kept) = app.ui.toast_once_saved.clone().unwrap_or_default();
         assert_eq!(once_saved, joined, "the recovery knows the joined toast");
         assert!(kept.starts_with(rest) && !kept.contains("disk full") && joined.ends_with(&kept[rest.len()..]), "and keeps the notice: {kept}");
+    }
+
+    /// A cap notice joining the ordinary failed-save toast stays once the save lands: the recovery leaves "Library
+    /// saved" and the notice. Before, the save toast had no `toast_once_saved` entry, so the recovery replaced the
+    /// whole toast and the notice, already recorded as told, was never shown again.
+    #[test]
+    fn a_cap_joining_the_failed_save_toast_stays_after_the_save_recovers() {
+        use std::sync::atomic::Ordering;
+        let t = std::time::Duration::from_secs(20);
+        let store = crate::tests::unsaved::Flaky::default();
+        let mut s = lightcraft_engine::Session::new();
+        let stores = lightcraft_engine::library::LibraryStores {
+            dir: "flaky".into(),
+            catalog: Box::new(store.clone()),
+            files: Box::new(lightcraft_catalog::MemStore::new()),
+            on_disk: false,
+        };
+        s.open_library_in(stores, false).unwrap();
+        let app = crate::LightcraftApp::new(s, crate::Services { png: None, ..Default::default() });
+        let mut h = crate::headless::Headless::new(app, [1200.0, 800.0], 1.0);
+        h.step();
+        store.fail.store(true, Ordering::SeqCst);
+        let r = h.request("engine.execute", serde_json::json!({"command": "album.create", "params": {"name": "Kept"}}), t);
+        assert_eq!(r["ok"], false, "{r}");
+        h.step();
+        h.step();
+        let failed = h.app.ui.toast.clone().map(|t| t.0).unwrap_or_default();
+        assert!(failed.contains("not written to disk"), "the failed save is told: {failed}");
+        let ctx = egui::Context::default();
+        super::LocalListings { capped: [capped_row("/c", "/c", 1)].into(), ..super::LocalListings::default() }.publish(&mut h.app, &ctx);
+        let joined = h.app.ui.toast.clone().map(|t| t.0).unwrap_or_default();
+        let notice = joined.strip_prefix(failed.as_str()).unwrap_or_default().trim_start_matches(['.', ' ']).to_owned();
+        assert!(!notice.is_empty(), "the cap joins the save toast: {joined}");
+        store.fail.store(false, Ordering::SeqCst);
+        let r = h.request("engine.execute", serde_json::json!({"command": "library.info"}), t);
+        assert_eq!(r["ok"], true, "{r}");
+        h.step();
+        h.step();
+        let (text, until, _) = h.app.ui.toast.clone().unwrap_or_default();
+        assert!(!text.contains("not written to disk"), "the save error is gone: {text}");
+        assert!(text.contains(crate::i18n::tr("Library saved")) && text.contains(notice.as_str()), "the notice stays: {text}");
+        assert!(until > h.app.tick_now(), "and is still on screen");
+    }
+
+    /// A Local notice says what to do next: it stays as long as an error toast, alone or joining a short toast.
+    /// Before, it got the short confirmation time.
+    #[test]
+    fn a_local_notice_stays_long_enough_to_read() {
+        let ctx = egui::Context::default();
+        let mut app = crate::LightcraftApp::new(lightcraft_engine::Session::new(), crate::Services { png: None, ..Default::default() });
+        let left = |app: &crate::LightcraftApp| app.ui.toast.as_ref().map_or(0.0, |t| t.1 - app.tick_now());
+        super::LocalListings { capped: [capped_row("/c", "/c", 1)].into(), ..super::LocalListings::default() }.publish(&mut app, &ctx);
+        assert!(left(&app) > crate::TOAST_SECONDS, "a notice alone outlasts a confirmation: {}", left(&app));
+        app.toast(&ctx, "Flag changed");
+        super::LocalListings { capped: [capped_row("/c", "/c", 2)].into(), ..super::LocalListings::default() }.publish(&mut app, &ctx);
+        assert!(left(&app) > crate::TOAST_SECONDS, "and so does one joining a confirmation: {}", left(&app));
+    }
+
+    /// A Local notice joining a colour-label toast is not drawn in that label's colours. Before, the joined toast
+    /// kept the label, so the notice read as part of the label feedback.
+    #[test]
+    fn a_local_notice_joining_a_label_toast_drops_the_label_colours() {
+        let ctx = egui::Context::default();
+        let mut app = crate::LightcraftApp::new(lightcraft_engine::Session::new(), crate::Services { png: None, ..Default::default() });
+        let until = app.tick_now() + crate::TOAST_SECONDS;
+        app.ui.toast = Some(("Label Red".to_owned(), until, Some(lightcraft_catalog::ColorLabel::Red)));
+        super::LocalListings { capped: [capped_row("/c", "/c", 1)].into(), ..super::LocalListings::default() }.publish(&mut app, &ctx);
+        let (text, _, label) = app.ui.toast.clone().unwrap_or_default();
+        assert!(text.starts_with("Label Red") && text.len() > "Label Red".len(), "the notice joins: {text}");
+        assert!(label.is_none(), "without the label's colours");
     }
 
     #[test]
