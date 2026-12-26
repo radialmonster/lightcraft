@@ -1842,8 +1842,9 @@ fn an_unresolved_profile_reference_is_written_everywhere_and_found_when_imported
 /// another such profile (by sync, paste, Auto Sync or a preset), replaces the file's reference with the photo's: name,
 /// group, UUID and amount, and reading the sidecar again keeps the photo on the new profile. Before, the save counted
 /// every such profile as unknown and kept the file's old reference beside the new settings, and the next read put the
-/// photo back on the old profile. Settings with such an id but no reference (from before references were kept) still
-/// leave the file's reference as it is: it is all that names their profile.
+/// photo back on the old profile. Saves that keep the file's profile keep its reference whole, with the members
+/// another app wrote, its amount following the settings. Settings with such an id but no reference (from before
+/// references were kept) still leave the file's reference as it is: it is all that names their profile.
 #[test]
 fn a_save_over_a_sidecar_replaces_another_unresolved_reference() {
     use lightcraft_develop::ProfileReference;
@@ -1859,17 +1860,30 @@ fn a_save_over_a_sidecar_replaces_another_unresolved_reference() {
     d.profile.id = "lut:their-pack-their-profile".into();
     theirs_photo.develop = std::sync::Arc::new(d);
     let a = json!({"name": "Profile A", "group": "Pack A", "uuid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "amount": 100.0});
-    let packet = crate::sidecar::with_look(crate::sidecar::sidecar_packet(&theirs_photo, &s.catalog), Some(&a));
+    // the reference as the other app writes it, with the members a reader without the profile needs
+    let packet = with_look_members(&crate::sidecar::with_look(crate::sidecar::sidecar_packet(&theirs_photo, &s.catalog), Some(&a)));
     let lightcraft_catalog::Source::File { path } = &s.catalog.photo(photo).unwrap().source else { panic!("not a file") };
-    std::fs::write(crate::sidecar::sidecar_path(path, crate::sidecar::SidecarNaming::Stem), packet).unwrap();
+    let file = crate::sidecar::sidecar_path(path, crate::sidecar::SidecarNaming::Stem);
+    std::fs::write(&file, packet).unwrap();
     s.execute("photo.readMetadataFromFile", &json!({"ids": [photo.0]})).unwrap();
     let reference = |s: &Session| s.develop_of(photo).unwrap().profile.unresolved().cloned();
     assert_eq!(reference(&s).map(|r| r.name), Some("Profile A".to_string()), "the photo names A first");
+    // saves that keep A (a rating, then another amount) keep the file's reference whole, its amount following
+    s.execute("library.select", &json!({"ids": [photo.0]})).unwrap();
+    s.execute("photo.increaseRating", &json!({})).unwrap();
+    s.save_sidecar(photo).unwrap();
+    assert_keeps_look_members(&std::fs::read_to_string(&file).unwrap(), 100.0);
+    s.execute("develop.merge", &json!({"settings": {"profile": {"amount": 60.0}}})).unwrap();
+    s.save_sidecar(photo).unwrap();
+    assert_keeps_look_members(&std::fs::read_to_string(&file).unwrap(), 60.0);
+    s.execute("photo.readMetadataFromFile", &json!({"ids": [photo.0]})).unwrap();
+    assert_eq!(reference(&s).map(|r| r.name), Some("Profile A".to_string()), "read again, the photo stays on A");
+    assert_eq!(s.develop_of(photo).unwrap().profile.amount, 60.0);
     // given B, a profile this library doesn't have either, at another amount; then saved over the sidecar naming A
     let b = ProfileReference { name: "Profile B".into(), group: Some("Pack B".into()), uuid: Some("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into()) };
-    s.execute("library.select", &json!({"ids": [photo.0]})).unwrap();
     s.execute("develop.merge", &json!({"settings": {"profile": {"id": b.id(), "reference": b, "amount": 40.0}}})).unwrap();
     s.save_sidecar(photo).unwrap();
+    assert!(!std::fs::read_to_string(&file).unwrap().contains("Pack A authors"), "A's reference goes whole");
     let look = sidecar_look_on_disk(&s, photo).unwrap_or_default();
     assert_eq!(
         (look["name"].clone(), look["group"].clone(), look["uuid"].as_str().map(str::to_ascii_lowercase), look["amount"].as_f64()),
@@ -1885,6 +1899,54 @@ fn a_save_over_a_sidecar_replaces_another_unresolved_reference() {
     s.save_sidecar(photo).unwrap();
     let kept = sidecar_look_on_disk(&s, photo).unwrap_or_default();
     assert_eq!(kept["name"], json!("Profile B"), "the file's reference is kept: {kept}");
+    let _ = std::fs::remove_dir_all(&src);
+    let _ = std::fs::remove_dir_all(&lib);
+}
+
+/// Members another app writes in a profile reference (`crs:Look`) beside the name, group, UUID and amount: the
+/// profile's own parameters (with an amount of their own) and its copyright.
+const LOOK_MEMBERS: &str = r#"<crs:Parameters><rdf:Description crs:Version="15.0" crs:Amount="0.9" crs:Contrast2012="+12"/></crs:Parameters><crs:Copyright>Pack A authors</crs:Copyright>"#;
+
+/// `packet` (one with a [`crate::sidecar::with_look`] reference) with [`LOOK_MEMBERS`] in its reference.
+fn with_look_members(packet: &str) -> String {
+    assert!(packet.contains("</crs:Group>"), "{packet}");
+    packet.replacen("</crs:Group>", &format!("</crs:Group>{LOOK_MEMBERS}"), 1)
+}
+
+/// The sidecar `text` still holds [`LOOK_MEMBERS`] in its reference, which is at `amount` (percent).
+fn assert_keeps_look_members(text: &str, amount: f64) {
+    assert!(text.contains(LOOK_MEMBERS), "the reference keeps its members: {text}");
+    let look = crate::profile_refs::look_ref(&lightcraft_meta::parse_xmp(text).unwrap().properties).unwrap_or_default();
+    assert!(look["amount"].as_f64().is_some_and(|a| (a - amount).abs() < 1e-6), "at {amount}: {look}");
+}
+
+/// Issue #5771 review: a save that keeps the photo's imported profile keeps the file's reference to it whole (another
+/// app wrote it with the profile's parameters and copyright), its amount following the settings. Before, the fresh
+/// reference (name, group, UUID, amount) replaced it, and the members were lost for a reader without the profile.
+#[test]
+fn a_save_keeping_an_imported_profile_keeps_the_files_reference_whole() {
+    let src = temp_dir("keepref");
+    let lib = temp_dir("keepref-lib");
+    super::xmp::write_jpeg(&src.join("photo.jpg"), None);
+    let f = write(&src, "mb1.xmp", &mb1("keepref"));
+    let mut s = Session::new().with_fs();
+    s.open_library(&lib, false).unwrap();
+    s.execute("profile.import", &json!({"paths": [f]})).unwrap();
+    s.execute("library.import", &json!({"paths": [src.join("photo.jpg").to_string_lossy()]})).unwrap();
+    let p = the_profile(&s);
+    let photo = s.catalog.photos().next().unwrap().id;
+    s.execute("library.select", &json!({"ids": [photo.0]})).unwrap();
+    s.execute("develop.profile", &json!({"id": p.id, "amount": 80})).unwrap();
+    s.save_sidecar(photo).unwrap();
+    let lightcraft_catalog::Source::File { path } = &s.catalog.photo(photo).unwrap().source else { panic!("not a file") };
+    let file = s.sidecar_lookup(photo).find(path).expect("a sidecar");
+    std::fs::write(&file, with_look_members(&std::fs::read_to_string(&file).unwrap())).unwrap();
+    s.execute("photo.increaseRating", &json!({})).unwrap();
+    s.save_sidecar(photo).unwrap();
+    assert_keeps_look_members(&std::fs::read_to_string(&file).unwrap(), 80.0);
+    s.execute("develop.profile", &json!({"id": p.id, "amount": 50})).unwrap();
+    s.save_sidecar(photo).unwrap();
+    assert_keeps_look_members(&std::fs::read_to_string(&file).unwrap(), 50.0);
     let _ = std::fs::remove_dir_all(&src);
     let _ = std::fs::remove_dir_all(&lib);
 }

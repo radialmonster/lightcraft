@@ -1224,6 +1224,31 @@ fn look_reference_replaced(old: &str, fresh: &str, profile: &ProfileAtSave) -> b
     }
 }
 
+/// `old` (an existing sidecar's text) to merge `fresh` into when both name the same profile (`crs:Look`,
+/// [`crate::profile_refs::same_profile`]): `old` itself, with its reference's amount set to the one `fresh` names when
+/// they differ ([`look_amount::with_look_amount`]). Kept so, the file's reference keeps every member a reader without
+/// the profile needs (the other app's `crs:Parameters`, `crs:Copyright`…), which LightCraft's own reference doesn't
+/// have (issue #5771). `None` when they name different profiles, when either names none, or when the amount can't be
+/// set safely: the fresh reference then replaces the file's as [`look_reference_replaced`] decides.
+fn look_kept(old: &str, fresh: &str) -> Option<String> {
+    let parse = |t: &str| lightcraft_meta::parse_xmp(t.strip_prefix('\u{feff}').unwrap_or(t)).ok();
+    let fresh_props = parse(fresh)?.properties;
+    let now = crate::profile_refs::look_ref(&fresh_props)?;
+    let was = crate::profile_refs::look_ref(&parse(old)?.properties)?;
+    if !crate::profile_refs::same_profile(&was, &now) {
+        return None;
+    }
+    let amount = |l: &Value| l.get("amount").and_then(Value::as_f64);
+    if amount(&was).zip(amount(&now)).is_some_and(|(a, b)| (a - b).abs() < 1e-6) {
+        return Some(old.to_string());
+    }
+    let raw = fresh_props.get("crs:Look/crs:Amount").and_then(|v| v.first())?;
+    look_amount::with_look_amount(old, raw.trim())
+}
+
+#[path = "sidecar/look_amount.rs"]
+mod look_amount;
+
 /// Write `data` to `path` atomically: a temp file next to it, synced, then renamed over it.
 fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
     lightcraft_catalog::safe_file::write_atomic(path, data)
@@ -1289,9 +1314,15 @@ fn sidecar_contents(
     }
     let mut owned = owned_properties(&fresh, gps_owned, captured_owned);
     let text = std::str::from_utf8(&bytes);
-    if !profile.known || text.is_ok_and(|old| !look_reference_replaced(old, &fresh, profile)) {
+    // the file's reference to the profile the save names stays whole, its amount following the settings
+    let kept = text.ok().and_then(|old| look_kept(old, &fresh));
+    if kept.is_some() || !profile.known || text.is_ok_and(|old| !look_reference_replaced(old, &fresh, profile)) {
         owned.retain(|p| !DEVELOP_OWNED.contains(p));
     }
+    let text = match &kept {
+        Some(kept) => Ok(kept.as_str()),
+        None => text,
+    };
     let rules = lightcraft_meta::MergeRules { owned: &owned, owned_if_present: OWNED_IF_STATED };
     let why = match text {
         Ok(old) => match lightcraft_meta::merge_xmp(old, &fresh, rules) {

@@ -91,6 +91,16 @@ pub(crate) fn norm(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
 }
 
+/// Whether two profile references ([`look_ref`] values) name the same profile: by UUID when both have one, else by
+/// name and group, as [`resolve`] tells profiles apart.
+pub(crate) fn same_profile(a: &Value, b: &Value) -> bool {
+    let text = |l: &Value, k: &str| l.get(k).and_then(Value::as_str).map(norm).filter(|s| !s.is_empty());
+    match (text(a, "uuid"), text(b, "uuid")) {
+        (Some(x), Some(y)) => x == y,
+        _ => text(a, "name").is_some() && text(a, "name") == text(b, "name") && text(a, "group") == text(b, "group"),
+    }
+}
+
 /// The other app's basic profiles and ours that stand in for them.
 const BASIC: &[(&str, &str)] = &[
     ("adobe color", "lc.color"),
