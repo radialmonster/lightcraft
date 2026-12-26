@@ -40,8 +40,17 @@ pub fn look_ref(props: &Props) -> Option<Value> {
 /// fields [`look_ref`] reads from presets, so the other app and LightCraft's own import (in another
 /// library, where the profile may have another id) find the profile again. `None` for any other
 /// profile: ours, and `.cube` profiles, which the other app can't use.
+///
+/// Settings that name a profile this library doesn't have by the reference a sidecar gave it
+/// ([`lightcraft_develop::Profile::unresolved`]) write that reference back as it came, at the settings' amount: a
+/// fresh sidecar, an exported original or DNG, a converted copy and every photo the settings were carried to name the
+/// profile as the photo's first sidecar did (issue #5771).
 pub fn sidecar_look(d: &lightcraft_develop::DevelopSettings, luts: &[LutProfile]) -> Option<Value> {
-    let p = luts.iter().find(|p| p.id == d.profile.id)?;
+    let Some(p) = luts.iter().find(|p| p.id == d.profile.id) else {
+        let r = d.profile.unresolved()?;
+        let amount = d.profile.amount.clamp(0.0, 200.0);
+        return Some(with_amount(look_of(r), if amount.is_finite() { amount } else { 100.0 }));
+    };
     let look = p.look.as_ref()?;
     let amount = if look.supports_amount { d.profile.amount.clamp(0.0, 200.0) } else { 100.0 };
     let mut v = json!({"name": p.name, "group": p.group, "amount": if amount.is_finite() { amount } else { 100.0 }});
@@ -49,6 +58,30 @@ pub fn sidecar_look(d: &lightcraft_develop::DevelopSettings, luts: &[LutProfile]
         v["uuid"] = json!(look.uuid);
     }
     Some(v)
+}
+
+/// The reference a profile reference ([`look_ref`]'s `{name, group?, uuid?}`) is kept as in settings that find no
+/// profile for it ([`lightcraft_develop::Profile::reference`]).
+pub fn reference_of(look: &Value) -> lightcraft_develop::ProfileReference {
+    let text = |k: &str| look.get(k).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    lightcraft_develop::ProfileReference { name: text("name").unwrap_or_default(), group: text("group"), uuid: text("uuid") }
+}
+
+/// `r` as a profile reference ([`look_ref`]'s shape, without an amount): what [`resolve`] and [`sidecar_look`] take.
+fn look_of(r: &lightcraft_develop::ProfileReference) -> Value {
+    let mut v = json!({"name": r.name});
+    if let Some(g) = &r.group {
+        v["group"] = json!(g);
+    }
+    if let Some(u) = &r.uuid {
+        v["uuid"] = json!(u);
+    }
+    v
+}
+
+fn with_amount(mut look: Value, amount: f64) -> Value {
+    look["amount"] = json!(amount);
+    look
 }
 
 /// What a preset's profile reference resolved to.
@@ -122,9 +155,25 @@ pub fn resolve(look: &Value, luts: &[LutProfile]) -> Resolved {
 /// Set (or clear) `profile.id` / `profile.amount` in a preset's partial settings from its
 /// `profile.look`. Returns what the reference resolved to (`None`: the preset names no profile)
 /// and whether `settings` changed.
+///
+/// Settings made from a photo whose profile this library didn't have keep its reference beside the id it gives
+/// ([`lightcraft_develop::Profile::unresolved`]) rather than a `look`: once the reference finds an imported profile,
+/// they name it instead (issue #5771); until then they are left as they are.
 pub fn apply(settings: &mut Value, luts: &[LutProfile]) -> Option<(Resolved, bool)> {
     let profile = settings.get_mut("profile")?.as_object_mut()?;
-    let look = profile.get("look")?.clone();
+    let Some(look) = profile.get("look").cloned() else {
+        let r: lightcraft_develop::ProfileReference = serde_json::from_value(profile.get("reference")?.clone()).ok()?;
+        if profile.get("id").and_then(Value::as_str) != Some(r.id().as_str()) {
+            return None;
+        }
+        let (id, fixed) = found(&r, luts)?;
+        profile.insert("id".into(), json!(id));
+        profile.remove("reference");
+        if fixed {
+            profile.insert("amount".into(), json!(100.0));
+        }
+        return Some((Resolved::Imported(id), true));
+    };
     let r = resolve(&look, luts);
     let before = (profile.get("id").cloned(), profile.get("amount").cloned());
     match &r {
@@ -164,6 +213,7 @@ pub fn report(look: &Value, r: &Resolved, luts: &[LutProfile]) -> Option<String>
 /// Only the presets that change are touched, so an unchanged list isn't saved again.
 pub fn refresh(s: &mut Session) {
     let luts = s.lut_profiles.clone();
+    resolve_photos(s, &luts);
     let stale: Vec<usize> = s
         .presets
         .iter()
@@ -182,6 +232,41 @@ pub fn refresh(s: &mut Session) {
     for i in stale {
         if let Some(p) = presets.get_mut(i) {
             apply(&mut p.settings, &luts);
+        }
+    }
+}
+
+/// The profile an unresolved reference ([`lightcraft_develop::Profile::unresolved`]) finds among `luts` now: its id,
+/// and whether it applies fully (it has no Amount). `None` while it finds none of the imported profiles.
+fn found(r: &lightcraft_develop::ProfileReference, luts: &[LutProfile]) -> Option<(String, bool)> {
+    let Resolved::Imported(id) = resolve(&look_of(r), luts) else { return None };
+    let fixed = luts.iter().find(|p| p.id == id).and_then(|p| p.look.as_ref()).is_some_and(|l| !l.supports_amount);
+    Some((id, fixed))
+}
+
+/// Give the photos whose settings name a profile this library didn't have ([`lightcraft_develop::Profile::unresolved`])
+/// the profile their reference finds among `luts` now, as a read of their sidecar would (issue #5771): imported later,
+/// the profile renders on them. LightCraft's own bookkeeping, not an undo step; photos whose reference still finds
+/// nothing are left as they are.
+fn resolve_photos(s: &mut Session, luts: &[LutProfile]) {
+    let changed: Vec<(lightcraft_catalog::PhotoId, lightcraft_develop::DevelopSettings, Option<String>)> = s
+        .catalog
+        .photos()
+        .filter_map(|p| {
+            let (id, fixed) = found(p.develop.profile.unresolved()?, luts)?;
+            let mut d = (*p.develop).clone();
+            d.profile.id = id;
+            d.profile.reference = None;
+            if fixed {
+                d.profile.amount = 100.0;
+            }
+            Some((p.id, d, p.edited.clone()))
+        })
+        .collect();
+    for (id, d, edited) in changed {
+        let op = lightcraft_catalog::Op::SetDevelop { id, settings: std::sync::Arc::new(d), label: "Profile".into(), edited };
+        if let Err(e) = s.apply_system(op) {
+            log::warn!("photo {}: its profile, imported now, is not given to it: {e}", id.0);
         }
     }
 }

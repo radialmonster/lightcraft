@@ -613,11 +613,50 @@ pub struct Profile {
     /// settings without it keep their JSON (and hash).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub camera_local_tone: bool,
+    /// The imported profile `id` stands for when this library doesn't have it (an XMP sidecar's `crs:Look` that found
+    /// no profile here): its name, group and UUID, kept with the settings so every packet written from them names it
+    /// again as it came, and so it is found when it is imported later. Only beside the id it gives
+    /// ([`ProfileReference::id`], see [`Profile::unresolved`]): another profile chosen since leaves it standing for
+    /// nothing. Omitted when absent, so settings without one keep their JSON (and hash).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reference: Option<ProfileReference>,
 }
 
 impl Default for Profile {
     fn default() -> Self {
-        Self { id: "lc.color".into(), amount: 100.0, camera_local_tone: false }
+        Self { id: "lc.color".into(), amount: 100.0, camera_local_tone: false, reference: None }
+    }
+}
+
+impl Profile {
+    /// The reference to an imported profile this library doesn't have that the settings name ([`Profile::reference`]),
+    /// when `id` is still the one it gives: `None` once another profile is chosen.
+    pub fn unresolved(&self) -> Option<&ProfileReference> {
+        self.reference.as_ref().filter(|r| r.id() == self.id)
+    }
+}
+
+/// An imported profile named by name, group and UUID ([`Profile::reference`]), as a sidecar's `crs:Look` names it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProfileReference {
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub uuid: Option<String>,
+}
+
+impl ProfileReference {
+    /// The prefix of the id settings name an unresolved reference by: an imported profile's prefix with a character no
+    /// import puts in an id, so it is never a profile of the library.
+    pub const ID_PREFIX: &'static str = "lut:~";
+
+    /// The id settings name this reference by while it finds no profile: its UUID, else its name, lower case, after
+    /// [`Self::ID_PREFIX`]. The same reference always gives the same id.
+    pub fn id(&self) -> String {
+        let uuid = self.uuid.as_deref().map(str::trim).filter(|u| !u.is_empty());
+        format!("{}{}", Self::ID_PREFIX, uuid.map_or_else(|| self.name.trim().to_lowercase(), str::to_ascii_lowercase))
     }
 }
 
