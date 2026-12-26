@@ -611,3 +611,9 @@ Push both by 12:00 UTC; push (1) as soon as it is ready.
 
 ## review-6997-c2
 Review the one commit of claude/6997-c2 (ddf0ab73e) on claude/6997-c1 (af753e404, already reviewed clean); claude/report-6997-c2, threads/6997.md. Above all: the render plan and the catalog count the same spots in every case, and no edit without Upright renders differently. Report claude/report-6997-c2-review, verdict by 11:50 UTC.
+
+## review-5638-6751
+Do sections review-5638-r2 and review-6751 (each its own report branch, claude/report-5638-r2-review and claude/report-6751-review). Push each verdict as soon as you have it; no full suites. Done by 12:00 UTC.
+
+## review-6792-5582-c2
+Do section review-6792 first (report claude/report-6792-review). Then review the one commit of claude/5582-c2 (ce6c02159) on claude/5582-r1 (c685e6148): claude/report-5582-c2, threads/5582.md, the earlier review claude/report-5582-6117-review part (a). Run its GPU case on llvmpipe (LIGHTCRAFT_GPU_ALLOW_SOFTWARE=1): that shader code never ran. Report claude/report-5582-c2-review. Push each verdict as soon as you have it. Done by 12:05 UTC.
