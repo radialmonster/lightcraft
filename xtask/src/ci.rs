@@ -284,7 +284,7 @@ pub(crate) fn cmd_ci(args: &[&str]) -> Result<(), String> {
         if gpu.borrow().is_null() {
             eprintln!("\n=== ci: GPU probe ===");
             let t = std::time::Instant::now();
-            let mut found = ci_report::gpu(probe_gpu, hardware);
+            let mut found = ci_report::gpu(|b| probe_gpu(b, None), hardware);
             found["seconds"] = serde_json::json!(t.elapsed().as_secs_f64());
             *gpu.borrow_mut() = found;
         }
@@ -367,17 +367,19 @@ pub(crate) fn cmd_ci(args: &[&str]) -> Result<(), String> {
                 }
                 let mut failed = Vec::new();
                 for (backend, adapter) in backends {
+                    // the renderer may turn the adapter down; its tests then skip, and passing is no coverage (#4451)
+                    let renderer = ci_report::renderer(probe_gpu(None, Some(&backend)).map_err(|e| ci_report::sanitize(&e, &root)));
+                    match &renderer {
+                        ci_report::Renderer::Uses => {}
+                        ci_report::Renderer::Refused(why) => eprintln!("the renderer can't use the adapter on {backend}, its tests will skip: {why}"),
+                        ci_report::Renderer::Unknown(why) => eprintln!("not known whether the renderer can use the adapter on {backend}: {why}"),
+                    }
                     let step = format!("gpu-{backend}");
                     let (mut c, what) = tests(&with_test_targets(&["-p", "lightcraft-gpu", "--features", "denoise,sam"]));
                     c.env("LIGHTCRAFT_GPU_BACKEND", &backend).env(ci_report::SKIP_LOG_ENV, ci_report::skip_log(&root, &step));
                     let t = std::time::Instant::now();
                     let ok = run(c, &format!("LIGHTCRAFT_GPU_BACKEND={backend} {what}")).is_ok();
-                    hardware_runs.borrow_mut().push(serde_json::json!({
-                        "backend": backend,
-                        "adapter": adapter,
-                        "status": if ok { "ok" } else { "fail" },
-                        "seconds": t.elapsed().as_secs_f64(),
-                    }));
+                    hardware_runs.borrow_mut().push(ci_report::hardware_entry(&backend, &adapter, ok, &renderer, t.elapsed().as_secs_f64()));
                     if !ok {
                         failed.push(backend);
                     }
@@ -481,20 +483,25 @@ pub(crate) fn cmd_ci(args: &[&str]) -> Result<(), String> {
 }
 
 /// Run the ignored `gpu_probe` test of lightcraft-gpu: the pipeline's device (`None`) or one
-/// backend's adapters. `--workspace`, like the test step, so its build is reused (every crate's `it`
-/// binary starts; only lightcraft-gpu's has the test). Its stdout, or why
-/// it failed (a driver that crashes while it is enumerated, issue #136, ends up here, not in xtask).
-fn probe_gpu(backend: Option<&str>) -> Result<String, String> {
+/// backend's adapters; with `pipeline_on`, the pipeline's device on that backend alone
+/// (`LIGHTCRAFT_GPU_BACKEND`, as `--hardware` tests it). `--workspace`, like the test step, so its
+/// build is reused (every crate's `it` binary starts; only lightcraft-gpu's has the test). Its
+/// stdout, or why it failed (a driver that crashes while it is enumerated, issue #136, ends up
+/// here, not in xtask).
+fn probe_gpu(backend: Option<&str>, pipeline_on: Option<&str>) -> Result<String, String> {
     let mut c = cargo();
     c.args(["test", "-q", "--workspace", "--test", "it", "--", "--ignored", "--exact", "gpu_probe::gpu_probe", "--nocapture"]);
     c.env("LIGHTCRAFT_GPU_PROBE", backend.unwrap_or(""));
+    if let Some(b) = pipeline_on {
+        c.env("LIGHTCRAFT_GPU_BACKEND", b);
+    }
     let out = c.output().map_err(|e| format!("gpu_probe: {e}"))?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
         let tail: Vec<&str> = err.lines().rev().filter(|l| !l.trim().is_empty()).take(3).collect();
         return Err(format!(
             "gpu_probe {}exited with {}: {}",
-            backend.map(|b| format!("{b} ")).unwrap_or_default(),
+            backend.or(pipeline_on).map(|b| format!("{b} ")).unwrap_or_default(),
             out.status,
             tail.into_iter().rev().collect::<Vec<_>>().join(" / ")
         ));

@@ -170,6 +170,59 @@ pub fn hardware_backends(gpu: &Value) -> Vec<(String, String)> {
     out
 }
 
+/// Whether the renderer can use the adapter of a backend `--hardware` tests: when it can't, the
+/// tests on its device skip and pass, and only those that make their own devices (denoise, faces)
+/// run there (issue #4451).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Renderer {
+    Uses,
+    /// Why it turned the adapter down, as the pipeline says (`unavailable_reason()`).
+    Refused(String),
+    /// The probe failed or gave no clear answer.
+    Unknown(String),
+}
+
+/// What `gpu_probe` printed for the pipeline with `LIGHTCRAFT_GPU_BACKEND` set to the backend.
+pub fn renderer(probe: Result<String, String>) -> Renderer {
+    let pipeline = match probe.and_then(|s| first_json(&s)) {
+        Ok(v) => v["pipeline"].clone(),
+        Err(e) => return Renderer::Unknown(e),
+    };
+    match (pipeline["available"].as_bool(), pipeline["reason"].as_str().filter(|r| !r.trim().is_empty())) {
+        (Some(true), _) => Renderer::Uses,
+        (Some(false), Some(why)) => Renderer::Refused(why.to_owned()),
+        _ => Renderer::Unknown(format!("gpu_probe gave no verdict: {pipeline}")),
+    }
+}
+
+/// The report entry of one backend's `--hardware` run. Passing tests are `ok` only on an adapter
+/// the renderer used: `refused` and `unknown` are not GPU coverage, and say why in `renderer`.
+pub fn hardware_entry(backend: &str, adapter: &str, passed: bool, renderer: &Renderer, seconds: f64) -> Value {
+    let note = match renderer {
+        Renderer::Uses => None,
+        Renderer::Refused(why) => Some(format!("the renderer can't use this adapter, so only the tests that make their own devices ran: {why}")),
+        Renderer::Unknown(why) => Some(format!("not known whether the renderer can use this adapter: {why}")),
+    };
+    let status = match renderer {
+        _ if !passed => "fail",
+        Renderer::Uses => "ok",
+        Renderer::Refused(_) => "refused",
+        Renderer::Unknown(_) => "unknown",
+    };
+    json!({"backend": backend, "adapter": adapter, "status": status, "renderer": note, "seconds": seconds})
+}
+
+/// `GPU tests on <backend> (<adapter>)` and its result, with the renderer's note when it has one.
+fn hardware_line(h: &Value) -> (String, String) {
+    let name = format!("GPU tests on {} ({})", h["backend"].as_str().unwrap_or("?"), h["adapter"].as_str().unwrap_or("?"));
+    let status = h["status"].as_str().unwrap_or("?");
+    let result = match h["renderer"].as_str() {
+        Some(note) => format!("{status} ({note})"),
+        None => status.to_owned(),
+    };
+    (name, result)
+}
+
 /// One test that skipped, possibly in several steps.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Skip {
@@ -415,13 +468,8 @@ pub fn summary_text(report: &Value) -> String {
     }
     let _ = writeln!(s, "Data: {}", data_line(report));
     for h in report["hardware"].as_array().into_iter().flatten() {
-        let _ = writeln!(
-            s,
-            "GPU tests on {} ({}): {}",
-            h["backend"].as_str().unwrap_or("?"),
-            h["adapter"].as_str().unwrap_or("?"),
-            h["status"].as_str().unwrap_or("?")
-        );
+        let (name, result) = hardware_line(h);
+        let _ = writeln!(s, "{name}: {result}");
     }
     let skips = skips_from(report);
     if skips.is_empty() {
@@ -476,8 +524,8 @@ pub fn summary_md(report: &Value) -> String {
     }
     for h in report["hardware"].as_array().into_iter().flatten() {
         let time = h["seconds"].as_f64().map(seconds).unwrap_or_default();
-        let name = format!("GPU tests on {} ({})", h["backend"].as_str().unwrap_or("?"), h["adapter"].as_str().unwrap_or("?"));
-        let _ = writeln!(s, "| {} | {} | {time} |", cell(&name), h["status"].as_str().unwrap_or("?"));
+        let (name, result) = hardware_line(h);
+        let _ = writeln!(s, "| {} | {} | {time} |", cell(&name), cell(&result));
     }
     let skips = skips_from(report);
     if skips.is_empty() {
@@ -619,6 +667,48 @@ mod tests {
         assert!(md.contains("| test | ok | 2m 05s |"), "{md}");
         assert!(md.contains("| gpu | 1 | no GPU \\| adapter | `memory::memory` |"), "{md}");
         assert!(md.contains("1 tests skipped (gpu 1)"), "{md}");
+    }
+
+    #[test]
+    fn the_renderer_turning_the_adapter_down_is_no_gpu_coverage() {
+        let probe = |available: &str, reason: &str| {
+            Ok(format!("test gpu_probe ... \ngpu_probe: {{\"pipeline\":{{\"available\":{available},\"reason\":{reason}}}}}\nok\n"))
+        };
+        assert_eq!(renderer(probe("true", "null")), Renderer::Uses);
+        let why = "Intel(R) UHD Graphics 620 has too few storage buffers per shader stage (8 < 10)";
+        let refused = renderer(probe("false", &format!("\"{why}\"")));
+        assert_eq!(refused, Renderer::Refused(why.to_owned()));
+        // an adapter the probe can't judge is not known, never covered
+        for unclear in [
+            renderer(Err("gpu_probe exited with 101".into())),
+            renderer(Ok("no result".into())),
+            renderer(probe("false", "null")),
+            renderer(probe("null", "null")),
+        ] {
+            assert!(matches!(unclear, Renderer::Unknown(_)), "{unclear:?}");
+        }
+        let unknown = renderer(Err("gpu_probe exited with 101".into()));
+
+        let used = hardware_entry("vulkan", "GPU A", true, &Renderer::Uses, 1.0);
+        let turned_down = hardware_entry("gl", "GPU B", true, &refused, 1.0);
+        let unjudged = hardware_entry("dx12", "GPU C", true, &unknown, 1.0);
+        let failed = hardware_entry("gl", "GPU B", false, &refused, 1.0);
+        assert_eq!(used["status"], "ok");
+        for e in [&turned_down, &unjudged, &failed] {
+            assert_ne!(e["status"], used["status"], "{e}");
+        }
+        assert_ne!(turned_down["status"], unjudged["status"]);
+        // a failing run (a kernel that doesn't build) stays a failure
+        assert_eq!(failed["status"], "fail");
+
+        let report = json!({"steps": [], "skips": [], "hardware": [used, turned_down, unjudged]});
+        for out in [summary_text(&report), summary_md(&report)] {
+            let line = |backend: &str| out.lines().find(|l| l.contains(&format!("GPU tests on {backend} "))).unwrap_or_default();
+            // the summaries say the renderer couldn't use the adapter and why, next to a result that isn't `ok`
+            assert!(line("gl").contains(why) && !line("gl").contains(" ok"), "{out}");
+            assert!(line("dx12").contains("gpu_probe exited with 101") && !line("dx12").contains(" ok"), "{out}");
+            assert!(line("vulkan").contains(" ok") && line("vulkan").len() < line("gl").len(), "{out}");
+        }
     }
 
     #[test]

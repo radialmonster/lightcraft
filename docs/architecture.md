@@ -89,12 +89,15 @@ the file `LIGHTCRAFT_SKIP_LOG` names. The run ends with the machine and the skip
 and writes `target/ci/report.json` (commit, dirty flag, machine, capabilities, each step's result and
 time, skips) and `target/ci/summary.md` (Markdown for a PR; `--summary-md` prints it). The report holds
 no host name, user name or absolute path, and nothing is uploaded. `--hardware` adds a step that runs
-the `lightcraft-gpu` tests once per backend with a hardware adapter (`LIGHTCRAFT_GPU_BACKEND`).
+the `lightcraft-gpu` tests once per backend with a hardware adapter (`LIGHTCRAFT_GPU_BACKEND`). A backend
+whose adapter the renderer turns down is reported `refused` with the renderer's reason, and one the probe
+can't judge `unknown`: only the tests that make their own devices ran there, so neither counts as GPU coverage.
 
 ## Revision history
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-25 | minor | Quality gates: `ci --hardware` reports a backend whose adapter the renderer refused as `refused`, one the probe can't judge as `unknown` |
 | 2026-10-26 | minor | Quality gates: `cargo xtask test` runs the tests with `ci`'s caps and slot, and can keep going past a failing binary |
 | 2026-10-23 | minor | Quality gates: one integration-test binary per crate, doctests apart, nextest on request, one WASM check |
 | 2026-10-11 | minor | Quality gates: the CI machine probe, visible skips (`testkit`) and `target/ci/report.json` |
