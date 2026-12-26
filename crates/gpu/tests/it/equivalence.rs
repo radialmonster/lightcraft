@@ -2305,6 +2305,22 @@ fn storage_bands_match_the_cpu_and_each_other() {
             s.light.exposure = 1.5;
             inject_fault(small);
             check_hdr("banded HDR", &src, &raw, &s, &req, true);
+            // a profile made for SDR only whose look has tone of its own: each band finished twice (issue #6852)
+            let mut look = DevelopSettings::default();
+            (look.light.exposure, look.light.highlights) = (-0.7, -40.0);
+            let mut sdr_tone = raw.clone();
+            sdr_tone.profiles.set(
+                "lut:gpu-test-banded-sdr-only",
+                lightcraft_pipeline::imported::Registration {
+                    look: Some(lightcraft_pipeline::profiles::Look::new(&look, true)),
+                    sdr_only: true,
+                    ..Default::default()
+                },
+            );
+            let mut toned = s.clone();
+            (toned.profile.id, toned.profile.amount) = ("lut:gpu-test-banded-sdr-only".into(), 100.0);
+            inject_fault(small);
+            check_hdr("banded HDR SDR-only look", &src, &sdr_tone, &toned, &req, true);
         }
         let run = |limit| {
             inject_fault(limit);
@@ -2480,6 +2496,53 @@ fn hdr_float_render_matches() {
         let bright_differs = kept.iter().zip(&plain).any(|(a, b)| a.max(*b) > 1.0 && (a - b).abs() > 1e-3);
         assert!(bright_differs, "{style:?}: being made for SDR only keeps the vignetted headroom");
         check_hdr(&format!("HDR SDR-only vignette {style:?}"), &src, &sdr_only, &s, &req, true);
+    }
+    // a profile made for SDR only whose look has tone of its own: from V38 the look shapes the range up to SDR white
+    // and the headroom above it is the photo's own (issue #6852), on the GPU as on the CPU, for looks that darken and
+    // looks that brighten, at 100 % and 50 %; on V31 a darkening look darkened the headroom too
+    let tone_looks: [(&str, Edit); 4] = [
+        ("darkening", |l| {
+            (l.light.exposure, l.light.contrast) = (-1.0, 20.0);
+            l.curve.master = vec![Point::new(0.0, 0.0), Point::new(0.5, 0.42), Point::new(1.0, 1.0)];
+        }),
+        ("brightening", |l| {
+            (l.light.exposure, l.light.whites) = (1.0, 40.0);
+            l.curve.master = vec![Point::new(0.0, 0.0), Point::new(0.5, 0.6), Point::new(1.0, 1.0)];
+        }),
+        ("flatter", |l| l.light.contrast = -50.0),
+        ("highlights", |l| (l.light.highlights, l.light.shadows) = (-60.0, 40.0)),
+    ];
+    for (name, set) in tone_looks {
+        let mut look = DevelopSettings::default();
+        set(&mut look);
+        let mut sdr_tone = raw.clone();
+        sdr_tone.profiles.set(
+            "lut:gpu-test-sdr-only-tone",
+            lightcraft_pipeline::imported::Registration {
+                look: Some(lightcraft_pipeline::profiles::Look::new(&look, true)),
+                sdr_only: true,
+                ..Default::default()
+            },
+        );
+        let mut s = hdr(Process::LATEST);
+        s.profile.id = "lut:gpu-test-sdr-only-tone".into();
+        for amount in [100.0, 50.0] {
+            s.profile.amount = amount;
+            check_hdr(&format!("HDR SDR-only {name} look at {amount} %"), &src, &sdr_tone, &s, &req, true);
+        }
+        if name == "darkening" {
+            let brightest = |s: &DevelopSettings| {
+                let r =
+                    lightcraft_gpu::try_render(&src, &sdr_tone, s, &RenderRequest { depth: lightcraft_pipeline::OutputDepth::F32Hdr, ..req }, None)
+                        .expect("a float render on the GPU");
+                match r.deep.map(|d| d.samples) {
+                    Some(lightcraft_pipeline::DeepSamples::F32(v)) => v.iter().copied().fold(0.0f32, f32::max),
+                    _ => panic!("float samples"),
+                }
+            };
+            let (kept, whole) = (brightest(&s), brightest(&DevelopSettings { process: Process::V31.version(), ..s.clone() }));
+            assert!(kept > whole + 1e-2, "the GPU keeps the photo's headroom from an SDR-only look's tone: {kept} vs {whole}");
+        }
     }
     // Apple ProRAW: Lightroom's chain with the highlights lifted past white
     let proraw = SourceInfo { proraw: Some(proraw_tone()), ..raw.clone() };

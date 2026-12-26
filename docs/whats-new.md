@@ -41,6 +41,12 @@
   exported metadata. Copies already in the library are unchanged: remove the keywords there if a copy has them.
 - If the catalog's keywords or captions could not be read at all, a new copy still takes them from its original.
 
+### SDR-only profiles leave the HDR highlights alone (process 38)
+- An imported profile made for standard dynamic range only now applies its Exposure, Contrast and other Light and
+  Tone Curve settings up to SDR white in an HDR edit. The highlights above SDR white keep the brightness your own
+  settings give them, in HDR exports and gain maps too, with a smooth transition at SDR white (#6852). This is
+  rendering process 38: photos you already edited keep their look until you choose Photo ▸ Update to Current Process.
+
 ### Blacks moves raw shadows in even steps (process 31)
 - Global Blacks darkens or lifts the shadows of a raw photo in more even steps, with or without a camera look or an
   imported camera profile, and the black point moves from the first small step (#1371). ProRAW photos keep their own

@@ -130,6 +130,14 @@ impl Look {
         !self.deltas.is_empty() || self.bw || self.vignette_style.is_some() || look_applied
     }
 
+    /// This look without its tone: the sliders of the Light and Tone Curve sections and its point curves left out,
+    /// everything else (colour, black and white, effects, the vignette) kept. What a profile made for SDR only leaves
+    /// on the photo's HDR headroom ([`crate::sdr_headroom::headroom_plan`]).
+    pub fn without_tone(&self) -> Look {
+        let tone = |id: &str| controls::CONTROLS.iter().any(|c| c.id == id && matches!(c.section, Section::Light | Section::Curve));
+        Look { deltas: self.deltas.iter().filter(|(id, _)| !tone(id)).copied().collect(), curves: [None, None, None, None], ..self.clone() }
+    }
+
     /// Whether the look changes anything.
     pub fn is_empty(&self) -> bool {
         self.deltas.is_empty() && !self.bw && self.curves.iter().all(Option::is_none) && self.vignette_style.is_none()
