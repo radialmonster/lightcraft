@@ -1026,6 +1026,7 @@ pub fn render_cached(src: &Arc<Rgb32f>, info: &SourceInfo, s: &DevelopSettings, 
     render_impl(Src::Shared(src), info, s, req, Some(cache), None)
 }
 
+#[derive(Clone, Copy)]
 enum Src<'a> {
     Borrowed(&'a Rgb32f),
     Shared(&'a Arc<Rgb32f>),
@@ -1147,6 +1148,68 @@ fn prepare_cpu(
 }
 
 fn render_impl(
+    src: Src<'_>,
+    info: &SourceInfo,
+    s: &DevelopSettings,
+    req: &RenderRequest,
+    cache: Option<&StageCache>,
+    input: Option<curve_input::CurveInput>,
+) -> Rendered {
+    // a profile made for SDR only shapes an HDR render up to SDR white, and the headroom above it is the photo's own
+    if input.is_none()
+        && let Some(without) = headroom_source(info, s, req)
+    {
+        let rest = render_one(src, &without, s, req, cache, None);
+        let with = render_one(src, info, s, req, cache, None);
+        return keep_headroom(&with, &rest, req).unwrap_or(with);
+    }
+    render_one(src, info, s, req, cache, input)
+}
+
+/// An HDR render ([`OutputDepth::F32Hdr`]) of `s` through an imported profile made for SDR only
+/// ([`imported::Registration::sdr_only`]) whose look has tone settings of its own, from process V36: the source facts
+/// that render the photo again with the look's tone left out ([`profiles::Look::without_tone`]), whose part above SDR
+/// white [`keep_headroom`] keeps. `None` when the render takes the look whole: not an HDR render, an earlier process,
+/// a profile that supports HDR, or a look whose tone changes nothing in the settings the render resolves (at an Amount
+/// of 0, or a point curve where the photo has one of its own). The CPU and the GPU renderer both go through this.
+pub fn headroom_source(info: &SourceInfo, s: &DevelopSettings, req: &RenderRequest) -> Option<SourceInfo> {
+    if req.depth != OutputDepth::F32Hdr {
+        return None;
+    }
+    let effective = s.effective();
+    let s = &*effective;
+    if s.hdr.peak() <= 1.0 || s.process.process() < lightcraft_develop::Process::V36 {
+        return None;
+    }
+    let look = info.profiles.get(&s.profile.id).filter(|p| p.sdr_only)?.look.as_deref()?;
+    let without = SourceInfo { profiles: info.profiles.with_look(&s.profile.id, look.without_tone())?, ..info.clone() };
+    (profiles::resolve(s, info).0 != profiles::resolve(s, &without).0).then_some(without)
+}
+
+/// The HDR render `with` (a profile made for SDR only with its whole look) up to SDR white, and above it the HDR
+/// render `without` (the look's tone left out: [`headroom_source`]): per pixel, `with` held to SDR white along its
+/// colour ray (its largest channel at most 1) plus the part of `without` above SDR white along its own ray
+/// (`without × (1 − 1 / its largest channel)`). Where `without` stays within SDR white that is `with` held there; where
+/// the two are the same it is either. `None` unless both are float renders of the same size.
+pub fn keep_headroom(with: &Rendered, without: &Rendered, req: &RenderRequest) -> Option<Rendered> {
+    let (a, b) = (with.deep.as_ref()?, without.deep.as_ref()?);
+    let (DeepSamples::F32(av), DeepSamples::F32(bv)) = (&a.samples, &b.samples) else { return None };
+    if (a.width, a.height) != (b.width, b.height) || av.len() != bv.len() {
+        return None;
+    }
+    let max = |p: &[f32; 3]| p[0].max(p[1]).max(p[2]);
+    let mut out = Vec::with_capacity(av.len());
+    for (pa, pb) in av.as_chunks::<3>().0.iter().zip(bv.as_chunks::<3>().0) {
+        let (ma, mb) = (max(pa), max(pb));
+        let held = if ma > 1.0 { 1.0 / ma } else { 1.0 };
+        let above = if mb > 1.0 { 1.0 - 1.0 / mb } else { 0.0 };
+        out.extend(pa.iter().zip(pb).map(|(x, y)| x * held + y * above));
+    }
+    let deep = DeepImage { width: a.width, height: a.height, space: a.space, samples: DeepSamples::F32(out) };
+    Some(Rendered { alpha: with.alpha.clone(), ..Rendered::from_deep(deep, req) })
+}
+
+fn render_one(
     src: Src<'_>,
     info: &SourceInfo,
     s: &DevelopSettings,

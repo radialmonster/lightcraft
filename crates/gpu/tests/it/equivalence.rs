@@ -2481,6 +2481,34 @@ fn hdr_float_render_matches() {
         assert!(bright_differs, "{style:?}: being made for SDR only keeps the vignetted headroom");
         check_hdr(&format!("HDR SDR-only vignette {style:?}"), &src, &sdr_only, &s, &req, true);
     }
+    // a profile made for SDR only whose look has tone of its own (Exposure, Contrast, a point curve): from V36 the
+    // look shapes the range up to SDR white and the headroom above it is the photo's own (issue #6852), on the GPU as
+    // on the CPU; on V31 the look darkened the headroom too
+    let mut tone_settings = DevelopSettings::default();
+    (tone_settings.light.exposure, tone_settings.light.contrast) = (-1.0, 20.0);
+    tone_settings.curve.master = vec![Point::new(0.0, 0.0), Point::new(0.5, 0.42), Point::new(1.0, 1.0)];
+    let tone_look = lightcraft_pipeline::profiles::Look::new(&tone_settings, true);
+    let mut sdr_tone = raw.clone();
+    sdr_tone.profiles.set(
+        "lut:gpu-test-sdr-only-tone",
+        lightcraft_pipeline::imported::Registration { look: Some(tone_look), sdr_only: true, ..Default::default() },
+    );
+    let mut s = hdr(Process::LATEST);
+    s.profile.id = "lut:gpu-test-sdr-only-tone".into();
+    s.profile.amount = 100.0;
+    let brightest = |s: &DevelopSettings| {
+        let r = lightcraft_gpu::try_render(&src, &sdr_tone, s, &RenderRequest { depth: lightcraft_pipeline::OutputDepth::F32Hdr, ..req }, None)
+            .expect("a float render on the GPU");
+        match r.deep.map(|d| d.samples) {
+            Some(lightcraft_pipeline::DeepSamples::F32(v)) => v.iter().copied().fold(0.0f32, f32::max),
+            _ => panic!("float samples"),
+        }
+    };
+    let (kept, whole) = (brightest(&s), brightest(&DevelopSettings { process: Process::V31.version(), ..s.clone() }));
+    assert!(kept > whole + 1e-2, "the GPU keeps the photo's headroom from an SDR-only look's tone: {kept} vs {whole}");
+    check_hdr("HDR SDR-only look's tone", &src, &sdr_tone, &s, &req, true);
+    s.profile.amount = 50.0;
+    check_hdr("HDR SDR-only look's tone at 50 %", &src, &sdr_tone, &s, &req, true);
     // Apple ProRAW: Lightroom's chain with the highlights lifted past white
     let proraw = SourceInfo { proraw: Some(proraw_tone()), ..raw.clone() };
     let mut s = hdr(Process::V17);

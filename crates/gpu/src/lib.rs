@@ -957,6 +957,29 @@ fn run(
     stages: Option<&StageCache>,
     display: Presentation<'_>,
 ) -> Result<Output, Fallback> {
+    // a profile made for SDR only shapes an HDR render up to SDR white, and the headroom above it is the photo's own
+    // (as on the CPU: `lightcraft_pipeline::headroom_source`)
+    let Some(without) = lightcraft_pipeline::headroom_source(info, s, req) else {
+        return run_one(src, info, s, req, stages, display);
+    };
+    let pixels = |info: &SourceInfo| match run_one(src, info, s, req, stages, Presentation::Pixels)? {
+        render::Output::Image(r) => Ok(r),
+        render::Output::Display { .. } => Err(Fallback::NotTried),
+    };
+    let rest = pixels(&without)?;
+    let with = pixels(info)?;
+    lightcraft_pipeline::keep_headroom(&with, &rest, req).map(render::Output::Image).ok_or(Fallback::NotTried)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn run_one(
+    src: &Arc<Rgb32f>,
+    info: &SourceInfo,
+    s: &DevelopSettings,
+    req: &RenderRequest,
+    stages: Option<&StageCache>,
+    display: Presentation<'_>,
+) -> Result<Output, Fallback> {
     {
         // sections switched off with their eye render as if at their defaults (issue #316)
         let effective = s.effective();

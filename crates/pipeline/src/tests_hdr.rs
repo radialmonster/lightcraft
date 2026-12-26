@@ -341,3 +341,68 @@ fn an_sdr_only_look_whose_curve_the_photo_already_has_leaves_the_photos_vignette
     assert!(applied, "a look curve that applies counts");
     assert!(applying > 0.4, "the look's curve applies: the headroom stays ({applying})");
 }
+
+/// From process V36, a profile made for SDR only applies its look's tone (here Exposure −1) up to SDR white in an HDR
+/// render, and the part of the photo above SDR white is what the photo's own settings make of it. Before (and on V31),
+/// the look's Exposure took a stop off the headroom too. SDR renders and profiles that support HDR are as on V31.
+#[test]
+fn an_sdr_only_looks_tone_leaves_the_hdr_headroom_to_the_photo() {
+    let (w, h) = (96, 32);
+    // a ramp from shadows to far above SDR white
+    let src = Rgb32f::from_fn(w, h, |x, _| [0.02 + 8.0 * (x as f32 / (w - 1) as f32).powi(2); 3]);
+    let mut look = DevelopSettings::default();
+    look.light.exposure = -1.0;
+    let id = "test:sdr-only-tone";
+    let info = |sdr_only: bool| {
+        let mut info = raw();
+        let reg = crate::imported::Registration { look: Some(crate::profiles::Look::new(&look, true)), sdr_only, ..Default::default() };
+        info.profiles.set(id, reg);
+        info
+    };
+    let settings = |process: lightcraft_develop::Process, profile: bool| {
+        let mut s = hdr_on(3.0);
+        s.process = process.version();
+        if profile {
+            s.profile.id = id.into();
+            s.profile.amount = 100.0;
+        }
+        s
+    };
+    let float = |info: &SourceInfo, s: &DevelopSettings, depth: OutputDepth| {
+        let req = RenderRequest { depth, ..RenderRequest::fit(w, h) };
+        match render(&src, info, s, &req).deep.map(|d| d.samples) {
+            Some(DeepSamples::F32(v)) => v,
+            other => panic!("expected float samples, got {other:?}"),
+        }
+    };
+    use lightcraft_develop::Process;
+    let hdr = OutputDepth::F32Hdr;
+    let now = float(&info(true), &settings(Process::LATEST, true), hdr);
+    let whole = float(&info(true), &settings(Process::V31, true), hdr);
+    let photo = float(&info(true), &settings(Process::LATEST, false), hdr);
+    assert!(photo.iter().any(|&v| v > 2.0), "the photo reaches well above SDR white");
+    let (mut darker, mut kept) = (0, 0);
+    for ((n, wh), p) in now.chunks(3).zip(whole.chunks(3)).zip(photo.chunks(3)) {
+        // (the largest channel: the split is along each pixel's colour ray)
+        let m = |c: &[f32]| c.iter().copied().fold(0.0f32, f32::max);
+        let (n, wh, p) = (m(n), m(wh), m(p));
+        if p <= 1.0 {
+            // within SDR white the look applies as before
+            assert!((n - wh).abs() < 1e-4, "below SDR white: {n} vs {wh}");
+            darker += usize::from(n < p - 1e-3);
+        } else {
+            // the look's darkened part up to SDR white, and above it the photo's own headroom
+            assert!((n - (wh.min(1.0) + p - 1.0)).abs() < 1e-3, "above SDR white: {n}, look {wh}, photo {p}");
+            assert!(n > wh + 1e-3, "the headroom is not darkened by the look: {n} vs {wh}");
+            kept += 1;
+        }
+    }
+    assert!(darker > 0 && kept > 0, "the ramp has pixels on both sides: {darker} darkened, {kept} above SDR white");
+    // a profile that supports HDR, and an SDR render, take the look whole as before
+    let full = float(&info(false), &settings(Process::LATEST, true), hdr);
+    let full_v31 = float(&info(false), &settings(Process::V31, true), hdr);
+    assert!(full.iter().zip(&full_v31).all(|(a, b)| (a - b).abs() < 1e-5), "a profile that supports HDR is as on V31");
+    let sdr = float(&info(true), &settings(Process::LATEST, true), OutputDepth::F32Linear);
+    let sdr_v31 = float(&info(true), &settings(Process::V31, true), OutputDepth::F32Linear);
+    assert!(sdr.iter().zip(&sdr_v31).all(|(a, b)| (a - b).abs() < 1e-5), "an SDR render is as on V31");
+}
