@@ -1404,6 +1404,20 @@ fn an_import_whose_preferences_were_not_saved_is_a_failed_step() {
     let mut unsaved = rows.clone();
     unsaved["notSaved"] = json!("prefs: disk full");
     assert!(crate::result_failed(&unsaved), "{unsaved}");
+    // the desktop app's file.importProfiles: the profile half's answer under `profiles`, beside the files it skipped
+    let profiles = json!({"profiles": rows, "skipped": 1});
+    assert!(!crate::result_failed(&profiles), "{profiles}");
+    let profiles_unsaved = json!({"profiles": unsaved, "skipped": 1});
+    assert!(crate::result_failed(&profiles_unsaved), "{profiles_unsaved}");
+    // its file.importPresets: the preset half at the top (no `notSaved` of its own when it had nothing to save), the
+    // profile half under `profiles`
+    let presets = json!({"imported": [], "failed": [], "skipped": 0, "profiles": rows});
+    assert!(!crate::result_failed(&presets), "{presets}");
+    let presets_unsaved = json!({"imported": [], "failed": [], "skipped": 0, "profiles": unsaved});
+    assert!(crate::result_failed(&presets_unsaved), "{presets_unsaved}");
+    // a profile half that failed outright is an error of its own, not a failed save
+    let errored = json!({"profiles": {"error": "no library"}, "skipped": 0});
+    assert!(!crate::result_failed(&errored), "{errored}");
 }
 
 /// #5769: through a real session whose library can't save its preferences, `command_batch` sees `notSaved` from both

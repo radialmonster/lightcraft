@@ -532,9 +532,6 @@ fn a_copy_two_profiles_name_stays_while_one_still_names_it() {
     let _ = std::fs::remove_dir_all(&lib);
 }
 
-/// A profile imported again by its UUID from a file that changes it (a new version) is reported as `updated`, not
-/// only as `existing` (which the toast says as \"already imported\"); the same file again is `existing` alone. Before,
-/// both were `existing`, and a new version was announced as already imported. A dry run says the same.
 /// Issue #5769: a profile may name its copy under another spelling (`Profiles/../Profiles/x.xmp`, another letter case
 /// on a folder that ignores it, a link): the copy is still that profile's. A reimport that replaces the copy of another
 /// profile naming the same file, and the deletion of a profile naming it as it is spelled, keep it for the other. Before, only the
@@ -608,6 +605,88 @@ fn a_copy_is_kept_when_the_prefs_could_not_be_read_at_open() {
     let _ = std::fs::remove_dir_all(&lib);
 }
 
+/// Issue #5769: two profiles that share one copy through a link (one names the link, one the file) each keep it while
+/// the other is deleted, and the one left still renders with its colour table after the library is opened again.
+/// Before, only the same path counted: deleting the one naming the file removed it, and the link led nowhere.
+#[cfg(unix)]
+#[test]
+fn a_copy_two_profiles_share_through_a_link_stays_while_one_is_deleted() {
+    let src = temp_dir("linkedcopy");
+    let lib = temp_dir("linkedcopylib");
+    let group = "Linked Copy Batch";
+    let look = |name: &str, uuid: &str| look_xmp(name, Some(group), uuid, SETTINGS, Some(&bw_table()));
+    let mut s = Session::new().with_fs();
+    s.open_library(&lib, true).unwrap();
+    let paths = [write(&src, "a.xmp", &look("lk a", UUID)), write(&src, "b.xmp", &look("lk b", "B1B2C3D4E5F60718293A4B5C6D7E8F90"))];
+    s.execute("profile.import", &json!({"paths": paths})).unwrap();
+    let profile = |s: &Session, name: &str| s.lut_profiles.iter().find(|p| p.name == name).cloned().unwrap();
+    let shared = PathBuf::from(profile(&s, "lk a").file);
+    let link = shared.with_file_name("linked.xmp");
+    std::os::unix::fs::symlink(&shared, &link).unwrap();
+    // b reads a's copy through the link, in the saved preferences, and the library opens with them so
+    s.lut_profiles.iter_mut().find(|p| p.name == "lk b").unwrap().file = link.to_string_lossy().to_string();
+    s.save_prefs().unwrap();
+    drop(s);
+    let mut s = Session::new().with_fs();
+    s.open_library(&lib, false).unwrap();
+    assert_eq!(PathBuf::from(profile(&s, "lk b").file), link);
+    s.execute("profile.deleteImported", &json!({"id": profile(&s, "lk a").id})).unwrap();
+    assert!(shared.exists(), "the file a profile reads through a link stays when the one naming it is deleted");
+    let b = profile(&s, "lk b").id;
+    drop(s);
+    let mut s = Session::new().with_fs();
+    s.open_library(&lib, false).unwrap();
+    assert!(s.media.imported_profiles.table(&b).is_some(), "b still renders with its colour table");
+    let _ = std::fs::remove_dir_all(&src);
+    let _ = std::fs::remove_dir_all(&lib);
+}
+
+/// Issue #5769, the whole case: the saved `prefs.json` names a profile's copy, and the library opens while that file
+/// can't be read (a folder at its name), so the profile is missing. It is imported again, then a changed version; the
+/// library is opened once more with `prefs.json` readable, and the profile it names still has its copy and colour
+/// table. Before, the second import removed that copy as one "no save ever named".
+#[test]
+fn a_saved_copy_survives_a_session_whose_prefs_could_not_be_read() {
+    let src = temp_dir("unreadreopen");
+    let lib = temp_dir("unreadreopenlib");
+    let version =
+        |contrast: u32| look_xmp("urr profile", Some("Unread Reopen"), UUID, &format!(r#"crs:Contrast2012="+{contrast}""#), Some(&bw_table()));
+    let mut s = Session::new().with_fs();
+    s.open_library(&lib, true).unwrap();
+    let r = s.execute("profile.import", &json!({"paths": [write(&src, "v1.xmp", &version(10))]})).unwrap();
+    assert!(r["notSaved"].is_null(), "{r}");
+    let saved = the_profile(&s);
+    s.persist().unwrap();
+    s.close_library().unwrap();
+    drop(s);
+    // prefs.json can't be read at the next open
+    let prefs = lib.join("prefs.json");
+    let aside = lib.join("prefs.json.away");
+    std::fs::rename(&prefs, &aside).unwrap();
+    std::fs::create_dir_all(prefs.join("in-the-way")).unwrap();
+    let mut s = Session::new().with_fs();
+    s.open_library(&lib, false).unwrap();
+    assert!(s.lut_profiles.is_empty(), "the profile is missing from this session: {:?}", s.lut_profiles);
+    let r = s.execute("profile.import", &json!({"paths": [write(&src, "v1again.xmp", &version(10))]})).unwrap();
+    assert!(r["notSaved"].is_string(), "{r}");
+    let r = s.execute("profile.import", &json!({"paths": [write(&src, "v2.xmp", &version(40))]})).unwrap();
+    assert!(r["notSaved"].is_string(), "{r}");
+    assert!(Path::new(&saved.file).exists(), "the copy the unread prefs.json names is kept");
+    drop(s);
+    // readable again
+    std::fs::remove_dir_all(&prefs).unwrap();
+    std::fs::rename(&aside, &prefs).unwrap();
+    let mut s = Session::new().with_fs();
+    s.open_library(&lib, false).unwrap();
+    assert_eq!(the_profile(&s).file, saved.file);
+    assert!(s.media.imported_profiles.table(&saved.id).is_some(), "the profile it names renders with its colour table");
+    let _ = std::fs::remove_dir_all(&src);
+    let _ = std::fs::remove_dir_all(&lib);
+}
+
+/// A profile imported again by its UUID from a file that changes it (a new version) is reported as `updated`, not
+/// only as `existing` (which the toast says as \"already imported\"); the same file again is `existing` alone. Before,
+/// both were `existing`, and a new version was announced as already imported. A dry run says the same.
 #[test]
 fn a_new_version_of_a_profile_is_reported_as_updated() {
     let src = temp_dir("updatedrow");
