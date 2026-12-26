@@ -69,3 +69,13 @@ Smoothing a pooled join with no pairs moves the photo's own knots, learned from 
 
 ## 6117
 Erase goes to the last brush of a mask, not to where it lands (crates/engine/src/cmd/masks.rs about 491, crates/pipeline/src/masks.rs about 1485). Our open PR #5582 changes the same routing for inverted masks: read its diff first, build this on current main so that both can land, and name the overlap in the PR body. A person who erases over a gradient or an object expects the mask to be gone there. Decide between the brush selected in the panel and a new Subtract brush at the end, look at how the panel, undo, drawing one stroke after another, and saved edits behave, and don't change how existing masks render.
+
+## 6972-r1
+PR storytold/lightcraft#6972 is fork branch fix/issue-4451 at 8299c6e26 (for #4451). New branch claude/6972-r1: ONE commit on top of that head (no rebase), settling three review comments:
+1. crates/gpu/src/ctx.rs run_child: libtest at --test-threads=1 --nocapture prints "test ctx::tests::x ... " before the child's first line, so `strip_prefix("CHILD: skip: ")` misses it. Find the marker anywhere in a line, and PROVE it: run such a child for real here (a software Vulkan adapter, LIGHTCRAFT_GPU_ALLOW_SOFTWARE=1 if the crate needs it, reaches the "not a Metal device" path) and say what it printed before and after.
+2. xtask/src/ci_report.rs read_skip_log: for a backend's run the log was created just before, so a log that is gone at the end is a failure to read (entry `skipped` with that reason), not "no skips". Keep other callers as they are.
+3. The test reads ctx.rs through env!("CARGO_MANIFEST_DIR"); the Windows gate builds on Linux and runs on Windows. Use the crate's runtime root resolver.
+Also list any PR body sentence that must change. Report claude/report-6972-r1.
+
+## review-5769
+Review claude/5769-fix at 92018e7ae (one commit), for #5769; PR text in claude/report-5769. Above all: what a crash or failed save at each point leaves on disk and in the library, two imports in one session, the same Look twice in one batch, undo, and every caller of look_profiles::add. Report claude/report-5769-review.
