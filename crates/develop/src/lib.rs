@@ -840,6 +840,39 @@ mod tests {
         assert!(serde_json::from_value::<MaskComponent>(marked).unwrap().from_stroke);
     }
 
+    /// Review of #5582 (round 15): a mask with no components that Invert Mask inverts selects the whole frame and is
+    /// saved with a boundary at 0 that says so; one saved inverted with no components before (no boundary) selects
+    /// nothing, as it did, through a save, a sanitizing read and a shape added to it. Inverting either again leaves a
+    /// plain empty mask.
+    #[test]
+    fn an_inverted_empty_mask_selects_the_whole_frame_only_when_inverted_as_such() {
+        let mut whole = Mask::default();
+        whole.toggle_invert();
+        assert!(whole.invert && whole.selects_whole_frame() && whole.selects(), "{whole:?}");
+        let saved = serde_json::to_value(&whole).unwrap();
+        assert_eq!(saved["inverted_prefixes"], json!([0]));
+        let s = DevelopSettings { masks: vec![whole.clone()], ..Default::default() };
+        let read = DevelopSettings::from_untrusted_json(&s.to_json()).unwrap();
+        assert_eq!(read.masks, vec![whole.clone()], "the boundary survives a sanitizing read");
+        let legacy: Mask =
+            serde_json::from_value(json!({"id": 1, "name": "Mask 1", "visible": true, "invert": true, "components": [], "adjust": {}})).unwrap();
+        assert!(legacy.invert && !legacy.selects_whole_frame() && !legacy.selects(), "{legacy:?}");
+        let s = DevelopSettings { masks: vec![legacy.clone()], ..Default::default() };
+        assert_eq!(DevelopSettings::from_untrusted_json(&s.to_json()).unwrap().masks, vec![legacy.clone()], "kept as saved");
+        let shape = MaskShape::Linear { start: lightcraft_geom::Point::new(0.0, 0.0), end: lightcraft_geom::Point::new(1.0, 0.0) };
+        let gradient = MaskComponent { from_stroke: false, name: None, op: MaskOp::Add, invert: false, shape };
+        let mut grown = legacy.clone();
+        grown.append_component(gradient.clone());
+        assert!(!grown.invert && grown.inverted_prefixes.is_empty(), "a shape added to nothing is the shape: {grown:?}");
+        let mut grown = whole.clone();
+        grown.append_component(gradient);
+        assert!(!grown.invert && grown.inverted_prefixes.iter().eq([&0]), "a shape added to the whole frame combines with it: {grown:?}");
+        for mut m in [whole, legacy] {
+            m.toggle_invert();
+            assert!(!m.invert && m.inverted_prefixes.is_empty() && !m.selects(), "{m:?}");
+        }
+    }
+
     #[test]
     fn next_mask_id_after_the_highest_id_is_unused() {
         // ids come from files, pastes and agents: one at the limit must not overflow (a panic in

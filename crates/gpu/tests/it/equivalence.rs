@@ -441,7 +441,7 @@ fn an_inverted_mask_with_no_components_applies_everywhere() {
     let src = scene(0, 160, 96);
     let req = RenderRequest::fit(160, 96);
     let mut s = DevelopSettings::default();
-    let mut m = Mask { id: 1, invert: true, ..Default::default() };
+    let mut m = Mask { id: 1, invert: true, inverted_prefixes: [0].into(), ..Default::default() };
     m.adjust.exposure = 1.0;
     s.masks.push(m);
     check("inverted empty mask", &src, &SourceInfo::default(), &s, &req);
@@ -487,7 +487,7 @@ fn clarity_on_an_inverted_empty_mask_matches_a_full_cover() {
     let adjust = lightcraft_develop::LocalAdjustments { clarity: 100.0, ..Default::default() };
     let everywhere = MaskShape::Radial { center: Point::new(0.5, 0.5), rx: 10.0, ry: 10.0, angle: 0.0, feather: 0.0, invert: false };
     let settings = |m: Mask| DevelopSettings { masks: vec![Mask { id: 1, adjust, ..m }], ..Default::default() };
-    let inverted = settings(Mask { invert: true, ..Default::default() });
+    let inverted = settings(Mask { invert: true, inverted_prefixes: [0].into(), ..Default::default() });
     let full = settings(Mask {
         components: vec![MaskComponent { from_stroke: false, name: None, op: MaskOp::Add, invert: false, shape: everywhere }],
         ..Default::default()

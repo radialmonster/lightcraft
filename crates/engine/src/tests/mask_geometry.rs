@@ -773,8 +773,8 @@ fn painting_after_a_whole_mask_invert_grows_the_selection() {
 
 /// An erase stroke takes from the visible selection. Right after a whole-mask Invert (or Duplicate and Invert)
 /// every brush is under the inversion, so there is no brush to erase from: the stroke starts a new Subtract brush
-/// past it, painted with the stroke, and the spot becomes unselected while nothing else changes. A later erase goes
-/// into that brush and takes more; a paint stroke does not (it would take too): see
+/// past it, painted with the stroke, and the spot becomes unselected while nothing else changes. A later erase starts
+/// another Subtract brush and takes more; a paint stroke goes into neither (it would take too): see
 /// `painting_after_an_erase_past_an_inversion_*`. Before, the erase went into a new, empty Add brush: it took
 /// nothing, yet turned the inversion into a boundary and added a component (#5582).
 #[test]
@@ -822,13 +822,15 @@ fn erasing_after_a_whole_mask_invert_takes_from_the_selection() {
             other => panic!("{other:?}"),
         }
 
-        // a later erase goes into that brush (stored as paint there) and takes more, never giving anything back
+        // a later erase starts a Subtract brush of its own (painted with the stroke) and takes more, never giving
+        // anything back
         s.execute("mask.brushStroke", &json!({"points": [[0.5, 0.8]], "size": 0.15, "feather": 0, "erase": true})).unwrap();
         let erased_more = alpha(&s, k);
         let mask = active_dev(&s).masks.remove(k);
-        assert_eq!(mask.components.len(), 2, "duplicate {duplicate}: the erase joins the Subtract brush: {mask:?}");
-        match &mask.components[1].shape {
-            MaskShape::Brush { strokes } => assert!(strokes.len() == 2 && !strokes[1].erase, "duplicate {duplicate}: painted with the stroke"),
+        assert_eq!(mask.components.len(), 3, "duplicate {duplicate}: the erase starts another Subtract brush: {mask:?}");
+        assert_eq!(mask.components[2].op, MaskOp::Subtract, "duplicate {duplicate}");
+        match &mask.components[2].shape {
+            MaskShape::Brush { strokes } => assert!(strokes.len() == 1 && !strokes[0].erase, "duplicate {duplicate}: painted with the stroke"),
             other => panic!("{other:?}"),
         }
         assert!(erased_more[at((10, 16))] < 0.01 && erased_more[at(erased)] < 0.01, "duplicate {duplicate}: both spots are unselected");
@@ -1034,7 +1036,9 @@ fn erasing_a_mask_with_no_shapes_takes_from_what_it_selects() {
         s.execute("mask.brushStroke", &json!({"points": [[0.2, 0.2]], "size": 0.15, "feather": 0})).unwrap();
         let mut d = active_dev(&s);
         d.masks[0].components.clear();
-        d.masks[0].invert = invert;
+        if invert {
+            d.masks[0].toggle_invert();
+        }
         let id = s.active().unwrap();
         s.set_develop(id, d, "Empty").unwrap();
         s.execute("mask.brushStroke", &json!({"points": [[0.8, 0.8]], "size": 0.15, "feather": 0, "erase": true})).unwrap();
@@ -1042,6 +1046,45 @@ fn erasing_a_mask_with_no_shapes_takes_from_what_it_selects() {
         let a = evaluate_one(&mask, &frame, 20, 20, &Rgb32f::new(20, 20), &Plane::new(20, 20), 0.0, None).data;
         assert!(a[16 * 20 + 16] < 0.01, "invert {invert}: the erased spot is unselected");
         assert_eq!(a[4 * 20 + 4] > 0.99, invert, "invert {invert}: elsewhere is as it was");
+    }
+}
+
+/// Review of #5582 (round 15): two separate soft erases over the same spot of a shape mask take from it one after the
+/// other, as two erase strokes in a brush do, on a radial and on an inverted radial; an erase sent again as it grows
+/// (`continue`) still replaces itself and takes once. Before, the second erase went into the Subtract brush the first
+/// started and combined with it by the maximum: the spot lost no more.
+#[test]
+fn separate_soft_erases_over_one_spot_accumulate() {
+    let spot = 10 * 20 + 10;
+    let erase = |s: &mut Session, extra: serde_json::Value| {
+        let mut req = json!({"points": [[0.5, 0.5]], "size": 0.3, "feather": 0, "flow": 50, "erase": true});
+        with_fields(&mut req, extra);
+        s.execute("mask.brushStroke", &req).unwrap();
+        rendered(s, 0)[spot]
+    };
+    for invert in [false, true] {
+        let mut s = big_radial(false);
+        if invert {
+            // an inverted radial whose centre is selected: invert the mask, then add the whole frame back
+            s.execute("mask.invert", &json!({})).unwrap();
+            s.execute("mask.addComponent", &json!({"op": "add", "kind": "radial", "rx": 0.2, "ry": 0.2, "feather": 0})).unwrap();
+        }
+        let start = rendered(&s, 0)[spot];
+        assert!(start > 0.99, "invert {invert}: the spot starts selected: {start}");
+        let once = erase(&mut s, json!({}));
+        assert!(once < start - 0.2 && once > 0.05, "invert {invert}: a soft erase takes part of the spot: {start} → {once}");
+        // the same stroke sent again as it grows replaces itself: it takes no more
+        let again = erase(&mut s, json!({"continue": true}));
+        assert!((again - once).abs() < 0.02, "invert {invert}: a stroke sent again takes once: {once} → {again}");
+        let twice = erase(&mut s, json!({}));
+        assert!(twice < once - 0.1, "invert {invert}: a second erase takes more: {once} → {twice}: {:?}", active_dev(&s).masks[0]);
+    }
+}
+
+/// `extra`'s fields over `req`'s.
+fn with_fields(req: &mut serde_json::Value, extra: serde_json::Value) {
+    if let (Some(r), serde_json::Value::Object(e)) = (req.as_object_mut(), extra) {
+        r.extend(e);
     }
 }
 
@@ -1133,6 +1176,8 @@ fn mixed_strokes_keep_paint_growing_and_erase_shrinking() {
         if start == "inverted, no shapes" {
             let mut d = active_dev(&s);
             d.masks[0].components.clear();
+            // (selecting the whole frame, as Invert Mask leaves a mask with no shapes: `Mask::selects_whole_frame`)
+            d.masks[0].inverted_prefixes.insert(0);
             let id = s.active().unwrap();
             s.set_develop(id, d, "Empty").unwrap();
         }
@@ -1150,6 +1195,8 @@ fn painting_an_inverted_mask_with_no_shapes_unselects_nothing() {
     let mut s = big_radial(true);
     let mut d = active_dev(&s);
     d.masks[0].components.clear();
+    // (selecting the whole frame, as Invert Mask leaves a mask with no shapes: `Mask::selects_whole_frame`)
+    d.masks[0].inverted_prefixes.insert(0);
     let id = s.active().unwrap();
     s.set_develop(id, d, "Empty").unwrap();
     assert!(rendered(&s, 0).iter().all(|a| *a > 0.99), "everything is selected");

@@ -152,16 +152,22 @@ fn local_defringe_desaturates_purple_edges_only() {
     assert!((flat(&on) - flat(&plain)).abs() <= 2.0, "flat purple kept: {} vs {}", flat(&on), flat(&plain));
 }
 
-/// Review of #5582 (round 9): an inverted mask with no components selects everything, so the render applies its
-/// adjustment to every pixel (as a brush stroke on it assumes); an uninverted one selects nothing. Before, the render
-/// skipped both.
+/// Review of #5582 (round 9): a mask with no components that Invert Mask inverted selects everything, so the render
+/// applies its adjustment to every pixel (as a brush stroke on it assumes); an uninverted one selects nothing. Before,
+/// the render skipped both.
 #[test]
 fn an_inverted_mask_with_no_components_applies_everywhere() {
     let src = Rgb32f::from_fn(W, H, |x, y| [0.05 + 0.3 * (x + y) as f32 / (W + H) as f32; 3]);
     let plain = shot(&src, &DevelopSettings::default());
     for invert in [false, true] {
         let mut s = DevelopSettings::default();
-        s.masks.push(Mask { id: 1, invert, adjust: LocalAdjustments { exposure: 1.0, ..Default::default() }, ..Default::default() });
+        let mut m = Mask { id: 1, adjust: LocalAdjustments { exposure: 1.0, ..Default::default() }, ..Default::default() };
+        if invert {
+            m.toggle_invert();
+        }
+        // (as saved and opened again)
+        s.masks.push(m);
+        let s = DevelopSettings::from_json(&s.to_json()).unwrap();
         let img = shot(&src, &s);
         let brighter = img.data.iter().zip(&plain.data).filter(|(a, b)| a[1] > b[1] + 10).count();
         let want = if invert { img.data.len() } else { 0 };
@@ -191,7 +197,9 @@ fn an_inverted_mask_with_no_components_renders_every_slider_as_a_full_cover() {
         let mut adjust = LocalAdjustments::default();
         set(&mut adjust);
         let with = |m: Mask| shot(&src, &DevelopSettings { masks: vec![Mask { id: 1, adjust, ..m }], ..Default::default() });
-        let inverted = with(Mask { invert: true, ..Default::default() });
+        let mut whole = Mask::default();
+        whole.toggle_invert();
+        let inverted = with(whole);
         let full = with(Mask {
             components: vec![MaskComponent { from_stroke: false, name: None, op: MaskOp::Add, invert: false, shape: everywhere.clone() }],
             ..Default::default()
@@ -206,5 +214,29 @@ fn an_inverted_mask_with_no_components_renders_every_slider_as_a_full_cover() {
             mean(&inverted, &full),
             mean(&full, &plain)
         );
+    }
+}
+
+/// Review of #5582 (round 15): an edit saved before the whole-frame selection existed, with an inverted mask that has
+/// no components and an adjustment, renders on open as it did then: the mask is skipped and the photo is unchanged,
+/// whichever way the settings are read. Before, the same saved mask brightened the whole photo before any edit.
+#[test]
+fn a_saved_inverted_mask_with_no_components_renders_as_it_did_on_open() {
+    let src = Rgb32f::from_fn(W, H, |x, y| [0.05 + 0.3 * (x + y) as f32 / (W + H) as f32; 3]);
+    let plain = shot(&src, &DevelopSettings::default());
+    let saved = serde_json::json!({"masks": [{
+        "id": 1, "name": "Mask 1", "visible": true, "invert": true, "components": [],
+        "adjust": {"exposure": 1.0}
+    }]});
+    let read = [
+        DevelopSettings::from_json(&saved).unwrap(),
+        DevelopSettings::from_untrusted_json(&saved).unwrap(),
+        DevelopSettings::default().merged(&saved).unwrap(),
+    ];
+    for s in read {
+        let m = &s.masks[0];
+        assert!(m.invert && m.components.is_empty() && m.adjust.exposure == 1.0, "read as saved: {m:?}");
+        assert!(!m.selects(), "it selects nothing, as before: {m:?}");
+        assert_eq!(shot(&src, &s).data, plain.data, "the render on open is unchanged");
     }
 }
