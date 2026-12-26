@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Edit In works from the Flatpak
+- When LightCraft runs as a Flatpak, Edit in PhotoCraft now finds PhotoCraft on the computer outside LightCraft's
+  sandbox (its Flatpak, user or system installation, then the PATH, its desktop entry or an AppImage) and starts it
+  there, instead of saying it isn't installed (#4609). The editor set in Settings ▸ External Editing and Open Original
+  in Other Editor are also started outside the sandbox; an editor that isn't there is reported.
+- If the computer doesn't answer within a few seconds, LightCraft says so instead of waiting.
+
 ### Move Files to Trash in the app
 - On macOS and other Unix systems, choose **Photo ▸ Move Files to Trash…** or use a photo's grid menu. The app asks
   first, then moves the files and their unshared XMP sidecars in the background. ✕ on the activity row stops after

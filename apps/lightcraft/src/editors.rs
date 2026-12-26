@@ -2,7 +2,8 @@
 //! or any other application the user named in Settings ▸ External Editing.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 /// The name the UI asks for when it means PhotoCraft (`lightcraft_ui_egui::state::PHOTOCRAFT`).
 const PHOTOCRAFT: &str = lightcraft_ui_egui::state::PHOTOCRAFT;
@@ -20,6 +21,12 @@ enum Launcher {
     MacApp(String),
     /// The PhotoCraft Flatpak, with the file forwarded into its sandbox.
     Flatpak,
+    /// LightCraft runs as a Flatpak: a program on the computer outside its sandbox, started there
+    /// with `flatpak-spawn --host` (an absolute host path).
+    HostProgram(PathBuf),
+    /// LightCraft runs as a Flatpak: the PhotoCraft Flatpak, started from outside the sandbox with
+    /// the file forwarded into PhotoCraft's.
+    HostFlatpak,
 }
 
 /// Whether `app` can be started (Settings ▸ External Editing names it; "" = the system default):
@@ -49,6 +56,9 @@ pub fn open_with(path: &str, app: &str) -> Result<(), String> {
             c.args(["run", "--file-forwarding", PHOTOCRAFT_ID, "@@", path, "@@"]);
             c
         }
+        l @ (Launcher::HostProgram(_) | Launcher::HostFlatpak) => {
+            host_command(&l, &[path.to_string()])?.ok_or("the editor couldn't be started outside the Flatpak sandbox")?
+        }
     };
     crate::window_gpu::strip_relaunch_env(&mut c);
     c.spawn().map(|_| ()).map_err(|e| e.to_string())
@@ -77,7 +87,13 @@ fn open_result(ok: bool, stderr: &str) -> Result<(), String> {
 /// still starting when it is started once per file. The system default opens them one by one
 /// (Explorer and `xdg-open` take one file).
 pub fn open_all_with(paths: &[String], app: &str) -> Result<(), String> {
-    match all_command(launcher(app)?, paths) {
+    let launcher = launcher(app)?;
+    if matches!(launcher, Launcher::HostProgram(_) | Launcher::HostFlatpak) {
+        let mut c = host_command(&launcher, paths)?.ok_or("the editor couldn't be started outside the Flatpak sandbox")?;
+        crate::window_gpu::strip_relaunch_env(&mut c);
+        return c.spawn().map(|_| ()).map_err(|e| e.to_string());
+    }
+    match all_command(launcher, paths) {
         Some(mut c) => c.spawn().map(|_| ()).map_err(|e| e.to_string()),
         None => paths.iter().try_for_each(|p| open_with(p, app)),
     }
@@ -102,6 +118,7 @@ fn all_command(launcher: Launcher, paths: &[String]) -> Option<Command> {
             c.args(["run", "--file-forwarding", PHOTOCRAFT_ID, "@@"]).args(paths).arg("@@");
             c
         }
+        Launcher::HostProgram(_) | Launcher::HostFlatpak => return None,
     };
     crate::window_gpu::strip_relaunch_env(&mut c);
     Some(c)
@@ -117,17 +134,212 @@ fn windows_default_command(path: &str) -> Command {
     c
 }
 
+const NOT_INSTALLED: &str =
+    "PhotoCraft isn't installed. Get it from getartcraft.com/apps/photocraft, or give where it is in Settings → External Editing.";
+
 fn launcher(app: &str) -> Result<Launcher, String> {
     let app = app.trim();
     if app.is_empty() {
         return Ok(Launcher::Default);
     }
+    if in_flatpak() {
+        // the sandbox has neither the editors nor `flatpak`, and can't see the computer's
+        // desktop entries or AppImages: look for them outside it (#4609)
+        let deadline = Instant::now() + HOST_LOOKUP_BUDGET;
+        return host_launcher(app, &mut |argv: &[String]| run_on_host(argv, deadline));
+    }
     if !app.eq_ignore_ascii_case(PHOTOCRAFT) {
         return Ok(if cfg!(target_os = "macos") { Launcher::MacApp(app.to_string()) } else { Launcher::Program(PathBuf::from(app)) });
     }
-    find_photocraft().ok_or_else(|| {
-        "PhotoCraft isn't installed. Get it from getartcraft.com/apps/photocraft, or give where it is in Settings → External Editing.".to_string()
-    })
+    find_photocraft().ok_or_else(|| NOT_INSTALLED.to_string())
+}
+
+/// Whether LightCraft runs inside a Flatpak sandbox (Flatpak writes this file into every one).
+fn in_flatpak() -> bool {
+    cfg!(any(target_os = "linux", target_os = "freebsd")) && Path::new("/.flatpak-info").is_file()
+}
+
+/// How long one lookup outside the sandbox may take in all, so a host that doesn't answer
+/// can't hold up the window for longer.
+const HOST_LOOKUP_BUDGET: Duration = Duration::from_secs(3);
+/// The most a host command's output is read.
+const HOST_OUTPUT_LIMIT: u64 = 1 << 20;
+
+/// What a command run outside the sandbox gave: whether it succeeded, and what it printed.
+struct HostOutput {
+    ok: bool,
+    stdout: String,
+}
+
+/// Runs `argv` (a host program and its arguments) outside the sandbox. `None` when it couldn't
+/// be run or didn't finish in time.
+type HostRunner<'a> = dyn FnMut(&[String]) -> Option<HostOutput> + 'a;
+
+const OUTSIDE: &str = "outside LightCraft's Flatpak sandbox";
+
+/// The launcher for `app` when LightCraft runs as a Flatpak: PhotoCraft or the editor set in
+/// Settings, found on the computer outside the sandbox with `run`.
+fn host_launcher(app: &str, run: &mut HostRunner) -> Result<Launcher, String> {
+    let unreachable = || format!("the computer couldn't be asked for the editor {OUTSIDE}");
+    if app.eq_ignore_ascii_case(PHOTOCRAFT) {
+        return match find_photocraft_on_host(run) {
+            Ok(Some(l)) => Ok(l),
+            Ok(None) => Err(NOT_INSTALLED.to_string()),
+            Err(()) => Err(format!("PhotoCraft couldn't be looked for: {}", unreachable())),
+        };
+    }
+    let name = Path::new(app);
+    let found = if app.contains('/') {
+        // a path: only an absolute one means the same outside the sandbox
+        if !app.starts_with('/') {
+            return Err(format!("give the editor's full path in Settings → External Editing ({app} isn't one)"));
+        }
+        first_host_file(run, &[name.to_path_buf()]).ok_or_else(unreachable)?
+    } else {
+        let env = host_env(run).ok_or_else(unreachable)?;
+        first_host_file(run, &on_host_path(&env, name)).ok_or_else(unreachable)?
+    };
+    found
+        .map(Launcher::HostProgram)
+        .ok_or_else(|| format!("{app} wasn't found on this computer {OUTSIDE}: give its full path in Settings → External Editing"))
+}
+
+/// PhotoCraft on the computer outside the sandbox: its Flatpak (user or system installation)
+/// first, as the ArtCraft Launcher installs it, then as [`find_photocraft`] looks natively (the
+/// PATH, a desktop entry, an AppImage). `Err` when the host couldn't be asked.
+fn find_photocraft_on_host(run: &mut HostRunner) -> Result<Option<Launcher>, ()> {
+    let info = run(&strings(&["flatpak", "info", PHOTOCRAFT_ID])).ok_or(())?;
+    if info.ok {
+        return Ok(Some(Launcher::HostFlatpak));
+    }
+    let env = host_env(run).ok_or(())?;
+    let lookup = |k: &str| env.get(k).cloned();
+    // the PATH, then the programs of PhotoCraft's desktop entries (one `cat` for all of them:
+    // each file is one `[Desktop Entry]` group)
+    let mut candidates = on_host_path(&env, Path::new("photocraft"));
+    let entries: Vec<PathBuf> = desktop_entry_dirs(lookup).into_iter().map(|d| d.join(format!("{PHOTOCRAFT_ID}.desktop"))).collect();
+    if let Some(out) = run(&std::iter::once("cat".to_string()).chain(entries.iter().map(|p| p.to_string_lossy().into_owned())).collect::<Vec<_>>()) {
+        for entry in out.stdout.split("[Desktop Entry]") {
+            // a wrapper (`Exec=env VAR=1 …`) would be started with the photo only, as natively
+            let Some(p) = desktop_exec(entry).filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().to_lowercase().contains("photocraft")))
+            else {
+                continue;
+            };
+            candidates.extend(on_host_path(&env, &p));
+        }
+    }
+    if let Some(p) = first_host_file(run, &candidates).ok_or(())? {
+        return Ok(Some(Launcher::HostProgram(p)));
+    }
+    // an AppImage where people keep them, the newest version by name
+    let Some(home) = lookup("HOME").filter(|h| h.starts_with('/')) else {
+        return Ok(None);
+    };
+    let dirs = [Path::new(&home).join("Applications"), Path::new(&home).join(".local/bin")];
+    let mut argv = vec!["find".to_string(), "-L".to_string()];
+    argv.extend(dirs.iter().map(|d| d.to_string_lossy().into_owned()));
+    argv.extend(strings(&["-maxdepth", "1", "-type", "f", "-iname", "*photocraft*.appimage"]));
+    let out = run(&argv).ok_or(())?;
+    let mut found: Vec<PathBuf> =
+        out.stdout.lines().map(PathBuf::from).filter(|p| is_photocraft_appimage(p) && dirs.iter().any(|d| p.parent() == Some(d.as_path()))).collect();
+    found.sort_by_key(|p| version_key(&p.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default()));
+    Ok(found.pop().map(Launcher::HostProgram))
+}
+
+fn strings(args: &[&str]) -> Vec<String> {
+    args.iter().map(|a| (*a).to_string()).collect()
+}
+
+/// The host's environment (`printenv`), which the sandbox's own differs from.
+fn host_env(run: &mut HostRunner) -> Option<std::collections::HashMap<String, String>> {
+    let out = run(&strings(&["printenv"])).filter(|o| o.ok)?;
+    Some(out.stdout.lines().filter_map(|l| l.split_once('=')).map(|(k, v)| (k.to_string(), v.to_string())).collect())
+}
+
+/// Where `name` may be on the host: itself if it is a path, else in each folder of the host's
+/// PATH. Only absolute paths, so none can be read as an option by the program given them.
+fn on_host_path(env: &std::collections::HashMap<String, String>, name: &Path) -> Vec<PathBuf> {
+    if name.starts_with("/") {
+        return vec![name.to_path_buf()];
+    }
+    if name.as_os_str().is_empty() || name.components().count() != 1 {
+        return Vec::new();
+    }
+    let path = env.get("PATH").map_or("/usr/local/bin:/usr/bin:/bin", String::as_str);
+    path.split(':').filter(|d| d.starts_with('/')).map(|d| Path::new(d).join(name)).collect()
+}
+
+/// The first of `candidates` (absolute paths) that is a file on the host, in their order.
+/// `Some(None)` = none is; `None` = the host couldn't be asked.
+fn first_host_file(run: &mut HostRunner, candidates: &[PathBuf]) -> Option<Option<PathBuf>> {
+    let candidates: Vec<&PathBuf> = candidates.iter().filter(|p| p.starts_with("/")).collect();
+    if candidates.is_empty() {
+        return Some(None);
+    }
+    // `find` lists those that exist (and fails for the rest, so its status doesn't count)
+    let mut argv = vec!["find".to_string(), "-L".to_string()];
+    argv.extend(candidates.iter().map(|p| p.to_string_lossy().into_owned()));
+    argv.extend(strings(&["-maxdepth", "0", "-type", "f"]));
+    let out = run(&argv)?;
+    let listed: Vec<&str> = out.stdout.lines().collect();
+    Some(candidates.into_iter().find(|p| listed.contains(&p.to_string_lossy().as_ref())).cloned())
+}
+
+/// Run `argv` outside the sandbox with `flatpak-spawn --host` (LightCraft's Flatpak may talk to
+/// `org.freedesktop.Flatpak`), giving up at `deadline`.
+fn run_on_host(argv: &[String], deadline: Instant) -> Option<HostOutput> {
+    let mut c = Command::new("flatpak-spawn");
+    // `/` exists on the host, whatever the sandbox's working folder is
+    c.args(["--host", "--directory=/"]).args(argv);
+    crate::window_gpu::strip_relaunch_env(&mut c);
+    run_until(c, deadline)
+}
+
+/// Run `c` and collect its output, killing it at `deadline`.
+fn run_until(mut c: Command, deadline: Instant) -> Option<HostOutput> {
+    use std::io::Read;
+    c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    let mut child = c.spawn().ok()?;
+    let stdout = child.stdout.take();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(s) = stdout {
+            let _ = s.take(HOST_OUTPUT_LIMIT).read_to_end(&mut buf);
+        }
+        let _ = tx.send(buf);
+    });
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+            _ => {
+                let _ = child.kill();
+                std::thread::spawn(move || child.wait());
+                return None;
+            }
+        }
+    };
+    let stdout = rx.recv_timeout(deadline.saturating_duration_since(Instant::now())).ok()?;
+    Some(HostOutput { ok: status.success(), stdout: String::from_utf8_lossy(&stdout).into_owned() })
+}
+
+/// The command that starts a host launcher with `paths`, from inside the sandbox: `None` for
+/// any other launcher. A path only the sandbox has (its own `/tmp`, `/var/tmp`, `/app`) is
+/// refused: the editor outside couldn't open it. LightCraft's other folders (home, Pictures,
+/// its `~/.var/app` folder, a document-portal folder) have the same path outside.
+fn host_command(launcher: &Launcher, paths: &[String]) -> Result<Option<Command>, String> {
+    if let Some(p) = paths.iter().find(|p| ["/tmp", "/var/tmp", "/app"].iter().any(|d| Path::new(p).starts_with(d))) {
+        return Err(format!("{p} is inside LightCraft's Flatpak sandbox, where the editor can't open it"));
+    }
+    let mut c = Command::new("flatpak-spawn");
+    c.args(["--host", "--directory=/"]);
+    match launcher {
+        Launcher::HostProgram(p) => c.arg(p).args(paths),
+        Launcher::HostFlatpak => c.args(["flatpak", "run", "--file-forwarding", PHOTOCRAFT_ID, "@@"]).args(paths).arg("@@"),
+        _ => return Ok(None),
+    };
+    Ok(Some(c))
 }
 
 fn find_photocraft() -> Option<Launcher> {
@@ -404,6 +616,158 @@ mod tests {
         }
         let _ = desktop_entry_dirs(|_| None);
         let _ = windows_candidates(None, Some("\"".into()), |_| None);
+    }
+
+    /// A computer outside the sandbox: its files and environment, answering the few commands the
+    /// lookup runs, and recording them.
+    struct FakeHost {
+        files: Vec<&'static str>,
+        entries: Vec<(&'static str, &'static str)>,
+        photocraft_flatpak: bool,
+        calls: Vec<Vec<String>>,
+    }
+
+    impl FakeHost {
+        fn new(files: &[&'static str]) -> Self {
+            FakeHost { files: files.to_vec(), entries: Vec::new(), photocraft_flatpak: false, calls: Vec::new() }
+        }
+
+        fn run(&mut self, argv: &[String]) -> Option<HostOutput> {
+            self.calls.push(argv.to_vec());
+            let out = |ok: bool, stdout: String| Some(HostOutput { ok, stdout });
+            let args: Vec<&str> = argv.iter().map(String::as_str).collect();
+            match args.as_slice() {
+                ["flatpak", "info", id] => out(self.photocraft_flatpak && *id == PHOTOCRAFT_ID, String::new()),
+                ["printenv"] => out(
+                    true,
+                    "HOME=/home/sam\nPATH=/home/sam/bin:/usr/bin:relative\nXDG_DATA_DIRS=/usr/share:/home/sam/.local/share/flatpak/exports/share\n"
+                        .into(),
+                ),
+                ["cat", files @ ..] => {
+                    let text: String = files.iter().filter_map(|f| self.entries.iter().find(|(p, _)| p == f).map(|(_, t)| *t)).collect();
+                    out(!text.is_empty(), text)
+                }
+                ["find", "-L", rest @ ..] => {
+                    let at = rest.iter().position(|a| *a == "-maxdepth")?;
+                    let (operands, expr) = rest.split_at(at);
+                    assert!(operands.iter().all(|o| o.starts_with('/')), "no operand may read as an option: {operands:?}");
+                    let found: Vec<&str> = if expr[1] == "0" {
+                        operands.iter().copied().filter(|o| self.files.contains(o)).collect()
+                    } else {
+                        assert_eq!(expr.last(), Some(&"*photocraft*.appimage"));
+                        let inside = |f: &&str| operands.iter().any(|d| Path::new(f).parent() == Some(Path::new(d)));
+                        self.files.iter().copied().filter(inside).filter(|f| is_photocraft_appimage(Path::new(f))).collect()
+                    };
+                    out(found.len() == operands.len(), found.iter().map(|f| format!("{f}\n")).collect())
+                }
+                _ => None,
+            }
+        }
+
+        fn launcher(&mut self, app: &str) -> Result<Launcher, String> {
+            host_launcher(app, &mut |argv: &[String]| self.run(argv))
+        }
+    }
+
+    /// LightCraft in a Flatpak finds PhotoCraft's Flatpak outside its sandbox and starts it there,
+    /// the photo forwarded into PhotoCraft's sandbox (#4609).
+    #[test]
+    fn in_a_flatpak_photocraft_is_found_outside_the_sandbox() {
+        let mut host = FakeHost::new(&[]);
+        host.photocraft_flatpak = true;
+        assert_eq!(host.launcher("PhotoCraft").unwrap(), Launcher::HostFlatpak);
+        assert_eq!(host.calls.len(), 1, "the common case costs one question to the host");
+        let path = "/home/sam/Pictures/a & b.psd".to_string();
+        let c = host_command(&Launcher::HostFlatpak, std::slice::from_ref(&path)).unwrap().unwrap();
+        let args: Vec<String> = c.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert_eq!(c.get_program(), "flatpak-spawn");
+        assert_eq!(args[0], "--host");
+        let rest = &args[args.iter().position(|a| a == "flatpak").unwrap()..];
+        assert_eq!(rest, ["flatpak", "run", "--file-forwarding", PHOTOCRAFT_ID, "@@", &path, "@@"]);
+    }
+
+    /// Without its Flatpak, PhotoCraft is looked for outside the sandbox as natively: the host's
+    /// PATH, then its desktop entries, then an AppImage, never in the sandbox's own folders.
+    #[test]
+    fn in_a_flatpak_the_other_installs_are_found_on_the_host() {
+        let mut on_path = FakeHost::new(&["/usr/bin/photocraft"]);
+        assert_eq!(on_path.launcher("photocraft").unwrap(), Launcher::HostProgram("/usr/bin/photocraft".into()));
+
+        let mut by_entry = FakeHost::new(&["/home/sam/Apps/PhotoCraft-2.AppImage"]);
+        by_entry.entries.push((
+            "/home/sam/.local/share/applications/ai.storyteller.photocraft.desktop",
+            "[Desktop Entry]\nExec=\"/home/sam/Apps/PhotoCraft-2.AppImage\" %F\n",
+        ));
+        assert_eq!(by_entry.launcher("PhotoCraft").unwrap(), Launcher::HostProgram("/home/sam/Apps/PhotoCraft-2.AppImage".into()));
+
+        let mut appimage = FakeHost::new(&["/home/sam/Applications/PhotoCraft-1.9.AppImage", "/home/sam/.local/bin/photocraft-1.10-x86_64.AppImage"]);
+        assert_eq!(
+            appimage.launcher("PhotoCraft").unwrap(),
+            Launcher::HostProgram("/home/sam/.local/bin/photocraft-1.10-x86_64.AppImage".into()),
+            "the newest of both folders"
+        );
+
+        let mut none = FakeHost::new(&["/home/sam/Pictures/photocraft.AppImage"]);
+        assert!(none.launcher("PhotoCraft").unwrap_err().contains("isn't installed"));
+    }
+
+    /// A host that can't be asked (no `flatpak-spawn`, no answer in time) is said, and the lookup
+    /// stops at the first unanswered question instead of waiting on each.
+    #[test]
+    fn an_unreachable_host_is_reported_not_waited_on() {
+        let mut calls = 0;
+        let e = host_launcher("PhotoCraft", &mut |_: &[String]| {
+            calls += 1;
+            None
+        })
+        .unwrap_err();
+        assert!(e.contains("Flatpak sandbox"), "{e}");
+        assert_eq!(calls, 1);
+    }
+
+    /// The editor set in Settings is also started outside the sandbox, found there by name or
+    /// path; one missing there is an error, not a silent no-op.
+    #[test]
+    fn in_a_flatpak_other_editors_are_found_on_the_host() {
+        let mut host = FakeHost::new(&["/usr/bin/gimp", "/opt/dxo/photolab"]);
+        assert_eq!(host.launcher("gimp").unwrap(), Launcher::HostProgram("/usr/bin/gimp".into()));
+        assert_eq!(host.launcher("/opt/dxo/photolab").unwrap(), Launcher::HostProgram("/opt/dxo/photolab".into()));
+        assert!(host.launcher("/opt/missing/editor").is_err());
+        assert!(host.launcher("darkroom").is_err());
+        assert!(host.launcher("bin/gimp").is_err(), "a relative path means nothing outside the sandbox");
+        assert!(host.launcher("-rf").is_err());
+
+        let paths = ["/home/sam/Pictures/a b.tif".to_string(), "/run/user/1000/doc/1a2b/c;d.tif".to_string()];
+        let c = host_command(&Launcher::HostProgram("/usr/bin/gimp".into()), &paths).unwrap().unwrap();
+        let args: Vec<String> = c.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert_eq!(&args[args.len() - 3..], ["/usr/bin/gimp", &paths[0], &paths[1]], "each file one argument, no shell");
+        assert!(all_command(Launcher::HostProgram("/usr/bin/gimp".into()), &paths).is_none(), "only host_command starts it");
+    }
+
+    /// A file only the sandbox has can't reach an editor outside it: refused with why.
+    #[test]
+    fn a_file_inside_the_sandbox_is_not_handed_out() {
+        for p in ["/tmp/edit.tif", "/var/tmp/x/edit.tif", "/app/share/x.tif"] {
+            let e = host_command(&Launcher::HostFlatpak, &[p.to_string()]).unwrap_err();
+            assert!(e.contains(p), "{e}");
+        }
+        assert!(host_command(&Launcher::HostFlatpak, &["/home/sam/.var/app/ai.storyteller.lightcraft/data/x.tif".to_string()]).is_ok());
+        assert!(host_command(&Launcher::Flatpak, &["/home/sam/x.tif".to_string()]).unwrap().is_none());
+    }
+
+    /// A host command that doesn't finish is given up at the deadline.
+    #[cfg(unix)]
+    #[test]
+    fn a_host_command_that_hangs_is_given_up() {
+        let mut c = Command::new("sleep");
+        c.arg("30");
+        let start = Instant::now();
+        assert!(run_until(c, start + Duration::from_millis(200)).is_none());
+        assert!(start.elapsed() < Duration::from_secs(30));
+        let mut c = Command::new("printf");
+        c.arg("a\nb");
+        let out = run_until(c, Instant::now() + Duration::from_secs(20)).unwrap();
+        assert!(out.ok && out.stdout.contains('b'));
     }
 
     #[test]
