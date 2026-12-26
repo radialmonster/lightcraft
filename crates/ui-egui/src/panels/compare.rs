@@ -574,7 +574,8 @@ fn draw_window(p: &egui::Painter, app: &LightcraftApp, pane: u8, id: PhotoId, lo
 /// Per frame, before the central view is shown: Compare and Reference keep two photos' originals
 /// decoded (their windows are cut from both); other views keep one and free the panes' windows.
 /// The Detail view's photo keeps its original even over the memory budget (a zoomed 64 MP raw);
-/// other views free the Detail view's windows (while one is shown the GPU copy of its original stays).
+/// other views free the Detail view's windows (while one is shown the GPU copy of its original stays),
+/// its stage caches and its look-ahead.
 pub fn prepare(app: &mut LightcraftApp) {
     let shown = if app.ui.view == ViewMode::Detail { app.session.active() } else { None };
     app.session.media.set_on_screen(shown);
@@ -584,6 +585,7 @@ pub fn prepare(app: &mut LightcraftApp) {
         app.region_tiles.clear();
         app.renderer.release(Slot::Region);
         app.renderer.release(Slot::RegionBefore);
+        crate::panels::detail::leave(app);
     }
     // Reference with no live pin draws no panes: release them as other views do.
     let reference_shown = app.ui.reference.is_some_and(|r| live(app, PhotoId(r)));
