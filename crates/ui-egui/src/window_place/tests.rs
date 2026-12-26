@@ -692,8 +692,9 @@ fn a_window_clamped_to_its_screen_before_it_shows_is_still_fitted() {
 #[test]
 fn a_first_launch_on_a_small_screen_is_fitted_within_it() {
     use egui::ViewportCommand as C;
-    // 1366 × 768 at 100 %, 1280 × 720 points at 150 %, 1093 × 614 points at 125 %
-    for screen in [[1366.0, 768.0], [1280.0, 720.0], [1093.0, 614.0]] {
+    // 1366 × 768 at 100 %, 1280 × 720 points at 150 %, 1093 × 614 points at 125 %, and a screen of exactly the
+    // default size (3200 × 2000 at 200 %), which the default covers without being larger than it
+    for screen in [[1366.0, 768.0], [1280.0, 720.0], [1093.0, 614.0], DEFAULT_SIZE] {
         let clamped = Seen { size: Some(screen), screen: Some(screen), ..Default::default() };
         let mut s = StartPlace::new(false).remembered(None);
         let told = s.step(&clamped, 0.0, 1.0);

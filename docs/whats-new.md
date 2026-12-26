@@ -3,7 +3,7 @@
 ## Unreleased
 
 ### The first window fits a small screen
-- On a screen smaller than 1600 × 1000 points, such as a 1366 × 768 laptop, the first launch no longer opens a window
+- On a screen no larger than 1600 × 1000 points, such as a 1366 × 768 laptop, the first launch no longer opens a window
   that covers the whole screen. It opens at nine tenths of the screen's full size instead, but never below the
   window's smallest size (900 × 560 points), and it reopens at that size next time (#2472). The taskbar and the
   window's title bar are not measured: on a very small screen or at a large display scale (1366 × 768 at 125 %), they
