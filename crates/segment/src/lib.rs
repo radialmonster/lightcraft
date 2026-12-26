@@ -108,13 +108,57 @@ pub fn is_model_dir(dir: &Path) -> bool {
 pub const GPU_BUILD: bool = cfg!(target_os = "macos");
 
 #[cfg(not(target_arch = "wasm32"))]
-/// The best device here: Metal on macOS (when a GPU is available), else the CPU.
+/// The best device here: Metal on a Mac whose GPU candle's Metal backend can run the model on
+/// ([`metal_usable`]), else the CPU.
 pub fn best_device() -> Device {
     #[cfg(target_os = "macos")]
-    if let Ok(d) = Device::new_metal(0) {
-        return d;
+    match metal_usable() {
+        Ok(()) => {
+            if let Ok(d) = Device::new_metal(0) {
+                return d;
+            }
+        }
+        Err(why) => log::info!("SAM 3 doesn't use candle's Metal backend: {why}"),
     }
     Device::Cpu
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+/// Whether candle's Metal backend can run SAM 3 on this machine's first Metal device (the one
+/// `Device::new_metal(0)` takes), or why not. Ask it before any candle Metal call: where the
+/// backend can't run, those calls panic or raise Objective-C exceptions, and an exception aborts
+/// the app through `catch_unwind` (#2251).
+pub fn metal_usable() -> std::result::Result<(), &'static str> {
+    #[cfg(target_os = "macos")]
+    {
+        use objc2_metal::MTLDevice as _;
+        let macos_15 = objc2::available!(macos = 15);
+        let first = objc2_metal::MTLCopyAllDevices().to_vec().into_iter().next();
+        metal_verdict(macos_15, first.map(|d| d.supportsFamily(objc2_metal::MTLGPUFamily::Apple7)))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Err("candle uses Metal only on macOS")
+    }
+}
+
+#[cfg(all(not(target_arch = "wasm32"), any(target_os = "macos", test)))]
+/// [`metal_usable`] for an OS that is macOS 15 or later (`macos_15`) or not, and a first Metal
+/// device that is in the Apple 7 GPU family (`Some(true)`), is not (`Some(false)`), or is missing
+/// (`None`):
+/// - macOS 15: candle 0.11 sets up an `MTLResidencySet` for every Metal device, a class macOS 15
+///   brought, and objc2 panics when a class is missing. Its matmul also asks the device for its
+///   `architecture`, which macOS 14 brought; before 14 that raises an Objective-C exception.
+/// - Apple 7: candle's matmul, attention and quantized kernels use the `simdgroup_matrix`
+///   functions, which Apple 7 GPUs and later (every Apple silicon Mac) have and the AMD and Intel
+///   GPUs of Intel Macs (family Mac 2) don't.
+fn metal_verdict(macos_15: bool, apple7: Option<bool>) -> std::result::Result<(), &'static str> {
+    match (macos_15, apple7) {
+        (_, None) => Err("there is no Metal GPU"),
+        (false, _) => Err("its Metal backend needs macOS 15 or later"),
+        (true, Some(false)) => Err("its Metal kernels need an Apple silicon GPU (Apple 7 family or later)"),
+        (true, Some(true)) => Ok(()),
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -677,6 +721,19 @@ pub fn sync(model: &Sam3) -> Result<()> {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
+
+    /// candle's Metal backend is chosen only with macOS 15 and an Apple 7 GPU; an older macOS, an Intel Mac's GPU
+    /// or no GPU keep the model off it, with a reason (#2251).
+    #[test]
+    fn metal_only_where_candle_can_run_it() {
+        for macos_15 in [false, true] {
+            for apple7 in [None, Some(false), Some(true)] {
+                let verdict = metal_verdict(macos_15, apple7);
+                assert_eq!(verdict.is_ok(), macos_15 && apple7 == Some(true), "macOS 15: {macos_15}, Apple 7: {apple7:?}");
+                assert!(verdict.err().is_none_or(|why| !why.is_empty()));
+            }
+        }
+    }
 
     /// A model folder whose checkpoint holds no tensors: enough to load with an accelerator, never to run candle.
     #[allow(clippy::unwrap_used)]

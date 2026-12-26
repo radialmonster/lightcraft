@@ -372,7 +372,10 @@ impl Worker {
         // (re)start the thread
         let (tx, rx) = mpsc::channel();
         let shared = self.shared.clone();
-        match std::thread::Builder::new().name("sam3".into()).spawn(move || run(&rx, &shared, IDLE_UNLOAD, lightcraft_segment::GPU_BUILD)) {
+        match std::thread::Builder::new()
+            .name("sam3".into())
+            .spawn(move || run(&rx, &shared, IDLE_UNLOAD, lightcraft_segment::GPU_BUILD && lightcraft_segment::metal_usable().is_ok()))
+        {
             Ok(t) => {
                 self.thread = Some(t);
                 self.tx = Some(tx.clone());
@@ -518,10 +521,11 @@ fn model<'a>(state: &'a mut State, shared: &Shared, dir: &Path, cpu: bool, faile
         let _busy = Flag::raise(&shared.encoding);
         let t = web_time::Instant::now();
         // with the CPU chosen (or forced) candle's best device isn't asked for (on macOS that sets up Metal):
-        // it counts as Metal on macOS and the CPU elsewhere when the choice changes back
+        // it counts as Metal where candle's Metal backend can run (a Mac's GPU, asked without setting it up) and the
+        // CPU elsewhere when the choice changes back
         let skip = cpu || failed.is_some() || lightcraft_gpu::env_off_reason().is_some();
         let best = if skip { Device::Cpu } else { lightcraft_segment::best_device() };
-        let best_is_cpu = if skip { !cfg!(target_os = "macos") } else { best.is_cpu() };
+        let best_is_cpu = if skip { lightcraft_segment::metal_usable().is_err() } else { best.is_cpu() };
         let placement = wanted(best_is_cpu, cpu, failed);
         let m = load(dir, best, &placement, lightcraft_gpu::sam3::backbone)?;
         log::info!("SAM 3 loaded in {:?}: the backbone on the {}, the rest on the {}", t.elapsed(), m.backbone_device(), m.heads_device());
