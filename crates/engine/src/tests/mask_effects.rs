@@ -619,3 +619,43 @@ fn a_redo_over_a_preview_is_no_edit_in_place() {
     s.execute("develop.endInteraction", &json!({})).unwrap();
     assert!(!s.undo.last().unwrap().edits_masks_in_place(a), "the undo would bring the preview back");
 }
+
+/// PR #7005: a drag that turns a Color Range into another shape and back into a Color Range replaces the range, even
+/// though the end has as many components as the start and only one differs: its step edits no masks in place. A drag
+/// that changes the range's own samples still does.
+#[test]
+fn a_color_range_turned_into_another_shape_and_back_is_no_edit_in_place() {
+    let mut s = Session::with_demo();
+    let a = s.active().unwrap();
+    s.execute("mask.add", &json!({"kind": "colorRange"})).unwrap();
+    s.execute("mask.sampleColor", &json!({"x": 0.05, "y": 0.05})).unwrap();
+    let range = |samples: Value| json!({"component": 0, "shape": {"kind": "colorRange", "samples": samples, "refine": 50.0}});
+    let linear = json!({"component": 0, "shape": {"kind": "linear", "start": {"x": 0.1, "y": 0.1}, "end": {"x": 0.9, "y": 0.9}}});
+    let drag = |s: &mut Session, edits: &[Value]| {
+        s.execute("develop.beginInteraction", &json!({"label": "Drag"})).unwrap();
+        for params in edits {
+            s.execute("mask.update", params).unwrap();
+        }
+        s.execute("develop.endInteraction", &json!({})).unwrap();
+        s.undo.last().unwrap().edits_masks_in_place(a)
+    };
+    assert!(drag(&mut s, &[range(json!([[0.4, 0.1, 0.1]]))]), "a range's samples changed");
+    assert!(!drag(&mut s, &[linear, range(json!([[0.7, -0.1, 0.05]]))]), "a range made again in its place");
+}
+
+/// PR #7005: a redo during a drag that leaves every mask as it was (an Exposure drag) keeps the mark of a mask step.
+#[test]
+fn a_redo_over_a_preview_that_touches_no_mask_keeps_the_mark() {
+    let mut s = Session::with_demo();
+    let a = s.active().unwrap();
+    s.execute("mask.add", &json!({"kind": "colorRange"})).unwrap();
+    s.execute("mask.sampleColor", &json!({"x": 0.05, "y": 0.05})).unwrap();
+    s.execute("mask.sampleColor", &json!({"x": 0.5, "y": 0.5, "add": true})).unwrap();
+    s.execute("edit.undo", &json!({})).unwrap();
+    s.execute("develop.beginInteraction", &json!({"label": "Exposure"})).unwrap();
+    s.execute("develop.set", &json!({"control": "light.exposure", "value": 1.0})).unwrap();
+    s.execute("edit.redo", &json!({})).unwrap();
+    // (the drag's preview is no step yet: the last one is the sample done again)
+    assert!(s.undo.last().unwrap().edits_masks_in_place(a), "the redone sample edits its range in place");
+    s.execute("develop.endInteraction", &json!({})).unwrap();
+}

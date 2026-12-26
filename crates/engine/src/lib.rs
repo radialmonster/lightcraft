@@ -584,6 +584,16 @@ fn mask_layout(d: &DevelopSettings) -> Vec<(u32, usize)> {
     layout
 }
 
+/// Whether a component of a mask that `a` and `b` both have, at the same place in it, is a Color Range in one and
+/// another shape in the other. The Color Range eyedropper can't follow it across that change: a range made again there
+/// is another one, even when it ends up like the first (PR #7005).
+fn color_range_kind_changed(a: &DevelopSettings, b: &DevelopSettings) -> bool {
+    let is_range = |c: &lightcraft_develop::MaskComponent| matches!(c.shape, lightcraft_develop::MaskShape::ColorRange { .. });
+    a.masks
+        .iter()
+        .any(|m| b.masks.iter().filter(|n| n.id == m.id).any(|n| m.components.iter().zip(&n.components).any(|(x, y)| is_range(x) != is_range(y))))
+}
+
 /// How many additions and deletions of a mask or a component lead from layout `a` to layout `b` ([`mask_layout`]).
 fn layout_steps(a: &[(u32, usize)], b: &[(u32, usize)]) -> usize {
     let in_other = |id: u32, other: &[(u32, usize)]| other.iter().find(|m| m.0 == id).map(|m| m.1);
@@ -2422,9 +2432,10 @@ impl Session {
     /// The mark ([`UndoEntry::masks_in_place`]) of a step about to be taken back or done again, for the step that does
     /// the opposite: only while its photo shows what the last commit left. The opposite step goes back to what is shown,
     /// and a drag's preview that the replay puts aside is no end of the step: it can hold another mask under the same id.
+    /// Only its masks count: a preview of other settings (an Exposure drag) leaves them as the last commit did.
     fn replayed_masks_in_place(&self, mark: Option<PhotoId>) -> Option<PhotoId> {
-        let shown = |p: PhotoId| self.develop_of(p);
-        mark.filter(|p| self.interaction.as_ref().filter(|i| i.photo == *p).is_none_or(|i| shown(*p).as_ref() == Some(i.base())))
+        let masks_are_base = |p: PhotoId, i: &Interaction| self.develop_of(p).is_some_and(|d| d.masks == i.base().masks);
+        mark.filter(|p| self.interaction.as_ref().filter(|i| i.photo == *p).is_none_or(|i| masks_are_base(*p, i)))
     }
 
     /// Puts back the sort an undo or redo step `swap` carries, if the session is still in the one the step left
@@ -2729,7 +2740,8 @@ impl Session {
                 // (a change of the masks' layout is the first of the drag when the one shown is still its start's)
                 let (shown, new) = (mask_layout(&shown_now), mask_layout(&settings));
                 let one_step = || layout_steps(&shown, &new) <= 1 && shown == mask_layout(i.base());
-                let in_place = self.editing_masks == Some(id) && (shown == new || one_step());
+                // (a component that turns into or out of a Color Range is replaced, not edited, whatever follows)
+                let in_place = self.editing_masks == Some(id) && (shown == new || one_step()) && !color_range_kind_changed(&shown_now, &settings);
                 i.masks_in_place &= in_place;
                 // an Auto request that the preview shows as itself has nothing left to work out
                 i.auto_unresolved &= settings.wb != i.requested_wb;

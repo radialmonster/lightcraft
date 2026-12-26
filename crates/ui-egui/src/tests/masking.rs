@@ -3779,6 +3779,29 @@ fn a_color_range_made_anew_in_a_drag_is_not_the_one_undo_brings_back() {
     }
 }
 
+/// PR #7005: a drag (under any label) that turns the armed Color Range into another shape and then into a Color Range
+/// with other samples, then Pick on the new range: Undo brings the first range back, which is not the one Pick was
+/// pressed on, though only that component differs.
+#[test]
+fn a_color_range_turned_into_another_shape_and_back_in_a_drag_is_not_the_one_undo_brings_back() {
+    let target = |h: &Headless| (crate::panels::masking::color_range_component(&h.app), h.app.ui.tool.clone());
+    let armed = (Some(1), "colorRange".to_owned());
+    let mut h = second_color_range_armed(true);
+    let linear = json!({"kind": "linear", "start": {"x": 0.1, "y": 0.1}, "end": {"x": 0.9, "y": 0.9}});
+    exec(&mut h, "develop.beginInteraction", json!({"label": "Drag"}));
+    exec(&mut h, "mask.update", json!({"component": 1, "shape": linear}));
+    exec(&mut h, "mask.update", json!({"component": 1, "shape": MaskShape::ColorRange { samples: vec![[0.3, 0.6, 0.1]], refine: 50.0 }}));
+    exec(&mut h, "develop.endInteraction", json!({}));
+    h.settle(SETTLE);
+    click(&mut h, "button:colorPick1");
+    assert_eq!(target(&h), armed, "Pick on the new range");
+    let before = samples_by_component(&h);
+    exec(&mut h, "edit.undo", json!({}));
+    assert_eq!(samples_by_component(&h).len(), before.len());
+    assert_ne!(samples_by_component(&h), before, "the first range is back");
+    assert!(h.app.ui.tool.is_empty(), "the restored range is not the one Pick was pressed on");
+}
+
 /// The undo of its addition also brings back a selection that failed since, so there are as many components as before.
 #[test]
 fn an_undo_past_a_failed_selection_puts_the_color_range_eyedropper_down() {
