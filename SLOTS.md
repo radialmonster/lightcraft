@@ -1,6 +1,10 @@
-Slot lines written 2026-12-26T07:11:06Z
-slot A: role file FIX.md, section `pr-6934` of BRIEFS.md
-slot B: role file FIX.md, section `pr-1425` of BRIEFS.md
-slot C: role file FIX.md, section `pr-5582` of BRIEFS.md
-slot D: role file FIX.md, section `pr-6885` of BRIEFS.md
-slot E: role file FIX.md, section `pr-5593` of BRIEFS.md
+IMPORTANT: runs wait a long time for a machine. Your first message says when your task FIRED (UTC). Your row is the LAST row below for your slot letter whose time is BEFORE your fire time, not the newest row of your slot. Rows: time, slot, role file (FIX.md or REVIEW.md), section of BRIEFS.md.
+Before starting, check `git ls-remote origin "refs/heads/claude/report-*"`: if your section's report branch exists already, stop at once.
+
+2026-12-26T06:50:00 C FIX 6992-r1
+2026-12-26T06:50:00 D REVIEW review-3064-r2
+2026-12-26T07:05:23 B FIX pr-6942
+2026-12-26T07:05:23 D FIX pr-6931
+2026-12-26T07:11:06 C FIX pr-5582
+2026-12-26T07:11:06 D FIX pr-6885
+2026-12-26T07:11:06 E FIX pr-5593

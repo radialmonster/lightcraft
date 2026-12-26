@@ -422,3 +422,27 @@ See "PR round" above; PR #6965. No Mac is available: decide what can be proven i
 
 ## pr-6972
 See "PR round" above; PR #6972. 
+
+## review-5638-r2
+Review claude/5638-r2 at 20a78890b (one commit), for #5638; the review before is claude/report-5638-review, PR text in claude/report-5638-r2. Findings settled, nothing new; the stated trade-off is acceptable if true. CPU against GPU, V1 to V18 and photos without colour NR identical. Report claude/report-5638-r2-review.
+
+## review-6751
+Review claude/6751-fix at f6da709b2 (one commit), for #6751; PR text in claude/report-6751. Above all: anything that moves or changes a pin without rebuilding the point list, two maps or windows, bit-equal keys with NaN, memory kept. Report claude/report-6751-review.
+
+## 6866-r3
+claude/6866-fix (2cba846ee) got a review: REPORT.md on claude/report-6866-review, NOT CLEAN with reproduction tests. New branch claude/6866-r3, ONE commit on current upstream/main, settling every finding and nit (put the reviewer's tests in, reworded). Prefer the smallest design in which a step records only what its own op brings back. If #6276 can't be closed fully, fix #6866 properly and say `Part of` for the other. Report claude/report-6866-r3 with the corrected PR title and body and the diff against 2cba846ee.
+
+## 6977-r3
+Our open draft PR #6977 has three threads: threads/6977.md (see "PR round"). claude/6977-r2 (023c59546; replies and body in claude/report-6977-r2) settles the first two; the third (per-file import results are discarded when the preferences fail to save, in preset.import and profile.import) and the added remark on the first (names used up by repeated failed saves, two successive changes before the retry) are new. New branch claude/6977-r3: 023c59546 plus ONE commit settling them. Report claude/report-6977-r3 with a reply for each of the three threads and the full PR body.
+
+## review-6792
+Review claude/6792-fix at 93528fe16 (one commit), for #6792; PR text in claude/report-6792. Above all: quick back and forth between Detail and the grid (is work thrown away that is needed at once, are images shown again without a flash), what a second window, Compare, Survey, the slideshow and export still need, and jobs that arrive after leaving. Report claude/report-6792-review.
+
+## 6209-r2
+claude/6209-fix (9dcb5c6ef) got a review: REPORT.md on claude/report-6209-review. New branch claude/6209-r2, ONE commit on current upstream/main, settling both findings and the nits. Report claude/report-6209-r2 with the corrected PR title and body and the diff against 9dcb5c6ef.
+
+## 5353-r3
+Two steps in one lane, for #5353. claude/5353-r2 (05c942b6c, two commits) settles claude/report-5353-review. First review it independently as REVIEW.md says (every way an original can be lost: undo, remove, relink, another library, quit, panic, the network share gone, two imports). Then new branch claude/5353-r3: the same as ONE commit on current upstream/main, with your findings fixed. Report claude/report-5353-r3: your findings, what you changed, the full diff against 05c942b6c, PR title and body.
+
+## 6988-r2
+Our open draft PR #6988 has two new threads (threads/6988.md, the two by wanikhawar; see "PR round"). claude/6988-r1 (74f99ee5c; replies in claude/report-6988-r1) settles the five older ones. New branch claude/6988-r2: 74f99ee5c plus ONE commit. Windows CI fails for the first new thread: the fake host and the PATH joins must use POSIX paths on every system (the sandbox code only ever talks to a Linux host), not just be skipped, and check every other test in that file for the same fault. For the second (real portal round trip) no Flatpak is available: say plainly in the reply and the PR text that this was not run. Also review 1bf9db208..74f99ee5c for mistakes and fix what you find. Report claude/report-6988-r2: replies for all seven threads (each id, under 60 words), the full new PR body.
