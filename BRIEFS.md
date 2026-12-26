@@ -617,3 +617,6 @@ Do sections review-5638-r2 and review-6751 (each its own report branch, claude/r
 
 ## review-6792-5582-c2
 Do section review-6792 first (report claude/report-6792-review). Then review the one commit of claude/5582-c2 (ce6c02159) on claude/5582-r1 (c685e6148): claude/report-5582-c2, threads/5582.md, the earlier review claude/report-5582-6117-review part (a). Run its GPU case on llvmpipe (LIGHTCRAFT_GPU_ALLOW_SOFTWARE=1): that shader code never ran. Report claude/report-5582-c2-review. Push each verdict as soon as you have it. Done by 12:05 UTC.
+
+## 6942-c4
+PR #6942, two new threads (threads/6942.md). New branch claude/6942-c4 on the PR head 1f659676a, ONE small commit: arithmetic 8-bit JPEG frames (SOF9 to SOF11) are priced as the decoder really holds them, and a binned raw whose short side can't give one block is priced and loaded the same way (one shared rule). Look once for any other frame type or shape where the loader falls back to a larger path than admission priced, and settle it here too. Header-only tests as in the last round (claude/report-6942-c3). Report claude/report-6942-c4 with the reply lines ("PRRT_x: text") and body changes. Push by 12:05 UTC.
