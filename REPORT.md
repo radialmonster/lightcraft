@@ -34,7 +34,7 @@ Ran (RUST_TEST_THREADS=2):
 - 6941: engine lib tests camera_preview:: : 167 passed, 1 ignored.
 - 6961: engine lib tests filtered to files::, query, availability: 264 passed, 1 ignored.
 - 6941 revert: with the file-gain fit's infrared set back to false, the new test fails at tests.rs:1278 ("no typical camera's colour for an infrared photo").
-- 6961 revert (old "not offline" rule restored in raw_sample_offered): still running at push time; result to follow in a later commit.
+- 6961 revert (old "not offline" rule restored in raw_sample_offered): the new test fails at files/tests.rs:2513 (the synchronous step), as the c1 report says.
 
 Not run: clippy for either branch; the ui-egui headless test preview_only_sample_link_waits_for_a_known_online_original; the wasm check (6961 adds a cfg!(wasm32) branch in shared code); xtask layers, assets and parity; e2e; macOS and Windows.
 
