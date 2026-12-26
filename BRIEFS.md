@@ -477,3 +477,21 @@ Regression pass only (REVIEW.md) over the whole diff of pull request #6942 at cl
 
 ## regress-6963-7002
 Regression pass only (REVIEW.md), for two pull requests, each over its whole diff against its merge base with upstream main: #6963 at claude/6963-d5 (98b56099c) and #7002 at claude/7002-d5 (a60493b3f). Earlier reviews of their newest commits were CLEAN (claude/report-6963-d5-review, claude/report-7002-d5-review); don't repeat them. Report: two branches, claude/report-6963-d5r-review and claude/report-7002-d5r-review (orphan, REPORT.md only), first two lines each as REVIEW.md gives them, the list, findings.
+
+## 5558-d7
+Pull request #5558, next step, as FIX.md says (neighbour list and half-right-fix tests included). Exception to the header: new branch claude/5558-d7 = claude/5558-d6 (d5acaf2b3) plus ONE commit (run the tests before the first push so one commit is enough); no merge of main. Report claude/report-5558-d7. Read claude/report-5558-d6-review.
+1. Its finding 1 (real ERF and MEF files have no colour matrices, so the fitted ColorMatrix1 differs in its last written digit when the gains are read back rounded). Take the way that accepts a genuine older copy for every gain in a realistic grid and still refuses another picture: for this second reference only, the tags that follow from the white balance may differ by what one rounding step of the stored neutral can cause (derive the bound, don't guess it), every other tag and every sample exact. If recovering the written gains exactly is simpler and certain, do that. Say why you chose it. Check that the CRW rule has no such gap.
+2. Its finding 2: tests with matrix-less sources over a grid of older gains, those that don't round-trip included, and a copy whose colour is off by more than the bound refused.
+3. Its nit: the second source is built only when the first comparison failed; no needless second copy of the file in memory.
+Then a regression pass over this pull request's whole diff (FIX.md step on changed conditions); put the list in the report.
+Run the restore, legacy, dng tests and the raw crate's wb tests, fmt, clippy -D warnings, the wasm check.
+Report: the reply line for PRRT_kwDOU1ac_M7JK9GD, one REVIEW line, the PR body sentence, all true for the final state; checks run and not run.
+
+## 7029-d3
+Pull request #7029, next step, as FIX.md says (neighbour list and half-right-fix tests included). Exception to the header: new branch claude/7029-d3 = claude/7029-d2 (7c3fa1fee) plus ONE commit (run the tests before the first push so one commit is enough); no merge of main. Report claude/report-7029-d3. Read claude/report-7029-d2-review and do its three findings and two nits as it proposes:
+1. The Auto white balance worked out by the worker is matched on what Auto reads, not on the whole settings, so a paste with AI masks uses it too; with a sam-feature test (say if the feature builds in your machine).
+2. A worker that dies takes the stop path: the journal keeps no call that wrote nothing. Look at the other tasks that journal the same way.
+3. A test for the refusal when camera profiles change between plan and write.
+Then a regression pass over the whole diff (FIX.md step on changed conditions); put the list in the report.
+Run the negative, paste, auto_wb and journal tests of the engine, tests::negative of ui-egui, fmt, clippy -D warnings, the wasm check.
+Report: corrected reply lines for every thread of report-7029-d2 whose text changes, one REVIEW line, exact sentences for the PR body, checks run and not run.

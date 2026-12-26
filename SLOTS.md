@@ -199,3 +199,5 @@ Before starting, check `git ls-remote origin "refs/heads/claude/report-*"`: if t
 2026-12-26T23:03:41 D FIX 1425-d6
 2026-12-26T23:03:52 A REVIEW regress-6942-d5
 2026-12-26T23:03:52 E REVIEW regress-6963-7002
+2026-12-26T23:08:32 B FIX 5558-d7
+2026-12-26T23:08:32 C FIX 7029-d3
