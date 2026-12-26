@@ -1799,21 +1799,29 @@ fn a_window_device_lost_on_the_first_frame_closes_the_window_as_a_failed_start()
         assert!(!files.armed(), "the library open is not covered");
         let watch = window_gpu::WindowWatch::default();
         let ctx = egui::Context::default();
-        let start = WindowStart { watch: watch.clone(), files: files.clone(), renderer: WindowRenderer::Glow, cpu_only: false };
+        let start = WindowStart { watch: watch.clone(), files: files.clone(), renderer: WindowRenderer::Glow, cpu_only: false, log_file: None };
         let mut app = App(
             LightcraftApp::new(Session::new(), Services::default()),
             PrefsWriter::default(),
             Some(HostWindow { ctx: ctx.clone(), textures: None, start: Some(start) }),
             NightlyExit::none(),
         );
-        // one painted pass, as eframe runs it; `true`: it asked to close the window
-        let pass = |app: &mut App| {
+        // one painted frame, as eframe runs it; `true`: it asked to close the window. The first
+        // frame takes two passes (its first asks to be discarded, as the library-problem shield
+        // does on the frame it is made): the frame is painted only after the second.
+        let mut frames = 0;
+        let mut pass = |app: &mut App| {
+            let first_frame = frames == 0;
+            frames += 1;
             let out = ctx.run_ui(egui::RawInput::default(), |ui| {
                 if app.watch_window(ui.ctx()) {
                     app.0.logic(ui.ctx());
                 }
                 if !app.closing_on_loss() {
-                    app.watch_painting();
+                    app.watch_painting(ui.ctx());
+                }
+                if first_frame && ui.ctx().current_pass_index() == 0 {
+                    ui.ctx().request_discard("a first pass discarded");
                 }
             });
             let closes = out.viewport_output.get(&egui::ViewportId::ROOT).is_some_and(|v| v.commands.contains(&egui::ViewportCommand::Close));
@@ -1821,7 +1829,7 @@ fn a_window_device_lost_on_the_first_frame_closes_the_window_as_a_failed_start()
             closes
         };
         assert!(!pass(&mut app));
-        assert!(files.armed(), "the first frame is covered");
+        assert!(files.armed(), "the first frame is covered, through all its passes");
         if !lost_on_first_frame {
             assert!(!pass(&mut app));
             assert!(!files.armed(), "a painted frame ends the start");
@@ -1867,7 +1875,8 @@ fn a_window_closed_on_a_lost_device_saves_the_text_being_typed() {
     let ctx = h.view.ctx.clone();
     let watch = window_gpu::WindowWatch::default();
     let files = std::sync::Arc::new(window_gpu::Files::new(None));
-    let start = WindowStart { watch: watch.clone(), files, renderer: lightcraft_engine::gpu::backend::WindowRenderer::Glow, cpu_only: false };
+    let start =
+        WindowStart { watch: watch.clone(), files, renderer: lightcraft_engine::gpu::backend::WindowRenderer::Glow, cpu_only: false, log_file: None };
     let inner = std::mem::replace(&mut h.app, LightcraftApp::new(Session::new(), Services::default()));
     let mut app = App(inner, PrefsWriter::default(), Some(HostWindow { ctx: ctx.clone(), textures: None, start: Some(start) }), NightlyExit::none());
     watch.record_loss(eframe::wgpu::DeviceLostReason::Unknown, "out of memory");

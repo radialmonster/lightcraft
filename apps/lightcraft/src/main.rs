@@ -155,6 +155,9 @@ struct WindowStart {
     /// `App::on_exit` starts the retry itself.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     cpu_only: bool,
+    /// Named in the message when the window stopped and did not start again (macOS).
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    log_file: Option<std::path::PathBuf>,
 }
 
 /// What the exit path must finish: the Nightly session record (if this window owns it) and whether
@@ -271,9 +274,9 @@ impl App {
     /// Each pass that paints a frame: the start marker is armed again while the first frame is
     /// painted, and emptied once it was (issue #6901). Not the library open before it: a slow open
     /// ended by the person is not the renderer's failure.
-    fn watch_painting(&self) {
+    fn watch_painting(&self, ctx: &egui::Context) {
         let Some(start) = self.2.as_ref().and_then(|w| w.start.as_ref()) else { return };
-        match start.watch.painting() {
+        match start.watch.painting(ctx.current_pass_index()) {
             window_gpu::Paint::First => start.files.arm(start.renderer),
             window_gpu::Paint::FirstDrawn => start.files.disarm(),
             window_gpu::Paint::Later => {}
@@ -288,6 +291,7 @@ impl App {
     /// macOS, where [`eframe::App::on_exit`] ends the process: a window closed on a lost device
     /// starts again as `main` does elsewhere. Lost before the first frame, the next renderer is
     /// tried; later, the loss is recorded (the next start renders on the CPU) and the app restarts.
+    /// When it does not start again, it says why, as `main` does elsewhere; a quit stays silent.
     #[cfg(target_os = "macos")]
     fn start_again_after_loss(&self) {
         let Some(window) = &self.2 else { return };
@@ -302,19 +306,27 @@ impl App {
             }
         }
         start.files.disarm();
-        if MEMORY_SESSION.load(std::sync::atomic::Ordering::Relaxed) {
-            return;
-        }
+        let in_memory = MEMORY_SESSION.load(std::sync::atomic::Ordering::Relaxed);
         let reason = gpu_lost_reason().or_else(|| start.watch.reason()).unwrap_or_else(|| "the window's GPU device was lost".into());
-        let recorded = record_gpu_lost(gpu_lost_marker_path().as_deref(), &reason);
-        // not over launch files, Finder opens or a quit the window had not taken, nor again
-        // after a restart made for a lost GPU
-        if quit || !finder_paths.is_empty() || LAUNCH_FILES_HELD.load(std::sync::atomic::Ordering::Relaxed) || window_gpu::relaunched_after_gpu_lost()
-        {
+        // recorded first: the next start (the restart below, or the user's) renders on the CPU
+        let recorded = !in_memory && record_gpu_lost(gpu_lost_marker_path().as_deref(), &reason);
+        // the person asked to quit: they expect the window to go
+        if quit {
             return;
         }
-        let library = RESTART_LIBRARY.lock().ok().and_then(|l| l.clone());
-        restart_after_gpu_lost(library.as_deref(), !recorded, || {});
+        // not over launch files or Finder opens the window had not taken, nor again after a
+        // restart made for a lost GPU
+        if !in_memory
+            && finder_paths.is_empty()
+            && !LAUNCH_FILES_HELD.load(std::sync::atomic::Ordering::Relaxed)
+            && !window_gpu::relaunched_after_gpu_lost()
+        {
+            let library = RESTART_LIBRARY.lock().ok().and_then(|l| l.clone());
+            if restart_after_gpu_lost(library.as_deref(), !recorded, || {}) {
+                return;
+            }
+        }
+        stopped_while_running(&stopped_text(window_gpu::lost_window_stop(before_first_frame), Some(&reason)), start.log_file.as_deref());
     }
 
     /// The app settings (`ui.json`) as the app quits: with what the session changed since the last logic pass, and the
@@ -376,7 +388,7 @@ impl eframe::App for App {
         if self.closing_on_loss() {
             return;
         }
-        self.watch_painting();
+        self.watch_painting(ui.ctx());
         self.0.perf.host_frame_ms = frame.info().cpu_usage.map(|s| f64::from(s) * 1000.0);
         // the GPU renderer adopted the window's device: its renders can be drawn as they are
         if lightcraft_engine::gpu::on_window_device()
@@ -1022,6 +1034,7 @@ fn main() -> eframe::Result {
                             files: win_files_app,
                             renderer: window_renderer,
                             cpu_only: gpu_off_unsaved,
+                            log_file: app_log_file.clone(),
                         }),
                         #[cfg(target_os = "macos")]
                         finder,
@@ -1053,8 +1066,7 @@ fn main() -> eframe::Result {
         // memory while it records a frame, and the window then stays blank without a panic)
         let closed_on_loss = window_watch.closed_on_loss();
         let stopped = match (stopped, closed_on_loss) {
-            (Ok(()), Some(true)) => Err(eframe::Error::AppCreation("its window could not draw its first frame (the GPU device was lost)".into())),
-            (Ok(()), Some(false)) => Err(eframe::Error::AppCreation("its window stopped drawing (the GPU device was lost)".into())),
+            (Ok(()), Some(first)) => Err(eframe::Error::AppCreation(window_gpu::lost_window_stop(first).into())),
             (stopped, _) => stopped,
         };
         if closed_on_loss.is_some() {

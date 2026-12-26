@@ -378,8 +378,18 @@ pub enum Paint {
     First,
     /// The first frame was painted on a device that still works: the start is done.
     FirstDrawn,
-    /// Any later frame.
+    /// Any later frame, or a frame's later pass (which changes nothing).
     Later,
+}
+
+/// Why the window stopped when its device was lost: `first_frame`, before its first frame was
+/// painted.
+pub fn lost_window_stop(first_frame: bool) -> &'static str {
+    if first_frame {
+        "its window could not draw its first frame (the GPU device was lost)"
+    } else {
+        "its window stopped drawing (the GPU device was lost)"
+    }
 }
 
 impl WindowWatch {
@@ -398,7 +408,9 @@ impl WindowWatch {
     /// set through egui-wgpu, so its painter knows too (it then keeps the surfaces of the lost
     /// device instead of dropping them, which Vulkan can fault on), and passed on to the photo
     /// renderer, which sets none on the window's device when it adopts it. A device lost before
-    /// this ran counts too.
+    /// this ran counts too: through egui-wgpu's flag on a device egui-wgpu created, and otherwise
+    /// (a device handed to it, as on Windows) through the callback, which wgpu calls with
+    /// `Destroyed` when it is set on a device already lost.
     pub fn install(&self, rs: &eframe::egui_wgpu::RenderState, ctx: egui::Context) {
         if rs.is_device_lost() {
             self.record_loss(wgpu::DeviceLostReason::Unknown, "lost before the window's watch was set");
@@ -428,9 +440,14 @@ impl WindowWatch {
     }
 
     /// Called in each pass that paints a frame (not in the logic-only passes of a minimised
-    /// window). The first pass paints the first frame; by the second it has been painted, so a
-    /// device still working then means the start came up.
-    pub fn painting(&self) -> Paint {
+    /// window), with egui's pass index. Only a frame's first pass counts: a frame can take more
+    /// than one pass (a pass asked to be discarded), and it is painted only after its last. The
+    /// first frame is painted after the first counted pass; by the second it has been painted, so
+    /// a device still working then means the start came up.
+    pub fn painting(&self, pass_index: usize) -> Paint {
+        if pass_index != 0 {
+            return Paint::Later;
+        }
         match self.0.painted.fetch_add(1, std::sync::atomic::Ordering::Relaxed) {
             0 => Paint::First,
             1 => Paint::FirstDrawn,
@@ -824,7 +841,8 @@ mod tests {
         let first = WindowWatch::default();
         assert_eq!(first.check(false), Check::Run, "a logic-only pass");
         assert_eq!(first.check(false), Check::Run, "and another: nothing painted yet");
-        assert_eq!(first.painting(), Paint::First);
+        assert_eq!(first.painting(0), Paint::First);
+        assert_eq!(first.painting(1), Paint::Later, "a second pass of the first frame, not painted yet");
         first.record_loss(wgpu::DeviceLostReason::Unknown, "GraphicsCommandList::close failed: out of memory");
         assert_eq!(first.check(false), Check::Lost);
         assert_eq!(first.closed_on_loss(), Some(true), "no frame was painted");
@@ -832,10 +850,10 @@ mod tests {
         assert!(first.reason().is_some_and(|r| r.contains("out of memory")));
 
         let later = WindowWatch::default();
-        assert_eq!(later.painting(), Paint::First);
+        assert_eq!(later.painting(0), Paint::First);
         assert_eq!(later.check(false), Check::Run);
-        assert_eq!(later.painting(), Paint::FirstDrawn);
-        assert_eq!(later.painting(), Paint::Later);
+        assert_eq!(later.painting(0), Paint::FirstDrawn);
+        assert_eq!(later.painting(0), Paint::Later);
         assert_eq!(later.closed_on_loss(), None);
         // the photo renderer runs on the window's device and its poll found it lost
         assert_eq!(later.check(true), Check::Lost);
