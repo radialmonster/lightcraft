@@ -650,26 +650,36 @@ fn refuse_during_drag(s: &Session, ids: &[crate::PhotoId], c: &str) -> Result<()
 
 /// What a batch conversion, a roll or a paste checks before it writes, as it was when the command was planned: the
 /// library, the undos and redos made ([`Session::rewinds`]: writing after an undo would drop the redo history the user
-/// just made) and each target's settings (an edit, committed or live, changes them). Edits, ratings and imports of other
-/// photos meanwhile leave the result as valid as it was, so they let it through.
+/// just made), each target's settings (an edit, committed or live, changes them), and whether it is in Recently Deleted and
+/// which file it is (a relinked photo's measurement would be the old file's). Edits, ratings and imports of other photos
+/// meanwhile leave the result as valid as it was, so they let it through.
 pub(crate) struct Unchanged {
     library: u64,
     rewinds: u64,
     settings: Vec<(crate::PhotoId, std::sync::Arc<DevelopSettings>)>,
+    /// Each target's deleted flag and source, in the order of `settings` (`None`: not in the catalog).
+    files: Vec<Option<(bool, lightcraft_catalog::Source)>>,
 }
 
 impl Unchanged {
     pub(crate) fn of(s: &Session, settings: Vec<(crate::PhotoId, std::sync::Arc<DevelopSettings>)>) -> Unchanged {
-        Unchanged { library: s.library_generation(), rewinds: s.rewinds(), settings }
+        let files = settings.iter().map(|(id, _)| Self::file_of(s, *id)).collect();
+        Unchanged { library: s.library_generation(), rewinds: s.rewinds(), settings, files }
+    }
+
+    fn file_of(s: &Session, id: crate::PhotoId) -> Option<(bool, lightcraft_catalog::Source)> {
+        s.catalog.photo(id).map(|p| (p.deleted, p.source.clone()))
     }
 
     /// An error that says what moved and that nothing was changed, when the library, the history or a target's
-    /// settings moved since the plan of `c`.
+    /// settings or file moved since the plan of `c`.
     pub(crate) fn check(&self, s: &Session, c: &str) -> Result<()> {
         let what = if s.library_generation() != self.library {
             "another library was opened"
         } else if s.rewinds() != self.rewinds {
             "an undo or a redo happened"
+        } else if self.settings.iter().zip(&self.files).any(|((id, _), before)| Self::file_of(s, *id) != *before) {
+            "one of its photos was removed, moved or relinked"
         } else if self.settings.iter().any(|(id, before)| s.develop_of(*id).is_none_or(|now| now != *before)) {
             "one of its photos was edited"
         } else {

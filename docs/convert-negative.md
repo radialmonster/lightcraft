@@ -95,7 +95,7 @@ measured on its own scan (one that can't be measured converts from the preset's 
 `notMeasured`). In the app those scans are read in the background, as for the conversion of several photos below:
 an activity row (**Measuring pasted negatives**, kind `pasteNegatives`) counts them and stops with its ✕, and the paste
 is written as one undo step when the last scan is measured. Stopping writes nothing, and so does an edit of one of the
-targets, an undo, a redo or another library meanwhile (a toast says which: paste again); rating or editing other photos
+targets, its removal or relinking, an undo, a redo or another library meanwhile (a toast says which: paste again); rating or editing other photos
 does not. Another paste or sync is refused until it is done.
 
 With both ticked the targets convert with the source's measurement, as a lab scans a roll. A

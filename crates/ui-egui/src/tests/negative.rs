@@ -878,19 +878,23 @@ fn pasting_a_conversion_measures_in_the_background_and_commits_once() {
     }
 }
 
-/// An edit or an undo while the paste reads, or its row's ✕: nothing is written, so no target is left converted
+/// An edit, a deletion or an undo while the paste reads, or its row's ✕: nothing is written, so no target is left converted
 /// without its measurement, and the toast says why.
 #[test]
 fn a_paste_that_is_stopped_or_overtaken_writes_nothing() {
     use crate::negative_task::PASTE_LABEL;
     for command in PASTES {
-        for (meanwhile, toast) in [("edit", "photos was edited"), ("undo", "an undo or a redo"), ("stop", "stopped")] {
+        let cases = [("edit", "photos was edited"), ("delete", "photos was removed"), ("undo", "an undo or a redo"), ("stop", "stopped")];
+        for (meanwhile, toast) in cases {
             let (mut app, ids, params) = paste_ready(command);
             app.run(command, params).unwrap();
             match meanwhile {
                 "edit" => {
                     // (a target: the active photo of a sync is its source)
                     app.run("develop.set", json!({"control": "light.exposure", "value": 1.0, "ids": [ids[1]]})).unwrap();
+                }
+                "delete" => {
+                    app.run("photo.delete", json!({"ids": [ids[2]]})).unwrap();
                 }
                 "undo" => {
                     app.run("edit.undo", json!({})).unwrap();
