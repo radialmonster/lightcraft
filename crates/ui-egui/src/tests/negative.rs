@@ -617,6 +617,8 @@ fn the_bottom_bar_paste_keeps_the_not_measured_toast() {
     h.app.run("library.select", json!({"ids": [ids[1]], "active": ids[1]})).unwrap();
     h.settle(SETTLE);
     click_unsettled(&mut h, "button:copySettings");
+    // (the frame is measured in the background)
+    finish_job(&mut h.app, crate::negative_task::PASTE_LABEL);
     let toast = toast_text(&h);
     assert!(toast.contains("could not be measured"), "{toast}");
     // one frame: the reason, not a count
@@ -822,4 +824,109 @@ fn wait_runs_the_negative_commands_in_place() {
     let r = app.run("develop.negativeRoll", json!({"wait": true})).unwrap();
     assert!(r.get("pending").is_none() && r["measured"].as_array().is_some_and(|p| p.len() == 3), "{r}");
     assert!(job_rows(&app).is_empty() && app.tasks.is_empty());
+}
+
+// Paste, Paste from Previous and Sync that bring a conversion without its measurement read the targets' scans on a
+// worker thread too.
+
+/// The paste commands, each readied on three small frames: the first converted and measured, the other two the
+/// targets → (the frames, the call that pastes the conversion without the measurement onto the targets).
+fn paste_ready(command: &str) -> (LightcraftApp, Vec<u64>, serde_json::Value) {
+    let mut app = bare();
+    let ids = small_frames(&mut app, 3);
+    app.run("library.select", json!({"ids": [ids[0]], "active": ids[0]})).unwrap();
+    app.run("develop.negative", json!({"wait": true})).unwrap();
+    assert!(app_negative_of(&app, ids[0]).measured.is_some());
+    let only = json!({"groups": ["convertNegative"]});
+    match command {
+        "develop.paste" => {
+            app.run("develop.copy", only.clone()).unwrap();
+            app.run("library.select", json!({"ids": [ids[1], ids[2]], "active": ids[1]})).unwrap();
+        }
+        "develop.pastePrevious" => {
+            app.run("library.select", json!({"ids": [ids[1], ids[2]], "active": ids[1]})).unwrap();
+        }
+        _ => {
+            app.run("library.select", json!({"ids": ids, "active": ids[0]})).unwrap();
+        }
+    }
+    (app, ids, only)
+}
+
+const PASTES: [&str; 3] = ["develop.paste", "develop.pastePrevious", "develop.sync"];
+
+/// A paste that measures answers at once, shows one row while it reads, leaves the targets as they were until it ends,
+/// and then writes each target converted and measured as one undo step.
+#[test]
+fn pasting_a_conversion_measures_in_the_background_and_commits_once() {
+    use crate::negative_task::PASTE_LABEL;
+    for command in PASTES {
+        let (mut app, ids, params) = paste_ready(command);
+        let commits = app.session.commits();
+        let reply = app.run(command, params).unwrap();
+        assert_eq!((reply["pending"].clone(), reply["frames"].clone()), (json!(true), json!(2)), "{command}: {reply}");
+        assert_eq!(app.session.commits(), commits, "{command}: reading does not change the session");
+        assert!(ids[1..].iter().all(|id| !app_negative_of(&app, *id).enabled), "{command}: no target is converted unmeasured");
+        assert_eq!(job_rows(&app), [("pasteNegatives", PASTE_LABEL.to_string(), true)], "{command}");
+        finish_job(&mut app, PASTE_LABEL);
+        assert!(job_rows(&app).is_empty(), "{command}: the row goes with the job");
+        assert_eq!(app.session.commits(), commits + 1, "{command}: one undo step");
+        assert!(ids[1..].iter().all(|id| app_negative_of(&app, *id).enabled && app_negative_of(&app, *id).measured.is_some()), "{command}");
+        assert_eq!(app.session.journal.last().map(|(id, _)| id.as_str()), Some(command), "{command}: the call is journaled");
+        app.run("edit.undo", json!({})).unwrap();
+        assert!(ids[1..].iter().all(|id| !app_negative_of(&app, *id).enabled), "{command}: one undo takes all of them back");
+    }
+}
+
+/// An edit or an undo while the paste reads, or its row's ✕: nothing is written, so no target is left converted
+/// without its measurement, and the toast says why.
+#[test]
+fn a_paste_that_is_stopped_or_overtaken_writes_nothing() {
+    use crate::negative_task::PASTE_LABEL;
+    for command in PASTES {
+        for (meanwhile, toast) in [("edit", "selection changed"), ("undo", "selection changed"), ("stop", "stopped")] {
+            let (mut app, ids, params) = paste_ready(command);
+            app.run(command, params).unwrap();
+            match meanwhile {
+                "edit" => {
+                    app.run("develop.set", json!({"control": "light.exposure", "value": 1.0})).unwrap();
+                }
+                "undo" => {
+                    app.run("edit.undo", json!({})).unwrap();
+                }
+                _ => {
+                    let row = app.session.activity.list().into_iter().find(|t| t.label == PASTE_LABEL).expect("its row");
+                    app.session.activity.cancel(row.id).unwrap();
+                }
+            }
+            let commits = app.session.commits();
+            finish_job(&mut app, PASTE_LABEL);
+            assert_eq!(app.session.commits(), commits, "{command} {meanwhile}: nothing is written");
+            assert!(ids[1..].iter().all(|id| !app_negative_of(&app, *id).enabled), "{command} {meanwhile}");
+            assert!(app_toast(&app).contains(toast), "{command} {meanwhile}: {}", app_toast(&app));
+        }
+    }
+}
+
+/// Another paste or sync while one reads is refused; `wait: true` runs the command in place, and so does a paste that
+/// measures nothing.
+#[test]
+fn a_second_paste_is_refused_and_wait_pastes_in_place() {
+    use crate::negative_task::PASTE_LABEL;
+    let (mut app, ids, params) = paste_ready("develop.paste");
+    app.run("develop.paste", params.clone()).unwrap();
+    for command in PASTES {
+        let e = app.run(command, params.clone()).unwrap_err();
+        assert!(e.contains("still measuring"), "{command}: {e}");
+    }
+    finish_job(&mut app, PASTE_LABEL);
+    app.run("edit.undo", json!({})).unwrap();
+    let r = app.run("develop.paste", json!({"wait": true})).unwrap();
+    assert!(r.get("pending").is_none() && r["changed"] == 2, "{r}");
+    assert!(job_rows(&app).is_empty() && app.tasks.is_empty());
+    assert!(ids[1..].iter().all(|id| app_negative_of(&app, *id).measured.is_some()));
+    // (the targets have their measurement now: a second paste of the conversion has nothing to read)
+    let r = app.run("develop.paste", json!({})).unwrap();
+    assert!(r.get("pending").is_none(), "{r}");
+    assert!(app.tasks.is_empty());
 }
