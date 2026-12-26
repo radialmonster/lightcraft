@@ -1733,18 +1733,7 @@ impl Session {
             }
             applied
         };
-        for (id, leaves) in ownership {
-            if !self.cleanup_changes.is_empty() {
-                let path = self.catalog.photo(id).and_then(|p| match &p.source {
-                    lightcraft_catalog::Source::File { path } => Some(path.to_owned()),
-                    _ => None,
-                });
-                self.cleanup_changes.retain(|tx| tx.send((id, path.clone())).is_ok());
-            }
-            if leaves {
-                self.move_changes.retain(|tx| tx.send(id).is_ok());
-            }
-        }
+        publish_cleanup_ownership(&self.catalog, &mut self.cleanup_changes, &mut self.move_changes, ownership);
         drop(claim);
 
         #[cfg(not(target_arch = "wasm32"))]
@@ -3837,4 +3826,26 @@ pub(crate) fn orientation_change(from: lightcraft_geom::Orientation, to: lightcr
             close(t.map(tx, ty, 1.0, 1.0), to.map(rx, ry, 1.0, 1.0))
         })
     })
+}
+
+/// Tell the cleanup workers which photos an applied change touched (`true`: it left the library or its file); called
+/// under their claim.
+fn publish_cleanup_ownership(
+    catalog: &Catalog,
+    cleanup: &mut Vec<std::sync::mpsc::Sender<(PhotoId, Option<String>)>>,
+    moves: &mut Vec<std::sync::mpsc::Sender<PhotoId>>,
+    ownership: Vec<(PhotoId, bool)>,
+) {
+    for (id, leaves) in ownership {
+        if !cleanup.is_empty() {
+            let path = catalog.photo(id).and_then(|p| match &p.source {
+                lightcraft_catalog::Source::File { path } => Some(path.to_owned()),
+                _ => None,
+            });
+            cleanup.retain(|tx| tx.send((id, path.clone())).is_ok());
+        }
+        if leaves {
+            moves.retain(|tx| tx.send(id).is_ok());
+        }
+    }
 }
