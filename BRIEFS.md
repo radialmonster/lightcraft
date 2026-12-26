@@ -364,3 +364,6 @@ Short review of claude/3064-r2 at 8c72d011c (one commit), for #3064; the review 
 
 ## review-6693-r2
 Review claude/6693-r2 at 3439c9a80 (one commit, process 36), for #6693; the review before is claude/report-6693-review, PR text in claude/report-6693-r2. Findings settled, nothing new: also textures (foliage, fabric, water), gradients, small selected areas, images smaller than the windows, tiles, bands and zoomed windows against the export, and processes before 36 byte-identical. Report claude/report-6693-r2-review.
+
+## review-5771-r2
+Review claude/5771-r2 at f0e107f88 (one commit), for #5771; the review before is claude/report-5771-review, PR text in claude/report-5771-r2. Findings settled, nothing new: above all the catalog format step (upgrade, refusal by older versions, a library synced between two versions), settings equality and hashes, and whether what is left still fixes the issue as asked. Report claude/report-5771-r2-review.
