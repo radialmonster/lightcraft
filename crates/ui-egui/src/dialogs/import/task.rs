@@ -221,6 +221,8 @@ impl Moves {
                 }
             }
         }
+        #[cfg(target_arch = "wasm32")]
+        let _ = done;
         self.pending.is_empty()
     }
 }
