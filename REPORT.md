@@ -1,3 +1,56 @@
+4451 round 3: branch claude/4451-r3
+Head a923f7323 (one commit), base upstream/main 47d9fef1b. Replaces claude/4451-r2 (a301454d3), settling the review on claude/report-4451-r2-review.
+(This report branch's first commit took in a copy of the source tree by mistake; this commit removes it, leaving REPORT.md only. Nothing was force-pushed.)
+
+What changed against round 2
+- Finding 1 (expected skips that also meant "no device"): crates/gpu/src/ctx.rs run_child now returns Result<String, String>. The child prints "CHILD: no GPU" when it has no device (skip reason "no GPU device", never accepted) and "CHILD: skip: <reason>" when its device lacks the capability: "not a Metal device" (really_lost_child, now split from the no-device case), "its memory never ran out" and "the renders found room anyway" (out_of_memory_child). The five callers skip with the reason run_child gives. HARDWARE_SKIPS is now these three plus the 12 MiB one; none mentions a missing device.
+- Finding 2 (unreadable log read as empty): new ci_report::read_skip_log reads bytes and decodes lossily, so a line cut inside a character stays a non-record line (a GPU skip); NotFound is "no skips"; any other error is an Err. hardware_entry takes Result<&str, &str>; an Err makes a passing run "skipped" with the sanitized error, cut to 120 characters, as the note.
+- Finding 3 (stale or missing log): ci.rs creates/truncates each backend's log with File::create before its run; if that fails the entry is "skipped" with that note. A skip testkit could not append remains invisible; the PR text now says so and leaves it to #3519.
+- Nits: the note says "N GPU skip(s)" (right plural; it counts skip records and non-record lines; no longer repeats "skipped"). Comments at the 12 MiB skip! and the CHILD: skip prints point at HARDWARE_SKIPS, and the test checks that each HARDWARE_SKIPS string occurs as a quoted reason in ctx.rs and none contains "no GPU". docs/architecture.md says the gpu-backends step fails only when a run fails, and what an unreadable or unwritable log means.
+Diff against a301454d3: 4 files, +81/-38 (whole change on main: 4 files, +176/-36).
+
+Tests
+- ci_report::tests::a_hardware_run_whose_tests_skipped_on_the_gpu_is_not_ok, extended: a log cut inside "≤" read through read_skip_log is not ok; a missing log reads as empty; an unreadable log is not ok with the reason; HARDWARE_SKIPS in step with ctx.rs.
+- Revert checks (each run, then restored): read_skip_log back to read_to_string + unwrap_or_default fails at ci_report.rs:715 (torn UTF-8); "skipped" mapped back to "ok" fails at :706; ctx.rs reverted to round 2 fails at :698 (HARDWARE_SKIPS not in step).
+- The File::create of a fresh log (finding 3) sits inside cmd_ci's gpu-backends closure and has no unit test.
+- The ctx.rs child paths need a GPU: here every child reported "no GPU device" (10 skips with that reason under --nocapture), so the capability branches were not exercised.
+
+Checks run
+- cargo fmt --all --check: pass.
+- cargo clippy -p xtask --all-targets -- -D warnings: pass.
+- cargo clippy -p lightcraft-gpu --all-targets --features denoise,sam -- -D warnings: pass.
+- RUST_TEST_THREADS=2 cargo test -p xtask: 117 + 9 passed, 1 ignored.
+- RUST_TEST_THREADS=2 cargo test -p lightcraft-gpu --lib --features denoise,sam ctx::tests: 20 passed, 5 ignored (no GPU here).
+- cargo xtask assets, cargo xtask layers: pass.
+Not run
+- cargo xtask ci --hardware and the GPU child tests on a real device: no hardware adapter here.
+- wasm check: crates/gpu changed only in #[cfg(test)] code; xtask is not built for wasm.
+- full cargo xtask ci; the full lightcraft-gpu test suite.
+- open PRs' report schema numbers.
+
+Follow-ups (unchanged)
+- A skip testkit can't append (crates/testkit/src/lib.rs append only warns) is invisible, so such a run can still read ok: #3519 (required-log mode) closes it and touches the same blocks.
+- xtask/src/ci_report.rs hardware_backends names the first non-Cpu adapter of a backend, maybe not the one the tests use; xtask/src/ci.rs gpu() probe errors are not sanitized.
+
+Draft PR
+Title: ci --hardware: report a backend whose tests skipped on the GPU as skipped, not ok
+
+Body:
+Fixes #4451
+
+`cargo xtask ci --hardware` reported a backend as `ok` whenever its test run passed. Tests that can't get a GPU device on that backend skip and pass, so `ok` could claim coverage that never happened.
+
+The entry is now decided by the run's own skip log, which the step already writes. It is `ok` only when the run passed and recorded no GPU skip beyond the few that some adapters cause on a device the tests did get (`HARDWARE_SKIPS`: buffers already at most 12 MiB, not a Metal device, device memory that never runs out, renders that find room anyway). Otherwise it is `skipped`, and the report and both summaries give the number of GPU skips and up to three reasons, kept short. A failing run stays `fail`.
+
+The GPU tests that run a child process used to give one skip reason both for a child with no device and for a device without the capability under test. They now say "no GPU device" for the first, which never counts as covered, and a reason of their own for the second.
+
+Each backend's run starts from a freshly created skip log, so a file left by an earlier run can't decide it. A line of the log that isn't a skip record, such as one cut short, counts as a GPU skip; this catches the cut lines the reader sees, and is no guarantee about every torn write. A log that can't be created or read makes the entry `skipped`, with that as the reason. What this can't see: a skip the tests could not write to the log at all (the test helper only warns), which leaves the run looking `ok`. #3519 adds a mode that makes such a failure visible.
+
+Since `ok` now means more than "the tests passed", the report schema goes from 1 to 2, and docs/architecture.md says what a schema-1 hardware `ok` meant. No extra process runs; the cost is creating and reading one small file per backend.
+
+Tests: an xtask test covers ok, skipped, a line cut inside a character, a missing and an unreadable log, a failure, the note's length, the summaries, and that the accepted reasons are ones the GPU tests give and none is a missing device. It fails when `skipped` is mapped back to `ok`, when the log is read as before, and when the GPU tests' reasons are the old ones. fmt, clippy -D warnings (xtask, lightcraft-gpu) and the xtask tests pass. Not run: `ci --hardware` itself and the GPU child tests on a device (no hardware adapter available).
+
+Exact diff against a301454d3 (main did not touch these files between a301454d3's base c652b3c11 and 47d9fef1b)
 diff --git a/crates/gpu/src/ctx.rs b/crates/gpu/src/ctx.rs
 index 625a358de..0fec2688c 100644
 --- a/crates/gpu/src/ctx.rs
