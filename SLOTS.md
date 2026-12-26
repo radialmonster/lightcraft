@@ -1,5 +1,5 @@
 IMPORTANT: runs wait a long time for a machine. Your first message says when your task FIRED (UTC). Your row is the LAST row below for your slot letter whose time is BEFORE your fire time, not the newest row of your slot. Rows: time, slot, role file (FIX.md or REVIEW.md), section of BRIEFS.md.
-Before starting, check `git ls-remote origin "refs/heads/claude/report-*"`: if your section's report branch exists already, stop at once.
+Before starting, check `git ls-remote origin "refs/heads/claude/report-*"`: if the report branch your section names exists already, stop at once.
 
 2026-12-26T06:50:00 C FIX 6992-r1
 2026-12-26T06:50:00 D REVIEW review-3064-r2
