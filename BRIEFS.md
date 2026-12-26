@@ -521,3 +521,6 @@ Two reviews in one lane, each with its own verdict. (a) claude/6980-r2 at 428042
 
 ## pr-6988-6972
 See "PR round" above, twice, with separate branches and reports. First PR #6988 (branch claude/6988-c1, report claude/report-6988-c1), two threads; look over the whole host lookup for the same kind of mistakes (duplicate operands, a question unanswered but taken as a no), since a round per mistake is slow. Then PR #6972 (branch claude/6972-c2, report claude/report-6972-c2), one thread.
+
+## review-6901-r3
+Short review of claude/6901-r3 at e70660e6ad29424a915b22f905496970c5c24286, only its last commit on fb5009d51 (the rest was reviewed: claude/report-6901-r2-review); claude/report-6901-r3. Check the one finding and the nits are settled, and that no way out of a lost device is silent, loops, or shows a dialog twice, on each system. Report claude/report-6901-r3-review, done within 40 minutes.
