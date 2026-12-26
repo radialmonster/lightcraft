@@ -10,7 +10,8 @@
 //! API is safe, and on failure or on other platforms it simply releases nothing.
 //!
 //! It also says how much memory the process may use ([`limits`], safe std-only code): physical RAM
-//! held to the process's cgroup limit on Linux, for the engine's memory budget and `cargo xtask ci`.
+//! held to the process's cgroup limit on Linux, for the engine's memory budget and `cargo xtask ci`; on Windows the
+//! physical RAM and what of it is available, from `GlobalMemoryStatusEx` (in `win32`).
 //!
 //! And it lets a thread look at drives quietly ([`quiet_drive_errors`]): on Windows, a drive with no
 //! medium in it (an empty card reader) otherwise answers with a "No Disk" dialog the user must click.
@@ -64,6 +65,35 @@ mod win32 {
         /// kernel32 (errhandlingapi.h): set the calling thread's error mode to `new`, and store the one it
         /// replaces in `old` unless it is null. Nonzero on success.
         fn SetThreadErrorMode(new: u32, old: *mut u32) -> i32;
+        /// kernel32 (sysinfoapi.h): fill `buffer`, whose `length` the caller sets to its size, with the system's current
+        /// memory figures. Nonzero on success.
+        fn GlobalMemoryStatusEx(buffer: *mut MemoryStatusEx) -> i32;
+    }
+
+    /// `MEMORYSTATUSEX` (sysinfoapi.h).
+    #[repr(C)]
+    #[derive(Default)]
+    struct MemoryStatusEx {
+        length: u32,
+        memory_load: u32,
+        total_phys: u64,
+        avail_phys: u64,
+        total_page_file: u64,
+        avail_page_file: u64,
+        total_virtual: u64,
+        avail_virtual: u64,
+        avail_extended_virtual: u64,
+    }
+
+    /// Physical memory in bytes: (installed, available now: free plus the standby cache the system gives back first),
+    /// `None` when the system does not say.
+    pub fn physical_memory() -> Option<(u64, u64)> {
+        let mut status = MemoryStatusEx { length: std::mem::size_of::<MemoryStatusEx>() as u32, ..MemoryStatusEx::default() };
+        // SAFETY: a documented, thread-safe kernel32 function that only writes the structure it is given. `status` is a
+        // live, writable `MEMORYSTATUSEX` laid out as in sysinfoapi.h (`repr(C)`), its `dwLength` set to its size as the
+        // function requires, for the whole call, and nothing keeps the pointer afterwards.
+        let ok = unsafe { GlobalMemoryStatusEx(&mut status) } != 0;
+        (ok && status.total_phys > 0).then_some((status.total_phys, status.avail_phys.min(status.total_phys)))
     }
 
     /// The calling thread's error mode, for the test.
@@ -151,6 +181,16 @@ mod tests {
         for h in handles {
             assert!(h.join().is_ok());
         }
+    }
+
+    /// Windows says how much memory there is, and what is available is part of it.
+    #[cfg(windows)]
+    #[test]
+    fn windows_reads_its_physical_memory() {
+        let (total, available) = super::win32::physical_memory().expect("GlobalMemoryStatusEx answered");
+        assert!(total > 0 && available <= total, "{available} of {total}");
+        assert_eq!(super::effective_total(), Some(total));
+        assert!(super::available().is_some_and(|a| a <= total));
     }
 
     /// The dialogs are off while the closure runs, and the thread gets its own setting back after it,

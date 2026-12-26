@@ -48,11 +48,11 @@ fn budget_for(total: Option<usize>) -> usize {
     }
 }
 
-/// Memory the process may use (bytes), when the platform tells us without native calls: physical
-/// RAM, held on Linux to the memory limit of the process's cgroup (a container, a Flatpak, a
-/// systemd scope with `MemoryMax`, a CI runner) when that is smaller.
+/// Memory the process may use (bytes), when the platform tells us: physical RAM, held on Linux to
+/// the memory limit of the process's cgroup (a container, a Flatpak, a systemd scope with
+/// `MemoryMax`, a CI runner) when that is smaller.
 pub(crate) fn total_ram() -> Option<usize> {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     {
         lightcraft_sysmem::effective_total().map(|b| usize::try_from(b).unwrap_or(usize::MAX))
     }
@@ -66,22 +66,22 @@ pub(crate) fn total_ram() -> Option<usize> {
         let out = std::process::Command::new("/sbin/sysctl").args(["-n", "hw.physmem"]).output().ok()?;
         String::from_utf8_lossy(&out.stdout).trim().parse().ok()
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "freebsd")))]
+    #[cfg(not(any(target_os = "linux", windows, target_os = "macos", target_os = "freebsd")))]
     {
         None
     }
 }
 
-/// Memory the system can give now without swapping (bytes), when the platform tells us without native calls: free and
-/// reclaimable memory on Linux, held to the room left under the process's cgroup limit when that is smaller; the
-/// installed memory elsewhere ([`total_ram`]; macOS compresses and purges memory, so "free" says little there). `None`
+/// Memory the system can give now without swapping (bytes), when the platform tells us: free and reclaimable memory on
+/// Linux, held to the room left under the process's cgroup limit when that is smaller; the available physical memory on
+/// Windows; the installed memory elsewhere ([`total_ram`]; macOS compresses and purges memory, so "free" says little there). `None`
 /// when it is not known: the caller then applies its own fallback bound.
 pub(crate) fn available_ram() -> Option<u64> {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     {
         lightcraft_sysmem::available()
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", windows)))]
     {
         total_ram().map(|b| b as u64)
     }

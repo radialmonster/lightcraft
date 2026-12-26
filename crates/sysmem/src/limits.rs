@@ -8,7 +8,8 @@
 //! deep hierarchy is not read): cgroup v2 `memory.max` / `memory.current`, and v1
 //! `memory.limit_in_bytes` / `memory.usage_in_bytes` on hosts that still mount it. Usage counts
 //! the cgroup's page cache, so its inactive file pages (`memory.stat`), which the kernel reclaims
-//! before it kills anything, count as room, as `MemAvailable` counts reclaimable cache. Elsewhere
+//! before it kills anything, count as room, as `MemAvailable` counts reclaimable cache. On Windows
+//! they give the physical memory and what of it is available (`GlobalMemoryStatusEx`). Elsewhere
 //! they return `None`: callers keep their platform's own way of asking.
 //!
 //! Where the cgroups are comes from `/proc/self/mountinfo`: the `cgroup2` mount, and the v1
@@ -57,14 +58,18 @@ pub struct CgroupMemory {
 }
 
 /// Memory this process may use at most (bytes): physical RAM, or its cgroup limit when that is
-/// smaller. Linux only; `None` elsewhere or when nothing can be read.
+/// smaller. Linux and Windows (physical RAM); `None` elsewhere or when nothing can be read.
 pub fn effective_total() -> Option<u64> {
     #[cfg(target_os = "linux")]
     {
         let meminfo = read(Path::new("/proc/meminfo")).unwrap_or_default();
         smaller(meminfo_bytes(&meminfo, "MemTotal"), cgroup_limit())
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    {
+        crate::win32::physical_memory().map(|(total, _)| total)
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
     {
         None
     }
@@ -72,14 +77,19 @@ pub fn effective_total() -> Option<u64> {
 
 /// Memory this process could get now (bytes): what the system has available (`MemAvailable`,
 /// free plus reclaimable cache), or the room left under its cgroup limit when that is smaller.
-/// Linux only; `None` elsewhere or when nothing can be read.
+/// On Windows, the available physical memory (free plus standby cache). `None` elsewhere or when
+/// nothing can be read.
 pub fn available() -> Option<u64> {
     #[cfg(target_os = "linux")]
     {
         let meminfo = read(Path::new("/proc/meminfo")).unwrap_or_default();
         smaller(meminfo_bytes(&meminfo, "MemAvailable"), cgroup_memory().headroom)
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    {
+        crate::win32::physical_memory().map(|(_, available)| available)
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
     {
         None
     }

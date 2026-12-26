@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Face caches over 4 GiB load on Windows
+- LightCraft now reads how much memory a Windows computer has and has free. Before, it assumed 4 GiB, so a large
+  library's face cache was never loaded and every face was read again at each start (#6021). The memory budget's
+  default is now also a quarter of the computer's memory on Windows, at most 1.5 GiB, as on the other systems.
+
 ### Move Files to Trash in the app
 - On macOS and other Unix systems, choose **Photo ▸ Move Files to Trash…** or use a photo's grid menu. The app asks
   first, then moves the files and their unshared XMP sidecars in the background. ✕ on the activity row stops after
