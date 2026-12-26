@@ -559,3 +559,14 @@ Pull request #7012, next step, as FIX.md says (neighbour list and half-right-fix
 Then list once more every open, switch, close or probe whose answer differs from main.
 Run the catalog lib tests, the engine library tests, tests::launch_library, tests::switch_library and tests::library_problem of ui-egui, fmt, clippy -D warnings, the wasm check.
 Report: corrected reply lines for any thread whose text changes, one REVIEW line, exact sentences for the PR body, checks run and not run.
+
+## 7015-d6
+Pull request #7015, next step, as FIX.md says (neighbour list and half-right-fix tests included). Exception to the header: new branch claude/7015-d6 = claude/7015-d5 (f8d730b64) plus ONE commit (run the tests before the first push so one commit is enough); no merge of main. Report claude/report-7015-d6. Read claude/report-7015-d5-review and claude/report-7015-d5.
+1. Its finding 1 (a quit the window has read and is still carrying out isn't counted, so a loss during it starts LightCraft again). Decide "is the app quitting" in ONE place that every quit goes through, read by both exit paths and the panic path; list every way to ask for a quit (menu, shortcut, in-window menu, Dock, Finder, logout, control channel, a close button) times every state (queued, asked, waiting for trash work, Quit Anyway, closing frames, taken back by Cancel) in the report, with the answer for each. A quit the person took back by Cancel counts as none. The follow-up about the closing frames belongs here if that one place settles it.
+2. The three nits (wording, true for the final state).
+Then a regression pass over the whole diff (FIX.md step on changed conditions: every start, restart, quit and loss that ends differently from main); the list goes in the report.
+Tests, each run with the fix reverted. Run the lightcraft bin tests, quit_unsaved and panels::notices of ui-egui, fmt, clippy -D warnings, the wasm check. The macOS build is started from outside after your push; keep macOS-only code compile-safe by reading it twice.
+Report: corrected reply lines for any thread whose text changes, one REVIEW line, exact sentences for the PR body for the whole state, checks run and not run.
+
+## regress-6988-d5
+Regression pass only (REVIEW.md) over the whole diff of pull request #6988 at claude/6988-d5 (fa24edd90) against its merge base with upstream main: every way to ask for Edit In, Open Original or another program, native (Windows, macOS, Linux) and in a Flatpak, with one, several, missing or demo photos: what opens, what is written, what is said or replied and when, that differs from main? An earlier review was CLEAN (claude/report-6988-d5-review); don't repeat it, but say for its nits 1 and 3 whether they are regressions against main. Report: branch claude/report-6988-d5r-review (orphan, REPORT.md only), first two lines as REVIEW.md gives them, the list, findings.
