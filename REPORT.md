@@ -34,7 +34,6 @@ Not run: full ui-egui suite (runs out of memory here), cargo xtask ci / ci --qui
 
 ## Follow-ups
 - crates/engine/src/lib.rs:2286 `redo_is_relink` also judges a step by label: a `develop.merge` labelled "Relink Photo" makes the next Redo clear the recipe cache of the library (crates/ui-egui/src/app.rs:660). Harmless (a cache), but the same pattern.
-- `develop.beginInteraction` lets a caller name the drag's step anything; History shows that name. Not a bug by itself, noted for consistency with `edit_label`'s "Import" refusal (crates/engine/src/cmd/develop.rs ~2237), which `beginInteraction` does not apply.
 
 ## Draft PR
 Title: Tell a mask edit in place by what made the undo step, not by its label
