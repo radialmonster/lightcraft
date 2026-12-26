@@ -89,7 +89,24 @@ pub trait FoundEditor {
     fn open(&mut self, path: &str) -> Result<(), String>;
     /// Open several files with one start of it (as [`Services::open_all_with`]).
     fn open_all(&mut self, paths: &[String]) -> Result<(), String>;
+    /// Why it can't be given `path` (`None`: it can), told before anything starts, so the other
+    /// files of a selection still open (an editor outside LightCraft's Flatpak sandbox can't open
+    /// a file only the sandbox has).
+    fn refuses(&self, _path: &str) -> Option<String> {
+        None
+    }
+    /// The starts made since the last call whose success shows only a moment later (in
+    /// LightCraft's Flatpak an editor outside the sandbox is started through a helper, which
+    /// starts at once even when the editor then can't): what waits for that, to be run on a worker
+    /// thread. `None` when every start already said whether it worked.
+    fn confirm(&mut self) -> Option<ConfirmStarts> {
+        None
+    }
 }
+
+/// Waits (on a worker thread, for a moment) to see whether starts of an editor failed: each that
+/// did, with the files it was given and why. The editor itself is never stopped or waited for.
+pub type ConfirmStarts = Box<dyn FnOnce() -> Vec<(Vec<String>, String)> + Send>;
 
 /// Something the host does with the session (web: back up or restore the library in browser
 /// storage); the work may finish asynchronously.

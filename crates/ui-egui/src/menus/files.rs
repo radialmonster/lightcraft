@@ -332,53 +332,96 @@ fn edit_in_inner(app: &mut LightcraftApp, ctx: &egui::Context, p: &Value, photoc
             }
         }
     }
-    let mut r = r;
-    if let Some(o) = r.as_object_mut() {
+    let report = EditInReport { copies, problems, shortfall };
+    let Some(confirm) = found.as_mut().and_then(|found| found.confirm()) else {
+        return Ok(report.finish(app, ctx, r, failed));
+    };
+    // whether the editor really started shows a moment later (#4609): watched on a worker, so the
+    // window keeps answering, and told then; a control request waiting for this is answered then
+    let reply = app.tasks.reply_later.take();
+    let mut now = r.clone();
+    if let Some(o) = now.as_object_mut() {
         o.insert("failed".into(), json!(failed));
+        o.insert("pending".into(), json!(true));
     }
-    if let Some(e) = failed {
-        // the copies are in the library already (one undo step): an error would invite a retry
-        // that makes another set, so the result says what failed and the toast says why
-        let text = crate::i18n::tr_format!("Couldn't open the editor: {e}", e = e);
-        if problems.is_empty() {
+    let (kept, kept_report, kept_failed, kept_reply) = (r.clone(), report.clone(), failed.clone(), reply.clone());
+    let started = crate::tasks::spawn(app, "Starting the editor", None, confirm, move |app, ctx, failures| {
+        let failed = failed.or_else(|| failures.into_iter().next().map(|(_, why)| why));
+        let r = report.finish(app, ctx, r, failed);
+        if let Some(reply) = reply {
+            let _ = reply.send(crate::control::success(r));
+        }
+    });
+    if let Err(e) = started {
+        // not watched: the starts are not counted as opened, and the caller is answered now
+        app.tasks.reply_later = kept_reply;
+        return Ok(kept_report.finish(app, ctx, kept, kept_failed.or(Some(e))));
+    }
+    Ok(now)
+}
+
+/// What Edit In tells once its copies have been handed to the editor ([`EditInReport::finish`]).
+#[derive(Clone)]
+struct EditInReport {
+    copies: Vec<(String, Option<u64>)>,
+    /// Photos that got no copy, a library that wasn't saved.
+    problems: Vec<String>,
+    /// The photos that got no copy, said again once the library is saved.
+    shortfall: Option<String>,
+}
+
+impl EditInReport {
+    /// The result `r` with `failed` (why the editor didn't open a copy, `None` when it opened
+    /// them all), and the toast that says so.
+    fn finish(self, app: &mut LightcraftApp, ctx: &egui::Context, mut r: Value, failed: Option<String>) -> Value {
+        let EditInReport { copies, problems, shortfall } = self;
+        if let Some(o) = r.as_object_mut() {
+            o.insert("failed".into(), json!(failed));
+        }
+        if let Some(e) = failed {
+            // the copies are in the library already (one undo step): an error would invite a retry
+            // that makes another set, so the result says what failed and the toast says why
+            let text = crate::i18n::tr_format!("Couldn't open the editor: {e}", e = e);
+            if problems.is_empty() {
+                app.toast(ctx, text);
+            } else {
+                let shown = format!("{text} · {}", problems.join(" · "));
+                let rest = shortfall.map_or_else(|| text.clone(), |s| format!("{text} · {s}"));
+                app.ui.toast_once_saved = Some((shown.clone(), rest));
+                app.toast_error(ctx, shown);
+            }
+            return r;
+        }
+        // (a copy can be in the library without being stacked: that is not reported as done, #5982)
+        let stacked = r["stacked"] != false;
+        let text = match copies.as_slice() {
+            [(path, _)] => {
+                let name = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                if stacked {
+                    crate::i18n::tr_format!("{name} opened for editing; it is stacked with the original", name = name)
+                } else {
+                    crate::i18n::tr_format!("{name} opened for editing, but it could not be stacked with the original", name = name)
+                }
+            }
+            _ if stacked => crate::i18n::tr_format!("{n} photos opened for editing; each is stacked with its original", n = copies.len()),
+            _ => crate::i18n::tr_format!("{n} photos opened for editing, but not all are stacked with their originals", n = copies.len()),
+        };
+        if !problems.is_empty() {
+            let shown = format!("{text} · {}", problems.join(" · "));
+            // what saving doesn't put right: a photo without a copy, or a copy left unstacked
+            let rest = match shortfall {
+                Some(s) => Some(format!("{text} · {s}")),
+                None => (!stacked).then_some(text),
+            };
+            app.ui.toast_once_saved = rest.map(|rest| (shown.clone(), rest));
+            app.toast_error(ctx, shown);
+        } else if stacked {
             app.toast(ctx, text);
         } else {
-            let shown = format!("{text} · {}", problems.join(" · "));
-            let rest = shortfall.map_or_else(|| text.clone(), |s| format!("{text} · {s}"));
-            app.ui.toast_once_saved = Some((shown.clone(), rest));
-            app.toast_error(ctx, shown);
+            app.toast_error(ctx, text);
         }
-        return Ok(r);
+        r
     }
-    // (a copy can be in the library without being stacked: that is not reported as done, #5982)
-    let stacked = r["stacked"] != false;
-    let text = match copies.as_slice() {
-        [(path, _)] => {
-            let name = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-            if stacked {
-                crate::i18n::tr_format!("{name} opened for editing; it is stacked with the original", name = name)
-            } else {
-                crate::i18n::tr_format!("{name} opened for editing, but it could not be stacked with the original", name = name)
-            }
-        }
-        _ if stacked => crate::i18n::tr_format!("{n} photos opened for editing; each is stacked with its original", n = copies.len()),
-        _ => crate::i18n::tr_format!("{n} photos opened for editing, but not all are stacked with their originals", n = copies.len()),
-    };
-    if !problems.is_empty() {
-        let shown = format!("{text} · {}", problems.join(" · "));
-        // what saving doesn't put right: a photo without a copy, or a copy left unstacked
-        let rest = match shortfall {
-            Some(s) => Some(format!("{text} · {s}")),
-            None => (!stacked).then_some(text),
-        };
-        app.ui.toast_once_saved = rest.map(|rest| (shown.clone(), rest));
-        app.toast_error(ctx, shown);
-    } else if stacked {
-        app.toast(ctx, text);
-    } else {
-        app.toast_error(ctx, text);
-    }
-    Ok(r)
 }
 
 /// Most originals one Open Original hands the editor (each starts it once).
@@ -394,7 +437,64 @@ pub(super) fn open_original_in(app: &mut LightcraftApp, ctx: &egui::Context, p: 
     if let Err(e) = &r {
         app.toast(ctx, e.clone());
     }
-    let r = r?;
+    let (r, confirm) = r?;
+    let Some(confirm) = confirm else {
+        toast_originals(app, ctx, &r);
+        return Ok(r);
+    };
+    // whether the editor really started shows a moment later (#4609): watched on a worker, so the
+    // window keeps answering, and told then; a control request waiting for this is answered then
+    let reply = app.tasks.reply_later.take();
+    let mut now = r.clone();
+    if let Some(o) = now.as_object_mut() {
+        o.insert("pending".into(), json!(true));
+    }
+    let (kept, kept_reply) = (r.clone(), reply.clone());
+    let started = crate::tasks::spawn(app, "Starting the editor", None, confirm, move |app, ctx, failures| {
+        let r = originals_started(r, failures);
+        match &r {
+            Ok(r) => toast_originals(app, ctx, r),
+            Err(e) => app.toast(ctx, e.clone()),
+        }
+        if let Some(reply) = reply {
+            let _ = reply.send(r.map_or_else(crate::control::failure, crate::control::success));
+        }
+    });
+    if let Err(e) = started {
+        // not watched: the files are not counted as opened, and the caller is answered now
+        app.tasks.reply_later = kept_reply;
+        let r = originals_started(kept, vec![(Vec::new(), e)]);
+        if let Err(e) = &r {
+            app.toast(ctx, e.clone());
+        }
+        return r;
+    }
+    Ok(now)
+}
+
+/// Open Original's result `r` once its starts were watched: the files of a start that failed
+/// (`failures`, each with the files it was given; no files: all of them) are not opened, and
+/// `failed` says why. An error when none opened, as when the start fails at once.
+fn originals_started(mut r: Value, failures: Vec<(Vec<String>, String)>) -> Result<Value, String> {
+    let Some((_, why)) = failures.first() else {
+        return Ok(r);
+    };
+    let why = why.clone();
+    let failed_path = |path: &str| failures.iter().any(|(paths, _)| paths.is_empty() || paths.iter().any(|p| p == path));
+    if let Some(opened) = r["opened"].as_array_mut() {
+        opened.retain(|o| !o["path"].as_str().is_some_and(failed_path));
+        if opened.is_empty() {
+            return Err(format!("Couldn't open the editor: {why}"));
+        }
+    }
+    if let Some(o) = r.as_object_mut() {
+        o.insert("failed".into(), json!(why));
+    }
+    Ok(r)
+}
+
+/// The toast for Open Original's result `r`.
+fn toast_originals(app: &mut LightcraftApp, ctx: &egui::Context, r: &Value) {
     let opened = r["opened"].as_array().map_or(0, Vec::len);
     match (r["failed"].as_str(), r["opened"][0]["path"].as_str()) {
         (Some(e), _) => app.toast(ctx, crate::i18n::tr_format!("Couldn't open the editor: {e}", e = e)),
@@ -404,10 +504,11 @@ pub(super) fn open_original_in(app: &mut LightcraftApp, ctx: &egui::Context, p: 
         }
         _ => app.toast(ctx, crate::i18n::tr_format!("{n} originals opened in the other editor", n = opened)),
     }
-    Ok(r)
 }
 
-fn open_originals(app: &mut LightcraftApp, p: &Value) -> Result<Value, String> {
+/// The files handed to the editor, and what watches whether its start then failed
+/// ([`crate::FoundEditor::confirm`]).
+fn open_originals(app: &mut LightcraftApp, p: &Value) -> Result<(Value, Option<crate::ConfirmStarts>), String> {
     let mut ids = app.session.targets(p).map_err(|e| e.to_string())?;
     ids.dedup();
     if ids.is_empty() {
@@ -430,29 +531,46 @@ fn open_originals(app: &mut LightcraftApp, p: &Value) -> Result<Value, String> {
             None => skipped.push(json!({"id": id.0, "reason": "no such photo"})),
         }
     }
-    if files.is_empty() {
+    let nothing = |skipped: &[Value]| {
         let why = skipped.first().and_then(|s| s["reason"].as_str()).unwrap_or("no original file");
-        return Err(if skipped.len() == 1 {
+        if skipped.len() == 1 {
             format!("nothing to open: {why}")
         } else {
             format!("nothing to open: none of these photos has its original file ({why})")
-        });
+        }
+    };
+    if files.is_empty() {
+        return Err(nothing(&skipped));
     }
     let editor = requested_editor(p, app.ui.settings.external_editor.clone(), &app.ui.settings)?;
     // looked for once: the files open in what this found
     let found = app.services.check_editor.as_ref().map(|check| check(&editor)).transpose()?.flatten();
+    // a file the editor can't be given is skipped with why, and the others still open
+    if let Some(found) = &found {
+        files.retain(|(id, path)| match found.refuses(path) {
+            Some(why) => {
+                skipped.push(json!({"id": id.0, "reason": why}));
+                false
+            }
+            None => true,
+        });
+        if files.is_empty() {
+            return Err(nothing(&skipped));
+        }
+    }
     // all at once where the host can: an editor that keeps one window (DxO PhotoLab) loses the
     // files that arrive while it is still starting
     let paths: Vec<String> = files.iter().map(|(_, path)| path.clone()).collect();
+    let mut confirm = None;
     let all = match (found, app.services.open_all_with.as_mut()) {
-        (Some(mut found), _) => Some(found.open_all(&paths)),
+        (Some(mut found), _) => Some(found.open_all(&paths).inspect(|()| confirm = found.confirm())),
         (None, Some(open_all)) => Some(open_all(&paths, &editor)),
         (None, None) => None,
     };
     if let Some(all) = all {
         all.map_err(|e| format!("Couldn't open the editor: {e}"))?;
         let opened: Vec<Value> = files.iter().map(|(id, path)| json!({"id": id.0, "path": path})).collect();
-        return Ok(json!({"opened": opened, "skipped": skipped, "app": editor, "failed": null}));
+        return Ok((json!({"opened": opened, "skipped": skipped, "app": editor, "failed": null}), confirm));
     }
     let open = app.services.open_with.as_mut().ok_or("opening another application isn't available here")?;
     let mut opened = Vec::new();
@@ -468,5 +586,5 @@ fn open_originals(app: &mut LightcraftApp, p: &Value) -> Result<Value, String> {
     {
         return Err(format!("Couldn't open the editor: {e}"));
     }
-    Ok(json!({"opened": opened, "skipped": skipped, "app": editor, "failed": failed}))
+    Ok((json!({"opened": opened, "skipped": skipped, "app": editor, "failed": failed}), None))
 }

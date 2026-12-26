@@ -2,7 +2,7 @@
 //! or any other application the user named in Settings ▸ External Editing.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 /// The name the UI asks for when it means PhotoCraft (`lightcraft_ui_egui::state::PHOTOCRAFT`).
@@ -35,20 +35,120 @@ enum Launcher {
 /// photos it opens (in a Flatpak each lookup asks the computer outside the sandbox); nothing is
 /// kept after the action, so an editor installed later is found.
 pub fn check(app: &str) -> Result<Option<Box<dyn lightcraft_ui_egui::FoundEditor>>, String> {
-    Ok(Some(Box::new(Found(launcher(app)?))))
+    Ok(Some(Box::new(Found::new(launcher(app)?))))
 }
 
 /// An editor [`check`] found, for one action.
-struct Found(Launcher);
+struct Found {
+    launcher: Launcher,
+    /// Its starts outside the sandbox, not yet watched ([`Found::confirm`]).
+    started: Vec<Started>,
+    /// The command that starts a host launcher ([`host_command`]; tests start a stand-in).
+    host: fn(&Launcher, &[String]) -> Result<Option<Command>, String>,
+}
+
+/// A start outside the sandbox: the files it was given, and its `flatpak-spawn`.
+struct Started {
+    paths: Vec<String>,
+    child: Child,
+}
+
+impl Found {
+    fn new(launcher: Launcher) -> Self {
+        Found { launcher, started: Vec::new(), host: host_command }
+    }
+
+    /// Start a host launcher with `paths` and keep its `flatpak-spawn` to be watched; `false` for
+    /// any other launcher.
+    fn start_on_host(&mut self, paths: &[String]) -> Result<bool, String> {
+        if !is_host(&self.launcher) {
+            return Ok(false);
+        }
+        let mut c = (self.host)(&self.launcher, paths)?.ok_or(NOT_STARTED)?;
+        crate::window_gpu::strip_relaunch_env(&mut c);
+        let child = c.spawn().map_err(|e| e.to_string())?;
+        self.started.push(Started { paths: paths.to_vec(), child });
+        Ok(true)
+    }
+}
 
 impl lightcraft_ui_egui::FoundEditor for Found {
     fn open(&mut self, path: &str) -> Result<(), String> {
-        open_in(&self.0, path)
+        if self.start_on_host(&[path.to_string()])? {
+            return Ok(());
+        }
+        open_in(&self.launcher, path)
     }
 
     fn open_all(&mut self, paths: &[String]) -> Result<(), String> {
-        open_all_in(&self.0, paths)
+        if self.start_on_host(paths)? {
+            return Ok(());
+        }
+        open_all_in(&self.launcher, paths)
     }
+
+    fn refuses(&self, path: &str) -> Option<String> {
+        is_host(&self.launcher).then(|| refused_on_host(path)).flatten()
+    }
+
+    fn confirm(&mut self) -> Option<lightcraft_ui_egui::ConfirmStarts> {
+        if self.started.is_empty() {
+            return None;
+        }
+        let started = std::mem::take(&mut self.started);
+        Some(Box::new(move || watch_starts(started, START_WATCH)))
+    }
+}
+
+fn is_host(launcher: &Launcher) -> bool {
+    matches!(launcher, Launcher::HostProgram(_) | Launcher::HostFlatpak)
+}
+
+const NOT_STARTED: &str = "the editor couldn't be started outside the Flatpak sandbox";
+
+/// How long a start outside the sandbox is watched for a failure (a wrapper whose interpreter is
+/// missing, a program for another processor, a Flatpak that won't run): `flatpak-spawn` ends with
+/// the program's own status, so one that ends at once with an error didn't start.
+const START_WATCH: Duration = Duration::from_secs(2);
+
+/// Watch `started` (on a worker thread: this waits up to `window`) and say which failed and why:
+/// those whose `flatpak-spawn` ended with an error within `window`. One still running then (an
+/// editor at work) or that ended without an error (one that handed the files to a window already
+/// open) counts as opened, and is left to run: never stopped, and reaped when it ends.
+fn watch_starts(started: Vec<Started>, window: Duration) -> Vec<(Vec<String>, String)> {
+    let deadline = Instant::now() + window;
+    let mut failed = Vec::new();
+    let mut running = started;
+    loop {
+        running.retain_mut(|s| match s.child.try_wait() {
+            Ok(None) => true,
+            Ok(Some(status)) => {
+                if !status.success() {
+                    failed.push((std::mem::take(&mut s.paths), start_failed(&status.to_string())));
+                }
+                false
+            }
+            // its state can't be read: it was started, as a direct start would say
+            Err(_) => false,
+        });
+        if running.is_empty() || Instant::now() >= deadline {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    if !running.is_empty() {
+        // the editor runs on, its life its own: this only collects its helper's status at the end
+        std::thread::spawn(move || {
+            for mut s in running {
+                let _ = s.child.wait();
+            }
+        });
+    }
+    failed
+}
+
+fn start_failed(status: &str) -> String {
+    format!("the editor stopped as soon as it was started {OUTSIDE} ({status}). Check that it runs on this computer.")
 }
 
 /// Open `path` in `app` (see [`check`]). Spawned, never waited for: the editor runs alongside.
@@ -77,9 +177,7 @@ fn open_in(launcher: &Launcher, path: &str) -> Result<(), String> {
             c.args(["run", "--file-forwarding", PHOTOCRAFT_ID, "@@", path, "@@"]);
             c
         }
-        l @ (Launcher::HostProgram(_) | Launcher::HostFlatpak) => {
-            host_command(l, &[path.to_string()])?.ok_or("the editor couldn't be started outside the Flatpak sandbox")?
-        }
+        l @ (Launcher::HostProgram(_) | Launcher::HostFlatpak) => host_command(l, &[path.to_string()])?.ok_or(NOT_STARTED)?,
     };
     crate::window_gpu::strip_relaunch_env(&mut c);
     c.spawn().map(|_| ()).map_err(|e| e.to_string())
@@ -113,8 +211,8 @@ pub fn open_all_with(paths: &[String], app: &str) -> Result<(), String> {
 
 /// Open every file in `paths` with `launcher` (see [`open_all_with`]).
 fn open_all_in(launcher: &Launcher, paths: &[String]) -> Result<(), String> {
-    if matches!(launcher, Launcher::HostProgram(_) | Launcher::HostFlatpak) {
-        let mut c = host_command(launcher, paths)?.ok_or("the editor couldn't be started outside the Flatpak sandbox")?;
+    if is_host(launcher) {
+        let mut c = host_command(launcher, paths)?.ok_or(NOT_STARTED)?;
         crate::window_gpu::strip_relaunch_env(&mut c);
         return c.spawn().map(|_| ()).map_err(|e| e.to_string());
     }
@@ -214,7 +312,8 @@ fn host_launcher(app: &str, run: &mut HostRunner) -> Result<Launcher, String> {
             Err(()) => Err(format!("PhotoCraft couldn't be looked for: {}", unreachable())),
         };
     }
-    let found = if app.contains('/') {
+    let given_path = app.contains('/');
+    let found = if given_path {
         // a path: only an absolute one means the same outside the sandbox
         if !app.starts_with('/') {
             return Err(format!("give the editor's full path in Settings → External Editing ({app} isn't one)"));
@@ -227,14 +326,18 @@ fn host_launcher(app: &str, run: &mut HostRunner) -> Result<Launcher, String> {
     match found {
         OnHost::Found(p) => Ok(Launcher::HostProgram(p)),
         OnHost::NotExecutable(p) => Err(not_executable(&p)),
+        // a full path was given already: it is that path that is wrong
+        OnHost::Missing if given_path => {
+            Err(format!("there is no program file {app} on this computer {OUTSIDE}: check the path in Settings → External Editing"))
+        }
         OnHost::Missing => Err(format!("{app} wasn't found on this computer {OUTSIDE}: give its full path in Settings → External Editing")),
     }
 }
 
-/// What a lookup outside the sandbox found. A program there is started by `flatpak-spawn`,
-/// which reports only that it asked, not whether the program then started: a file that isn't
-/// executable (a downloaded AppImage not yet marked so) is told here, as a direct start would
-/// fail with it, instead of reading as opened when nothing opens.
+/// What a lookup outside the sandbox found. A program there is started by `flatpak-spawn`, whose
+/// own start says only that it asked; whether the program then started shows in how it ends, which
+/// is watched for a moment afterwards ([`watch_starts`]). A file that isn't executable (a
+/// downloaded AppImage not yet marked so) is told here already, with what to do about it.
 #[derive(Debug, PartialEq)]
 enum OnHost<T> {
     Found(T),
@@ -448,8 +551,8 @@ fn run_until(mut c: Command, deadline: Instant) -> Option<HostOutput> {
 /// refused: the editor outside couldn't open it. LightCraft's other folders (home, Pictures,
 /// its `~/.var/app` folder, a document-portal folder) have the same path outside.
 fn host_command(launcher: &Launcher, paths: &[String]) -> Result<Option<Command>, String> {
-    if let Some(p) = paths.iter().find(|p| sandbox_only(p, |q| std::fs::canonicalize(q).ok())) {
-        return Err(format!("{p} is inside LightCraft's Flatpak sandbox, where the editor can't open it"));
+    if let Some(why) = paths.iter().find_map(|p| refused_on_host(p)) {
+        return Err(why);
     }
     let mut c = Command::new("flatpak-spawn");
     c.args(["--host", "--directory=/"]);
@@ -459,6 +562,12 @@ fn host_command(launcher: &Launcher, paths: &[String]) -> Result<Option<Command>
         _ => return Ok(None),
     };
     Ok(Some(c))
+}
+
+/// Why an editor outside the sandbox can't be given `path` (`None`: it can).
+fn refused_on_host(path: &str) -> Option<String> {
+    sandbox_only(path, |q| std::fs::canonicalize(q).ok())
+        .then(|| format!("{path} is inside LightCraft's Flatpak sandbox, where the editor can't open it"))
 }
 
 /// Whether `path` names a file only the sandbox has: by itself, or through a link whose target
@@ -989,9 +1098,14 @@ mod tests {
         let mut host = FakeHost::new(&["/usr/bin/pixeltool", "/opt/studio/retoucher"]);
         assert_eq!(host.launcher("pixeltool").unwrap(), Launcher::HostProgram("/usr/bin/pixeltool".into()));
         assert_eq!(host.launcher("/opt/studio/retoucher").unwrap(), Launcher::HostProgram("/opt/studio/retoucher".into()));
+        // a wrong full path is told as one: advice to give the full path would be no help
         let missing = host.launcher("/opt/missing/editor").unwrap_err();
-        assert!(missing.contains("wasn't found"), "{missing}");
-        assert!(host.launcher("nosuchedit").is_err());
+        assert!(
+            missing.contains("/opt/missing/editor") && missing.contains("check the path") && !missing.contains("give its full path"),
+            "{missing}"
+        );
+        let unnamed = host.launcher("nosuchedit").unwrap_err();
+        assert!(unnamed.contains("give its full path"), "{unnamed}");
         assert!(host.launcher("bin/pixeltool").is_err(), "a relative path means nothing outside the sandbox");
         assert!(host.launcher("-rf").is_err());
         assert!(host.launcher("/").is_err(), "the root folder is no editor");
@@ -1044,6 +1158,75 @@ mod tests {
         let to_home = |_: &Path| Some(PathBuf::from("/var/home/sam/Pictures/b.tif"));
         assert!(!sandbox_only("/home/sam/Pictures/b.tif", to_home));
         assert!(sandbox_only("/tmp/a.tif", |_| None), "a path that can't be resolved is judged as given");
+    }
+
+    /// An editor that is found outside the sandbox but stops at once when started (a wrapper whose
+    /// interpreter is missing) is reported with the files it was given, not counted as opened.
+    #[cfg(unix)]
+    #[test]
+    fn in_a_flatpak_an_editor_that_fails_at_once_is_not_opened() {
+        use lightcraft_ui_egui::FoundEditor;
+        let mut host = FakeHost::new(&["/opt/studio/retoucher"]);
+        let launcher = host.launcher("/opt/studio/retoucher").unwrap();
+        assert_eq!(launcher, Launcher::HostProgram("/opt/studio/retoucher".into()), "the lookup finds it");
+        // `flatpak-spawn` ends with the host program's status: here it can't start it
+        let fails = |_: &Launcher, _: &[String]| -> Result<Option<Command>, String> {
+            let mut c = Command::new("sh");
+            c.args(["-c", "exit 127"]);
+            Ok(Some(c))
+        };
+        let mut found = Found { launcher, started: Vec::new(), host: fails };
+        let paths = ["/home/sam/Pictures/a.tif".to_string(), "/home/sam/Pictures/b.tif".to_string()];
+        found.open_all(&paths).unwrap();
+        found.open("/home/sam/Pictures/c.tif").unwrap();
+        let confirm = found.confirm().expect("the starts are watched");
+        let failed = confirm();
+        assert_eq!(failed.len(), 2, "both starts failed: {failed:?}");
+        assert!(failed.iter().any(|(p, _)| p[..] == paths[..]), "{failed:?}");
+        assert!(failed.iter().any(|(p, _)| p[..] == ["/home/sam/Pictures/c.tif".to_string()]), "{failed:?}");
+        assert!(failed.iter().all(|(_, why)| why.contains("stopped as soon as it was started")), "{failed:?}");
+        assert!(found.confirm().is_none(), "each start is watched once");
+
+        // one that ends without an error (it handed the file to a window already open) opened
+        let hands_over = |_: &Launcher, _: &[String]| -> Result<Option<Command>, String> {
+            let mut c = Command::new("sh");
+            c.args(["-c", "exit 0"]);
+            Ok(Some(c))
+        };
+        let mut found = Found { launcher: Launcher::HostFlatpak, started: Vec::new(), host: hands_over };
+        found.open("/home/sam/Pictures/a.tif").unwrap();
+        assert!(found.confirm().map(|confirm| confirm()).is_some_and(|failed| failed.is_empty()));
+    }
+
+    /// An editor still running when the watch ends opened: it is left to run, not stopped.
+    #[cfg(unix)]
+    #[test]
+    fn an_editor_still_running_after_the_watch_runs_on() {
+        let dir = std::env::temp_dir().join(format!("lc-editor-runs-on-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mark = dir.join("still-ran");
+        let mut c = Command::new("sh");
+        c.args(["-c", "sleep 0.5; echo done > \"$0\""]).arg(&mark);
+        let started = vec![Started { paths: vec!["/home/sam/a.tif".into()], child: c.spawn().unwrap() }];
+        assert!(watch_starts(started, Duration::from_millis(50)).is_empty(), "a running editor counts as opened");
+        let until = Instant::now() + Duration::from_secs(20);
+        while !mark.exists() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(mark.exists(), "the editor ran on after the watch");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An editor outside the sandbox refuses only the files the sandbox alone has, one by one, so
+    /// the others of a selection still open; an editor started directly refuses none.
+    #[test]
+    fn only_files_inside_the_sandbox_are_refused() {
+        use lightcraft_ui_egui::FoundEditor;
+        let outside = Found::new(Launcher::HostProgram("/usr/bin/pixeltool".into()));
+        assert!(outside.refuses("/tmp/edit.tif").is_some_and(|why| why.contains("/tmp/edit.tif")));
+        assert!(outside.refuses("/home/sam/Pictures/b.tif").is_none());
+        assert!(Found::new(Launcher::Program("/usr/bin/pixeltool".into())).refuses("/tmp/edit.tif").is_none());
     }
 
     /// A host command that doesn't finish is given up at the deadline.

@@ -1919,6 +1919,128 @@ impl crate::services::FoundEditor for RecordingEditor {
     }
 }
 
+/// An editor whose start fails a moment after it began (#4609: in the Flatpak, an editor outside
+/// the sandbox whose wrapper can't run): what it waits on is released by the test, and it refuses
+/// the files in `refused`.
+struct LateFailingEditor {
+    opened: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    release: Option<std::sync::mpsc::Receiver<()>>,
+    refused: &'static str,
+    starts: Vec<Vec<String>>,
+    /// Whether its starts fail.
+    fails: bool,
+}
+
+impl crate::services::FoundEditor for LateFailingEditor {
+    fn open(&mut self, path: &str) -> Result<(), String> {
+        self.open_all(&[path.to_string()])
+    }
+
+    fn open_all(&mut self, paths: &[String]) -> Result<(), String> {
+        assert!(paths.iter().all(|p| !p.contains(self.refused)), "a refused file is never handed over: {paths:?}");
+        self.opened.lock().unwrap().extend_from_slice(paths);
+        self.starts.push(paths.to_vec());
+        Ok(())
+    }
+
+    fn refuses(&self, path: &str) -> Option<String> {
+        path.contains(self.refused).then(|| format!("{path} is inside the sandbox"))
+    }
+
+    fn confirm(&mut self) -> Option<crate::services::ConfirmStarts> {
+        let starts = std::mem::take(&mut self.starts);
+        let release = self.release.take();
+        let fails = self.fails;
+        Some(Box::new(move || {
+            if let Some(release) = release {
+                let _ = release.recv();
+            }
+            starts.into_iter().filter(|_| fails).map(|paths| (paths, "the editor stopped as soon as it was started".to_string())).collect()
+        }))
+    }
+}
+
+/// #4609: an editor whose start fails a moment later is reported, not counted as opened, by Edit
+/// In and Open Original alike; the window keeps running frames while that is watched, and a control
+/// caller is answered once it is known. A file the editor refuses is skipped, and the others open.
+#[test]
+fn an_editor_that_fails_after_its_start_is_not_counted_as_opened() {
+    use lightcraft_catalog::{Op, Photo, Source};
+    let dir = std::env::temp_dir().join(format!("lc-ui-late-fail-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let opened: std::sync::Arc<std::sync::Mutex<Vec<String>>> = Default::default();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let release_rx = std::sync::Mutex::new(Some(release_rx));
+    let o = opened.clone();
+    let lookups = std::sync::atomic::AtomicUsize::new(0);
+    let services = Services {
+        png: None,
+        check_editor: Some(Box::new(move |_: &str| {
+            let release = release_rx.lock().unwrap().take();
+            // the first three starts fail, the fourth works
+            let fails = lookups.fetch_add(1, std::sync::atomic::Ordering::SeqCst) < 3;
+            Ok(Some(Box::new(LateFailingEditor { opened: o.clone(), release, refused: "SANDBOX", starts: Vec::new(), fails })))
+        })),
+        ..Default::default()
+    };
+    let mut session = lightcraft_engine::Session::with_demo().with_fs();
+    let demo = session.catalog.photos().next().expect("a demo photo").id.0;
+    let mut file = |name: &str| {
+        let path = dir.join(name);
+        std::fs::write(&path, b"raw sensor data").unwrap();
+        let id = session.catalog.alloc_photo_id();
+        let p = Photo::new(id, Source::File { path: path.to_string_lossy().into_owned() }, name, "NEF", 60, 40, "2026-01-01T10:00:00");
+        session.catalog.apply(Op::AddPhoto { photo: Box::new(p) }).unwrap();
+        id.0
+    };
+    let (kept, refused) = (file("DSC_0001.NEF"), file("SANDBOX_0002.NEF"));
+    let app = LightcraftApp::new(session, services);
+    let mut h = Headless::new(app, [1200.0, 800.0], 1.0);
+    h.app.ui.settings.external_editor = "/opt/studio/retoucher".into();
+
+    // the window's own Edit In: answered at once, while the start is still being watched
+    let r = h.app.run("photo.editInExternal", json!({"ids": [demo], "dir": dir.to_string_lossy()})).unwrap();
+    assert_eq!(r["pending"], true, "{r}");
+    assert_eq!(opened.lock().unwrap().len(), 1, "the copy was handed over");
+    for _ in 0..3 {
+        h.step();
+    }
+    let toast = h.app.ui.toast.as_ref().map(|t| t.0.clone()).unwrap_or_default();
+    assert!(!toast.contains("opened for editing"), "not told as opened before it is known: {toast}");
+    release_tx.send(()).unwrap();
+    let until = std::time::Instant::now() + T;
+    while !h.app.ui.toast.as_ref().is_some_and(|t| t.0.contains("stopped as soon as it was started")) && std::time::Instant::now() < until {
+        h.step();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let toast = h.app.ui.toast.as_ref().map(|t| t.0.clone()).unwrap_or_default();
+    assert!(toast.contains("stopped as soon as it was started") && !toast.contains("opened for editing"), "{toast}");
+
+    // a control caller is answered once it is known: the copy is in `failed`, not opened
+    let r = h.request("engine.execute", json!({"command": "photo.editInExternal", "params": {"ids": [demo], "dir": dir.to_string_lossy()}}), T);
+    assert_eq!(r["ok"], true, "the copy is in the library: {r}");
+    assert!(r["result"]["failed"].as_str().is_some_and(|e| e.contains("stopped as soon as it was started")), "{r}");
+    assert!(r["result"].get("pending").is_none(), "the answer is the final one: {r}");
+
+    // Open Original: the refused file is skipped with why, the other handed over; its start failed,
+    // so nothing opened and the caller gets the error
+    opened.lock().unwrap().clear();
+    let r = h.request("engine.execute", json!({"command": "photo.openOriginalInExternal", "params": {"ids": [kept, refused]}}), T);
+    assert_eq!(r["ok"], false, "{r}");
+    assert!(r["error"].as_str().is_some_and(|e| e.contains("stopped as soon as it was started")), "{r}");
+    let handed = opened.lock().unwrap().clone();
+    assert!(handed.len() == 1 && handed[0].contains("DSC_0001"), "the refused original is not handed over, the other is: {handed:?}");
+    // once the editor starts, the other original opens and the refused one is listed with why
+    let r = exec(&mut h, "photo.openOriginalInExternal", json!({"ids": [kept, refused]}));
+    assert_eq!(r["opened"].as_array().map(Vec::len), Some(1), "{r}");
+    assert!(r["failed"].is_null(), "{r}");
+    let skipped = r["skipped"].as_array().cloned().unwrap_or_default();
+    assert!(skipped.iter().any(|s| s["id"] == refused && s["reason"].as_str().is_some_and(|w| w.contains("sandbox"))), "{r}");
+    let _ = std::fs::remove_dir_all(&dir);
+    h.settle(SETTLE);
+}
+
 /// Edit In and Open Original with several photos look for the editor once (#4609: in the Flatpak
 /// each lookup asks the computer outside the sandbox, on the interface thread): what the check
 /// found opens every file. `open_with` and `open_all_with` count as lookups, as the desktop's do.
