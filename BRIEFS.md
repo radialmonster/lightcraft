@@ -269,3 +269,6 @@ claude/6693-color-range (54c39f87c, process 36) got a review: REPORT.md on claud
 
 ## review-2866-r2
 Short review of claude/2866-r2 at 4c640d4f9 (one commit), for #2866; the review before is claude/report-2866-review, PR text in claude/report-2866-r2. Findings settled, nothing new: above all the in-place blurs and early drops on the GPU (order of passes and flushes, pooled buffers reused while still read, tiles and bands), and that processes before 37 are byte-identical. Report claude/report-2866-r2-review.
+
+## review-6954
+Review claude/6954-fix at e1beb9119 (one commit), for #6954; PR text in claude/report-6954. Our open branch claude/6866-fix (2cba846ee) also changes the undo entries: say how the two merge and whether either breaks the other. Report claude/report-6954-review.
