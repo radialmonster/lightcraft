@@ -99,6 +99,16 @@ fn srgb_exact(v: f32) -> f32 {
     return 1.055 * pow(v, 1.0 / 2.4) - 0.055;
 }
 
+// Linear output RGB `r`, already in the output's range, sRGB-encoded as the finish stores it: through the table
+// (`encode_srgb`), or for a deep render the exact curve, above 1 for an HDR render's values above SDR white.
+fn encode_out(r: vec3<f32>, deep: bool, hdr: bool) -> vec3<f32> {
+    if (deep) {
+        let q = select(clamp(r, vec3<f32>(0.0), vec3<f32>(1.0)), max(r, vec3<f32>(0.0)), hdr);
+        return vec3<f32>(srgb_exact(q.x), srgb_exact(q.y), srgb_exact(q.z));
+    }
+    return vec3<f32>(encode_srgb(r.x), encode_srgb(r.y), encode_srgb(r.z));
+}
+
 // `srgb_to_linear`.
 fn srgb_linear(v: f32) -> f32 {
     if (v <= 0.04045) {
@@ -896,6 +906,24 @@ fn lut_hold(c: vec3<f32>) -> vec3<f32> {
     return out;
 }
 
+// (`color_table::ClipSpace::fit`) an encoded output colour brought into the space of a colour table that clips as the
+// output's gamut map brings a colour into the output: in the table's linear RGB (`LUT_INTO`), desaturated towards its
+// luminance as the output measures it (`LUT_LUMA`) until every channel lies in 0 to `top`, and back (`LUT_BACK`), the sRGB curve odd-symmetric.
+fn lut_fit(c: vec3<f32>, top: f32) -> vec3<f32> {
+    var lin = c;
+    for (var k = 0u; k < 3u; k++) {
+        lin[k] = sign(c[k]) * srgb_linear(abs(c[k]));
+    }
+    let ty = vec3<f32>(pf(F_LUT_LUMA), pf(F_LUT_LUMA + 1u), pf(F_LUT_LUMA + 2u));
+    let t = mul3(mat_at(F_LUT_INTO), lin);
+    let o = mul3(mat_at(F_LUT_BACK), gamut_apply(t, ty, gamut_scale(t, ty, top), top));
+    var out = o;
+    for (var k = 0u; k < 3u; k++) {
+        out[k] = sign(o[k]) * srgb_exact(abs(o[k]));
+    }
+    return out;
+}
+
 const BAYER_8X8 = array<f32, 64>(
      0.0, 32.0,  8.0, 40.0,  2.0, 34.0, 10.0, 42.0,
     48.0, 16.0, 56.0, 24.0, 50.0, 18.0, 58.0, 26.0,
@@ -1424,14 +1452,20 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (pu(F_PROOF) != 0u && pu(F_PROOF_DISP_WARN) != 0u && warn == 0u && out_of_gamut(r, tg)) {
         warn = 2u;
     }
-    r = gamut_apply(r, oy, tg, peak);
+    // (from V39 an HDR render's colour table that clips sees the colour before the output's gamut map, which follows
+    // the table: `FinishParams::lut_signed`)
+    let signed = pu(F_LUT) != 0u && pu(F_LUT_SIGNED) != 0u;
+    if (!signed) {
+        r = gamut_apply(r, oy, tg, peak);
+    }
 
     // --- encode, curves, grain
-    var e = vec3<f32>(encode_srgb(r.x), encode_srgb(r.y), encode_srgb(r.z));
-    if (deep) {
-        // the exact curve; an HDR render's values above SDR white encode above 1
-        let q = select(clamp(r, vec3<f32>(0.0), vec3<f32>(1.0)), max(r, vec3<f32>(0.0)), hdr);
-        e = vec3<f32>(srgb_exact(q.x), srgb_exact(q.y), srgb_exact(q.z));
+    var e = encode_out(r, deep, hdr);
+    if (signed) {
+        // signed (the sRGB curve, odd-symmetric), for the colour table
+        for (var k = 0u; k < 3u; k++) {
+            e[k] = sign(r[k]) * srgb_exact(abs(r[k]));
+        }
     }
     if (pu(F_CURVES) != 0u) {
         let e0 = e;
@@ -1475,6 +1509,11 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         // table is on, SDR and tables that don't clip included)
         var held = e;
         if (clips) {
+            if (signed) {
+                // the colour before the output's gamut map: first brought into the table's space keeping its
+                // luminance (`lut_fit`), never clipped there channel by channel
+                e = lut_fit(e, peak);
+            }
             held = lut_hold(e);
         }
         let lc = clamp(held, lo, hi);
@@ -1488,6 +1527,14 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         } else {
             e = e + (m - e) * pf(F_LUT_AMT);
         }
+    }
+    if (signed) {
+        // the output's gamut map, after the colour table
+        var lin = e;
+        for (var k = 0u; k < 3u; k++) {
+            lin[k] = sign(e[k]) * srgb_linear(abs(e[k]));
+        }
+        e = encode_out(gamut_apply(lin, oy, gamut_scale(lin, oy, peak), peak), deep, hdr);
     }
     if (warn == 1u) {
         e = vec3<f32>(PROOF_DEST_R, PROOF_DEST_G, PROOF_DEST_B);

@@ -136,6 +136,11 @@ const FIELDS: &[(&str, usize)] = &[
     // a colour table that clips: linear output RGB to its linear RGB and back (`color_table::ClipSpace`)
     ("LUT_INTO", 9),
     ("LUT_BACK", 9),
+    // ... and the output's luminance as weights on the table's linear RGB (`ClipSpace::fit`)
+    ("LUT_LUMA", 3),
+    // from V39, an HDR render's colour table that clips sees the colour before the output's gamut map
+    // (`FinishParams::lut_signed`)
+    ("LUT_SIGNED", 1),
     // soft proofing (matrix proofs; `ProofParams`): working → proof RGB, its luma, proof → output, warnings
     ("PROOF", 1),
     ("PROOF_M", 9),
@@ -578,6 +583,7 @@ pub fn finish_block(
         p.u("LUT_N", l.size as u32);
         p.f("LUT_AMT", *amount);
         p.b("LUT_CLIP", fp.lut_clips());
+        p.b("LUT_SIGNED", fp.lut_signed());
         let (k0, k1) = lightcraft_pipeline::color_table::hdr_knees(l.size, &l.domain_min, &l.domain_max);
         p.u("LUT_KNEE0", k0 as u32);
         p.u("LUT_KNEE", k1 as u32);
@@ -586,6 +592,7 @@ pub fn finish_block(
         if let Some(c) = fp.lut_clip_space() {
             p.fs("LUT_INTO", c.into.as_flattened());
             p.fs("LUT_BACK", c.back.as_flattened());
+            p.fs("LUT_LUMA", &c.luma);
         }
     }
     if let Some(pp) = fp.proof.as_ref().filter(|pp| pp.table.is_none()) {

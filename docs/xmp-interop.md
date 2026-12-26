@@ -483,8 +483,11 @@ over unchanged (also when rendering in HDR: a *clip* table clips only what falls
 above SDR white of the output that its space still holds, such as an sRGB red of 1.2 through a Rec.2020 table, keeps
 its headroom, the table being resampled over as much of the output encoding as its space reaches, up to the render's
 peak and below 0 (a colour of a wider space than the output's, such as a saturated Rec.2020 colour in sRGB, has
-negative output components, and reaches the table as it is), on an SDR render's grid from 0 to SDR white and coarser
-ones beyond it, so a colour in SDR range comes out the same in an HDR render as in an SDR one — while an *extend* table carries the part above SDR white over; a profile marked `SupportsHighDynamicRange="False"` never
+negative output components, and from rendering process 39 reaches the table as it is, the output's gamut map following the table; processes 1 to 31 map it into the output first, onto the edge of its gamut, issue #6077; a colour outside
+the table's own space is first brought into it as the gamut map brings one into the output, keeping its luminance),
+on an SDR render's grid from 0 to SDR white and coarser ones beyond it, so a colour in SDR range that the output
+holds comes out the same in an HDR render as in an SDR one; from process 39 one the output can't hold may differ a
+little, since an SDR render still maps it into the output before the table — while an *extend* table carries the part above SDR white over; a profile marked `SupportsHighDynamicRange="False"` never
 clips the headroom, whatever its table's rule). The import row says `colorTable: "supported"` — with
 `curveAssumed: true` and the note "its colour table applies with an assumed tone curve (Rec. 2020's)" for a
 Rec.2020-curve table; a table that can't be used (damaged, or with a value not listed above) leaves the profile with

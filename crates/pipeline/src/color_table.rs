@@ -438,6 +438,9 @@ pub struct ClipSpace {
     pub into: [[f32; 3]; 3],
     /// The table's linear RGB to linear output RGB.
     pub back: [[f32; 3]; 3],
+    /// The weights that give a colour of the table's linear RGB the luminance the output's gamut map keeps
+    /// ([`Self::fit`]).
+    pub luma: [f32; 3],
 }
 
 impl ClipSpace {
@@ -455,6 +458,21 @@ impl ClipSpace {
         let t = mul(&self.into, e.map(dec)).map(|v| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 });
         mul(&self.back, t).map(enc)
     }
+
+    /// Encoded output colour `e` (the sRGB curve, odd-symmetric) brought into the table's space as the output's gamut
+    /// map brings a colour into the output (`gamut_map_to`): in the table's linear RGB, desaturated towards its
+    /// luminance (the output's, [`Self::luma`]) until every channel lies in 0 to `peak`, and taken back. A colour the table's space holds comes back
+    /// as it is; one outside it keeps its luminance and hue, where [`Self::hold`]'s clamp per channel would move both.
+    /// Desaturating towards the same luminance twice, into the table's space and then into the output's, lands where
+    /// desaturating once into the output does, so a table that changes nothing changes nothing here either. The GPU
+    /// does the same (`lut_fit` in `finish.wgsl`).
+    pub fn fit(&self, e: [f32; 3], peak: f32) -> [f32; 3] {
+        let dec = |v: f32| lightcraft_color::transfer::srgb_to_linear(v.abs()).copysign(v);
+        let enc = |v: f32| lightcraft_color::transfer::linear_to_srgb(v.abs()).copysign(v);
+        let mul = |m: &[[f32; 3]; 3], v: [f32; 3]| std::array::from_fn::<f32, 3, _>(|i| m[i][0] * v[0] + m[i][1] * v[1] + m[i][2] * v[2]);
+        let t = crate::finish::gamut_map_to(mul(&self.into, e.map(dec)), self.luma, peak).0;
+        mul(&self.back, t).map(enc)
+    }
 }
 
 impl ColorTable {
@@ -464,8 +482,16 @@ impl ColorTable {
         let to_out = Mat3(to_out.map(|r| r.map(f64::from)));
         let space = self.primaries.space();
         let into = REC2020.to_space(&space).mul(&to_out.inverse().unwrap_or(Mat3::IDENTITY));
-        let back = to_out.mul(&space.to_space(&REC2020));
-        ClipSpace { into: into.0.map(|r| r.map(|v| v as f32)), back: back.0.map(|r| r.map(|v| v as f32)) }
+        let table_to_2020 = space.to_space(&REC2020);
+        let back = to_out.mul(&table_to_2020);
+        // (the luminance the output's gamut map keeps, Rec. 2020's, as weights on the table's linear RGB: a table of
+        // another white point measures its own luminance after adapting, and would anchor the map elsewhere)
+        let y = REC2020.luma();
+        ClipSpace {
+            into: into.0.map(|r| r.map(|v| v as f32)),
+            back: back.0.map(|r| r.map(|v| v as f32)),
+            luma: std::array::from_fn(|j| (0..3).map(|i| y[i] * table_to_2020.0[i][j]).sum::<f64>() as f32),
+        }
     }
 }
 

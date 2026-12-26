@@ -211,6 +211,7 @@ impl GrainModel {
             | Process::V28
             | Process::V30
             | Process::V31
+            | Process::V39
                 if draft =>
             {
                 crate::crystal::CrystalGrain::draft(g, px_per_long).map(GrainModel::Crystal)
@@ -231,7 +232,8 @@ impl GrainModel {
             | Process::V26
             | Process::V28
             | Process::V30
-            | Process::V31 => crate::crystal::CrystalGrain::new(g, px_per_long).map(GrainModel::Crystal),
+            | Process::V31
+            | Process::V39 => crate::crystal::CrystalGrain::new(g, px_per_long).map(GrainModel::Crystal),
         }
     }
 }
@@ -355,6 +357,9 @@ pub struct FinishParams {
     /// The colour table of the profile and the Amount it is baked at: [`Self::lut`] resamples it
     /// for `to_out` with its Amount baked in (amount 1), once `to_out` is final.
     pub table: Option<TableAt>,
+    /// From process V39: an HDR render looks a colour table that clips up before the output's gamut map
+    /// ([`Self::lut_signed`]).
+    pub signed_clip_lookup: bool,
     /// [`Self::table`]'s bake, made on first use ([`Self::lut`]) and forgotten when `to_out` changes
     /// ([`Self::for_display`]): a bake per Amount is what an Amount drag costs, so parameters built for
     /// the output space and then turned to a display's (or never asked for their LUT: colour
@@ -527,6 +532,7 @@ impl FinishParams {
             light: crate::light_v3::LightOps::new(s, info),
             cube,
             table,
+            signed_clip_lookup: s.process.process() >= Process::V39,
             baked: std::sync::OnceLock::new(),
             ops: ColorOps::new(s),
             curves: if s.process.process() < Process::V18 { curve_luts(&s.curve) } else { None },
@@ -628,6 +634,17 @@ impl FinishParams {
     /// space with before the lookup ([`crate::color_table::ClipSpace::hold`]); `None` for any other LUT.
     pub fn lut_clip_space(&self) -> Option<crate::color_table::ClipSpace> {
         self.table.as_ref().filter(|_| self.lut_clips()).map(|t| t.table.clip_space(&self.to_out))
+    }
+
+    /// Whether an HDR render looks its colour table up before the output's gamut map (from process V39, issue #6077):
+    /// with a table that clips to its space ([`Self::lut_clips`]) the colour reaches the table signed, as the
+    /// output's linear RGB has it (a colour of a wider space than the output's has negative components), and the
+    /// output's gamut map comes after the table. Mapping into the output first folds a colour the output can't hold
+    /// onto its edge, so a table of a wider space couldn't tell it from the colour it was folded onto. SDR, a
+    /// `.cube` LUT, a table that extends its space and a profile made for SDR only keep the gamut map before the
+    /// LUT, as V1 to V31 do for every table.
+    pub fn lut_signed(&self) -> bool {
+        self.signed_clip_lookup && self.peak > 1.0 && self.cube.is_none() && self.lut_clips()
     }
 }
 
@@ -798,14 +815,21 @@ pub fn base_tone(s: &DevelopSettings, info: &SourceInfo, peak: f32) -> ToneMap {
         // whose profile has no tone curve gets the fitted default curve (`crate::default_tone`) instead of its own.
         // V31 (issue #1371): global Blacks on a generic raw leaves the tone map for the even operator that follows it
         // (`crate::light_v3::even_blacks`), as on a camera or default curve.
-        Process::V18 | Process::V19 | Process::V22 | Process::V23 | Process::V24 | Process::V26 | Process::V28 | Process::V30 | Process::V31 => {
-            match crate::default_tone::for_source(s, info).or(info.camera_tone.filter(|_| info.raw)) {
-                Some(curve) => ToneMap::camera_rolloff_hdr(&curve, 0.0, 0.0, 0.0, peak),
-                None if crate::light_v3::even_blacks(s, info) => ToneMap::rolloff_hdr(l.contrast, 0.0, 0.0, peak),
-                None if info.raw => ToneMap::rolloff_hdr(l.contrast, 0.0, l.blacks, peak),
-                None => ToneMap::display_hdr(l.contrast, 0.0, l.blacks, peak),
-            }
-        }
+        Process::V18
+        | Process::V19
+        | Process::V22
+        | Process::V23
+        | Process::V24
+        | Process::V26
+        | Process::V28
+        | Process::V30
+        | Process::V31
+        | Process::V39 => match crate::default_tone::for_source(s, info).or(info.camera_tone.filter(|_| info.raw)) {
+            Some(curve) => ToneMap::camera_rolloff_hdr(&curve, 0.0, 0.0, 0.0, peak),
+            None if crate::light_v3::even_blacks(s, info) => ToneMap::rolloff_hdr(l.contrast, 0.0, 0.0, peak),
+            None if info.raw => ToneMap::rolloff_hdr(l.contrast, 0.0, l.blacks, peak),
+            None => ToneMap::display_hdr(l.contrast, 0.0, l.blacks, peak),
+        },
     }
 }
 
@@ -969,6 +993,12 @@ fn finish_pixels<const GLOBAL_ONLY: bool, T: Copy + Default + Send>(
     // decode or bake a profile's colour table they don't use)
     let p_lut = if stop == Stop::Output { fp.lut().cloned() } else { None };
     let lut_clip = fp.lut_clip_space();
+    // (from V39 an HDR render's clipping colour table sees the colour before the output's gamut map, which follows
+    // the table: `FinishParams::lut_signed`)
+    let signed = p_lut.is_some() && fp.lut_signed();
+    // (with the colour before the output's gamut map, a colour outside the table's space is first brought into it the
+    // way that map brings one into the output, keeping its luminance: `ClipSpace::fit`)
+    let lut_fit = lut_clip.filter(|_| signed);
     let lut_knees = p_lut.as_ref().map_or((0, 0), |(l, _)| {
         let (k0, k1) = crate::color_table::hdr_knees(l.size, &l.domain_min, &l.domain_max);
         (k0 as u32, k1 as u32)
@@ -1070,7 +1100,7 @@ fn finish_pixels<const GLOBAL_ONLY: bool, T: Copy + Default + Send>(
             // --- gamut map to the output space (desaturate towards luminance until in range);
             // soft proofing maps into the proof space first and shows that in the output space
             let mut warn = None;
-            let mut r = match &fp.proof {
+            let r = match &fp.proof {
                 Some(pp) if pp.table.is_some() => {
                     let (q, dist) = pp.table.as_ref().map_or((d, 0.0), |t| t.sample(d));
                     if pp.dest_warning && dist > crate::output::PROOF_GAMUT_TOLERANCE {
@@ -1092,10 +1122,8 @@ fn finish_pixels<const GLOBAL_ONLY: bool, T: Copy + Default + Send>(
             if fp.proof.as_ref().is_some_and(|pp| pp.display_warning) && warn.is_none() && out_of_gamut(r, t) {
                 warn = Some(crate::output::PROOF_DISPLAY_WARNING);
             }
-            r = mapped;
-            // --- encode, curves, grain
-            let mut e = if hdr {
-                // HDR: the (unbounded) sRGB curve, so values above SDR white encode above 1
+            // HDR: the (unbounded) sRGB curve, so values above SDR white encode above 1
+            let encode_hdr = |r: [f32; 3]| {
                 r.map(|v| {
                     if v > 1.0 {
                         linear_to_srgb(v)
@@ -1105,10 +1133,17 @@ fn finish_pixels<const GLOBAL_ONLY: bool, T: Copy + Default + Send>(
                         encode_srgb(srgb, v)
                     }
                 })
+            };
+            // --- encode, curves, grain
+            let mut e = if signed {
+                // signed (the sRGB curve, odd-symmetric), for the colour table; the gamut map follows it
+                r.map(|v| linear_to_srgb(v.abs()).copysign(v))
+            } else if hdr {
+                encode_hdr(mapped)
             } else if exact {
-                r.map(|v| linear_to_srgb(v.clamp(0.0, 1.0)))
+                mapped.map(|v| linear_to_srgb(v.clamp(0.0, 1.0)))
             } else {
-                r.map(|v| encode_srgb(srgb, v))
+                mapped.map(|v| encode_srgb(srgb, v))
             };
             if let Some(l) = curves {
                 let e0 = e;
@@ -1133,6 +1168,7 @@ fn finish_pixels<const GLOBAL_ONLY: bool, T: Copy + Default + Send>(
                 let grain_scale = if *grain_local { (*grain_base + local.values[17]).clamp(0.0, 1.0) } else { 1.0 };
                 e = add_grain(fp, &crystal_row, (x, y), e, grain_scale, hdr);
             }
+            let e = fit_into_table(lut_fit.as_ref(), e, peak);
             let e = match &p_lut {
                 Some((l, k)) if hdr => lut_hdr(l, *k, e, lut_clip.as_ref(), lut_knees),
                 Some((l, k)) => {
@@ -1140,6 +1176,12 @@ fn finish_pixels<const GLOBAL_ONLY: bool, T: Copy + Default + Send>(
                     [e[0] + (m[0] - e[0]) * k, e[1] + (m[1] - e[1]) * k, e[2] + (m[2] - e[2]) * k]
                 }
                 None => e,
+            };
+            // (the output's gamut map, after the colour table: `FinishParams::lut_signed`)
+            let e = if signed {
+                encode_hdr(gamut_map_to(e.map(|v| lightcraft_color::transfer::srgb_to_linear(v.abs()).copysign(v)), *out_luma, peak).0)
+            } else {
+                e
             };
             *px = store(vx_u + x, vy_u + y, warn.unwrap_or(e));
         }
@@ -1157,6 +1199,13 @@ fn finish_pixels<const GLOBAL_ONLY: bool, T: Copy + Default + Send>(
 ///
 /// `knees` are where the bake's grid reaches 0 and SDR white ([`crate::color_table::hdr_knees`] of `l`, worked out
 /// once per render).
+/// `e` brought into the space of a colour table that clips (`ClipSpace::fit`) when the table sees the colour before the
+/// output's gamut map ([`FinishParams::lut_signed`]); as it is otherwise.
+#[inline]
+fn fit_into_table(space: Option<&crate::color_table::ClipSpace>, e: [f32; 3], peak: f32) -> [f32; 3] {
+    space.map_or(e, |s| s.fit(e, peak))
+}
+
 pub(crate) fn lut_hdr(l: &crate::lut::Lut3d, k: f32, e: [f32; 3], clip: Option<&crate::color_table::ClipSpace>, knees: (u32, u32)) -> [f32; 3] {
     let clips = clip.is_some();
     let c: [f32; 3] = match clip {
