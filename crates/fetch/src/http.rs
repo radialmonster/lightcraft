@@ -569,16 +569,20 @@ mod tests_connect {
         Limits { connect: Duration::from_secs(60), stall: Duration::from_secs(60), ..limits(cancel) }
     }
 
-    /// A server that trickles bytes (one per 100 ms, never stalling a full second) is stopped at the
-    /// request's deadline instead of holding it for as long as it likes: the request ends while the
-    /// server is still sending.
+    /// A server that trickles bytes (one per 100 ms, after holding its first one longer than the
+    /// stall limit of [`limits`]) is stopped at the request's deadline instead of holding it for as
+    /// long as it likes: the request ends while the server is still sending. The deadline is the only
+    /// limit that may end it ([`patient`]): a lookup, connect or read starved past a shorter limit on
+    /// a loaded machine would end it with another error.
     #[test]
     fn a_trickling_server_is_stopped_at_the_deadline() {
         use std::io::{BufRead, Write};
         use std::sync::mpsc::channel;
+        // longer than `limits`' stall limit, shorter than any deadline below
+        const HOLD: Duration = Duration::from_millis(1_200);
         // a client that gave up before its request reached the server (a machine so loaded the
         // deadline passed while connecting) is not this case: try again with a longer deadline
-        for deadline in [500, 2_000, 8_000, 30_000].map(Duration::from_millis) {
+        for deadline in [2_000, 8_000, 30_000].map(Duration::from_millis) {
             let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             let port = listener.local_addr().unwrap().port();
             // once it has the request, trickles for 20 times the deadline unless the client hangs up
@@ -599,8 +603,9 @@ mod tests_connect {
                         _ => return,
                     }
                 }
-                let _ = s.write_all(b"HTTP/1.1 200 OK\r\n");
                 let _ = began.send(());
+                std::thread::sleep(HOLD);
+                let _ = s.write_all(b"HTTP/1.1 200 OK\r\n");
                 for _ in 0..deadline.as_millis() / 5 {
                     if s.write_all(b"X").is_err() {
                         let _ = ended.send(true);
@@ -611,7 +616,7 @@ mod tests_connect {
                 let _ = ended.send(false);
             });
             let cancel = AtomicBool::new(false);
-            let limits = Limits { deadline: Some(Instant::now() + deadline), ..limits(&cancel) };
+            let limits = Limits { deadline: Some(Instant::now() + deadline), ..patient(&cancel) };
             let url = Url::parse(&format!("http://127.0.0.1:{port}/t")).unwrap();
             let r = get(&url, &[], &limits);
             assert!(matches!(r, Err(HttpError::TooSlow)), "{:?}", r.err());
