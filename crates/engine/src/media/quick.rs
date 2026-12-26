@@ -172,6 +172,15 @@ pub(crate) fn uses_infrared(p: &Photo, settings: &super::DevelopSettings) -> boo
     p.fitted_look() && settings.infrared && !crate::cmd::dcp_profiles::is_dcp_id(&settings.profile.id)
 }
 
+/// The infrared choice a photo's raw decode is given ([`super::RawDecode::infrared`]); `profile`: the decode develops
+/// with an imported camera profile. Without one it is whether the decode fits the infrared camera look
+/// ([`uses_infrared`]: not while a profile that is no longer imported is selected). With one, which replaces that look,
+/// it is the stored setting of a photo with a fitted look: the tone the profile keeps from the camera JPEG is fitted on
+/// an infrared photo's own colour, never a typical camera's (`files::load`, issue #2307).
+pub(crate) fn decodes_infrared(p: &Photo, settings: &super::DevelopSettings, profile: bool) -> bool {
+    if profile { p.fitted_look() && settings.infrared } else { uses_infrared(p, settings) }
+}
+
 pub(crate) fn decoder_key(p: &Photo) -> u64 {
     decoder_key_for(p, &p.develop)
 }
@@ -210,6 +219,11 @@ pub(super) fn source_identity(p: &Photo, settings: &super::DevelopSettings) -> H
     }
     if let Some(raw) = crate::smart::raw_interpretation(p) {
         k.str("raw-interpretation").u64(u64::from(raw));
+    }
+    // (the infrared look is in the decoder key; under an imported camera profile the stored choice still changes the
+    // tone the profile keeps)
+    if decodes_infrared(p, settings, true) && !uses_infrared(p, settings) {
+        k.str("infrared-kept-tone");
     }
     let lens = lens_key(p);
     if lens != 0 {

@@ -802,7 +802,7 @@ impl crate::Session {
     fn cache_source<'r>(&mut self, r: &'r RenderResult) -> Option<&'r SourceInfo> {
         let src = r.loaded.as_ref()?;
         let p = self.catalog.photo(r.photo)?;
-        if src.infrared != uses_infrared(p, &p.develop) || r.source_key.is_some_and(|key| super::quick::source_identity(p, &p.develop) != key) {
+        if !super::cache::infrared_fits(src, p, &p.develop) || r.source_key.is_some_and(|key| super::quick::source_identity(p, &p.develop) != key) {
             return None;
         }
         self.keep_source(r.photo, r.level, src.clone()).then_some(())?;

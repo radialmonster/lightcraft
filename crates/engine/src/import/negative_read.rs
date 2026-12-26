@@ -42,7 +42,8 @@ impl ScanInputs {
             neutral: d.negative.measure_neutral,
             profile: Some(d.profile.id.clone()).filter(|id| crate::cmd::dcp_profiles::is_dcp_id(id)),
             outliers: d.removes_hot_pixels(),
-            infrared: d.infrared && !crate::cmd::dcp_profiles::is_dcp_id(&d.profile.id),
+            // (under an imported camera profile the stored choice still sets the tone the profile keeps)
+            infrared: d.infrared,
         }
     }
 }
@@ -227,7 +228,7 @@ impl ScanReader {
                     denoise: None,
                     camera_profile: profile.clone(),
                     outliers: d.removes_hot_pixels(),
-                    infrared: crate::media::uses_infrared(&p, d),
+                    infrared: crate::media::decodes_infrared(&p, d, profile.is_some()),
                     lens: crate::media::chosen_lens(&p),
                     reduced: None,
                 };

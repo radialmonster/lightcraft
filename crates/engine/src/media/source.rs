@@ -131,7 +131,8 @@ pub struct RawDecode<'a> {
     pub dcp: Option<&'a DcpProfile>,
     /// Replace a raw's single outlier photosites first ([`DevelopSettings`] `detail.nr_outliers`).
     pub outliers: bool,
-    /// Fit the camera look for an infrared photo.
+    /// The photo's infrared choice ([`crate::media::decodes_infrared`]): without `dcp`, fit the camera look for an
+    /// infrared photo; with it, fit the tone the profile keeps on the photo's own colour, never a typical camera's.
     pub infrared: bool,
     /// The profile chosen by hand for the photo ([`lightcraft_develop::LensSource::Chosen`], issue #1049), which the
     /// render applies: the camera look is fitted with it, as with a profile the decode looks up itself, unless the file
@@ -205,7 +206,7 @@ pub struct DecodedSource {
     pub camera_profile: Option<String>,
     /// Decoded with a raw's single outlier photosites replaced (`detail.nr_outliers`).
     pub outliers: bool,
-    /// Decoded or built as an infrared source.
+    /// Decoded or built as an infrared source: given the photo's infrared choice ([`RawDecode::infrared`]).
     pub infrared: bool,
     /// The profile chosen by hand the raw was decoded with ([`RawDecode::lens`]): its camera look was fitted with it, so
     /// a cached source decoded with another one (or none) doesn't stand in for it.
@@ -366,7 +367,7 @@ pub enum SourceRef {
         camera_profile: Option<(String, Arc<DcpProfile>)>,
         /// Replace a raw's single outlier photosites before developing it (`detail.nr_outliers`).
         outliers: bool,
-        /// Fit the camera look for an infrared photo.
+        /// The photo's infrared choice ([`RawDecode::infrared`]).
         infrared: bool,
         /// The profile chosen by hand for the photo ([`RawDecode::lens`]).
         lens: Option<Box<lightcraft_develop::EmbeddedLens>>,
@@ -470,7 +471,8 @@ impl SourceRef {
                     None => plain(),
                 };
                 let r = r.and_then(|source| {
-                    if *infrared && !source.info.as_ref().is_some_and(|info| info.raw) {
+                    // (under an imported camera profile the choice keeps only the profile's tone: no infrared look to refuse)
+                    if *infrared && camera_profile.is_none() && !source.info.as_ref().is_some_and(|info| info.raw) {
                         return Err("infrared requires the original RAW sensor data".into());
                     }
                     Ok(source)

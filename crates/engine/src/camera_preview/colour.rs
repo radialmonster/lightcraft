@@ -1,5 +1,5 @@
 use super::look_fit::{fit_dng_tone, fit_preview, look_proxies};
-use super::mono::{fit_dark_tone, monochrome_look};
+use super::mono::{Grey, fit_dark_tone, monochrome_look};
 use super::pairs::FitPolicy;
 use super::proxy::LensGeometry;
 use super::tone::{ELASTICITY_BLACK, MAX_TONE_ELASTICITY, limit_elasticity};
@@ -47,7 +47,9 @@ pub(crate) fn file_local_look(format: RawFormat) -> bool {
 /// `lens` is the file's own lens-correction warp ([`lens_geometry`], read before the caller removes it from
 /// `OpcodeList3`): the camera applied it to its JPEG, so the sensor proxy is warped the same way before pairing.
 /// `embedded` is the file's embedded lens correction: its vignetting is applied to the sensor proxy of every fit, as
-/// the render applies it.
+/// the render applies it. Only tests call it: the app reaches the same fit through [`starting_colour_for_photo`] and
+/// the DNG writers through [`starting_colour_tags_for`].
+#[cfg(test)]
 pub(crate) fn starting_colour(
     raw: &mut RawImage,
     bytes: &[u8],
@@ -178,9 +180,9 @@ pub(crate) fn dng_tone_eligible(raw: &RawImage, t: &CameraTransform) -> bool {
 /// [`starting_colour`] with the JPEG fit (the look, and whether the JPEG is black and white) and the black-and-white
 /// JPEG's tone fit and the near-black tone fallback passed in (tests pin the order with them).
 #[cfg(test)]
-pub(super) fn starting_colour_with(
+pub(super) fn starting_colour_with<G: Into<Grey>>(
     raw: &mut RawImage,
-    fit: impl FnOnce(&RawImage, &CameraTransform) -> (Option<CameraLook>, bool),
+    fit: impl FnOnce(&RawImage, &CameraTransform) -> (Option<CameraLook>, G),
     monochrome: impl FnOnce(&RawImage, &CameraTransform) -> Option<CameraLook>,
     dark: impl FnOnce(&RawImage, &CameraTransform) -> Option<CameraLook>,
 ) -> (Xy, CameraTransform, Option<CameraLook>) {
@@ -190,11 +192,11 @@ pub(super) fn starting_colour_with(
 /// [`starting_colour_with`]; `keep_baseline` leaves the file's baseline exposure on the fit, for a render that keeps it
 /// ([`starting_colour_at_file_gain`]); `infrared`: the photo is an infrared one, which never takes a typical camera's
 /// colour.
-pub(super) fn starting_colour_at(
+pub(super) fn starting_colour_at<G: Into<Grey>>(
     keep_baseline: bool,
     infrared: bool,
     raw: &mut RawImage,
-    fit: impl FnOnce(&RawImage, &CameraTransform) -> (Option<CameraLook>, bool),
+    fit: impl FnOnce(&RawImage, &CameraTransform) -> (Option<CameraLook>, G),
     monochrome: impl FnOnce(&RawImage, &CameraTransform) -> Option<CameraLook>,
     dark: impl FnOnce(&RawImage, &CameraTransform) -> Option<CameraLook>,
 ) -> (Xy, CameraTransform, Option<CameraLook>) {
@@ -215,7 +217,8 @@ pub(super) fn starting_colour_at(
     // no fitted look keeps the baseline. (Only a render that keeps the baseline itself, with the look's tone
     // under an imported camera profile, asks for the fit to keep it too.)
     let fitted_at = if keep_baseline { t } else { CameraTransform { baseline_exposure: 0.0, ..t } };
-    let (look, black_and_white) = fit(raw, &fitted_at);
+    let (look, grey) = fit(raw, &fitted_at);
+    let Grey { black_and_white, nearly_black } = grey.into();
     if let Some(look) = look {
         let t = CameraTransform { matrix: look.matrix.mul(&fitted_at.matrix), ..fitted_at };
         let look = CameraLook { matrix: Mat3::IDENTITY, ..look };
@@ -225,8 +228,16 @@ pub(super) fn starting_colour_at(
     // A black-and-white JPEG teaches no colour (issue #2307): a model without measured matrices takes a typical
     // camera's, about as saturated as its photos shot in colour, where the neutral fallback showed about half the chroma.
     // Only when the file names its white: otherwise the typical camera's own D65 neutral would balance it, a cast on
-    // this sensor (and on one that records no colour). An infrared photo's false colour stays as it was.
-    let typical = black_and_white && !infrared && lightcraft_raw::spectral::names_as_shot_white(&raw.color, raw.wb_multipliers);
+    // this sensor (and on one that records no colour). An infrared photo's false colour stays as it was. A nearly black
+    // JPEG is too dark to show whether it was shot in colour: a dark or pushed colour frame keeps the fallback, as
+    // every colour JPEG that gives no look does. Samples that already carry the camera's white balance (Sony's M and S
+    // sizes) have no white of their own to read through the typical camera's matrices: they keep the fallback, and
+    // their As Shot with it.
+    let typical = black_and_white
+        && !nearly_black
+        && !infrared
+        && !lightcraft_raw::samples_carry_white_balance(raw)
+        && lightcraft_raw::spectral::names_as_shot_white(&raw.color, raw.wb_multipliers);
     let camera = measured.or_else(|| if typical { lightcraft_raw::spectral::typical() } else { None });
     let (xy, t) = match camera {
         Some(camera) => {
@@ -400,8 +411,8 @@ pub(crate) fn starting_colour_tags_for(raw: &mut RawImage, bytes: &[u8], neutral
     starting_colour_tags_at(raw, bytes, correction.as_ref(), neutral)
 }
 
-/// Fit DNG colour in the stored sample space. Only a vignette owned by the file's
-/// retained opcodes may enter the fit; external profile geometry still aligns the pairs.
+/// [`starting_colour_tags_at`] of a photo that is no infrared one, with the correction given (tests pin it).
+#[cfg(test)]
 pub(super) fn starting_colour_tags_with_correction(
     raw: &mut RawImage,
     bytes: &[u8],
@@ -410,6 +421,8 @@ pub(super) fn starting_colour_tags_with_correction(
     starting_colour_tags_at(raw, bytes, correction, false)
 }
 
+/// Fit DNG colour in the stored sample space. Only a vignette owned by the file's
+/// retained opcodes may enter the fit; external profile geometry still aligns the pairs.
 fn starting_colour_tags_at(
     raw: &mut RawImage,
     bytes: &[u8],

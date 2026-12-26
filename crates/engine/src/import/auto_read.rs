@@ -277,12 +277,10 @@ impl AutoReader {
             return None;
         }
         let look = self.default_profile_of(&r.info).and_then(|id| self.profiles.get(id)).cloned();
-        // (an imported camera profile replaces the fitted look: the decode leaves infrared off under one, also when
-        // the profile is no longer imported)
-        let infrared = self.infrared_of(&r.info, r.sidecar.as_ref(), false) && !self.selects_dcp(&r.info, r.sidecar.as_ref(), false);
+        let infrared = self.decode_infrared(&r.info, r.sidecar.as_ref(), false, look.is_some());
         let settings = self.profile_of(r);
-        (infrared != (self.develops_infrared(&r.info, r.sidecar.as_ref())) || look.as_ref().map(|p| &p.0) != settings.as_ref().map(|p| &p.0))
-            .then(|| self.source_of(r, look, infrared))
+        let settings_infrared = self.decode_infrared(&r.info, r.sidecar.as_ref(), true, settings.is_some());
+        (infrared != settings_infrared || look.as_ref().map(|p| &p.0) != settings.as_ref().map(|p| &p.0)).then(|| self.source_of(r, look, infrared))
     }
 
     /// Whether the settings of the new photo `r` may end on an Auto a read has to work out: the import's preset names
@@ -298,6 +296,15 @@ impl AutoReader {
     /// select no imported camera profile, which leaves infrared off. Copy as DNG then keeps the neutral fallback's colour.
     pub(super) fn develops_infrared(&self, info: &crate::media::ProbeInfo, sidecar: Option<&crate::sidecar::SidecarData>) -> bool {
         self.infrared_of(info, sidecar, true) && !self.selects_dcp(info, sidecar, true)
+    }
+
+    /// The infrared choice the decode of the new photo of `info` is given for its settings (`settings`) or its import
+    /// look, as [`crate::media::decodes_infrared`] gives it; `profile`: an imported camera profile is developed with.
+    /// An imported camera profile replaces the fitted look, so without it in the decode infrared is off under one, also
+    /// when the profile is no longer imported; with it, the stored choice still sets the tone the profile keeps.
+    fn decode_infrared(&self, info: &crate::media::ProbeInfo, sidecar: Option<&crate::sidecar::SidecarData>, settings: bool, profile: bool) -> bool {
+        let on = self.infrared_of(info, sidecar, settings);
+        if profile { on } else { on && !self.selects_dcp(info, sidecar, settings) }
     }
 
     /// The default preset supplies Before's infrared mode. The sidecar and import preset can override it for the settings.
@@ -344,7 +351,7 @@ impl AutoReader {
             return None;
         }
         let profile = if settings { self.profile_of(r) } else { self.default_profile_of(&r.info).and_then(|id| self.profiles.get(id)).cloned() };
-        let infrared = self.infrared_of(&r.info, r.sidecar.as_ref(), settings) && !self.selects_dcp(&r.info, r.sidecar.as_ref(), settings);
+        let infrared = self.decode_infrared(&r.info, r.sidecar.as_ref(), settings, profile.is_some());
         Some(self.source_of(r, profile, infrared))
     }
 

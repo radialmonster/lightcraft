@@ -27,6 +27,38 @@ pub(super) fn monochrome(reference: &Rgb32f) -> bool {
     reference.data.len() >= 256 && coloured.saturating_mul(1000) <= reference.data.len()
 }
 
+/// Whether the camera JPEG is nearly black: nine pixels in ten below a luminance of 0.015 ([`fit_dark_tone`]). Its
+/// pixels are too dark to show their colour, so a colour JPEG of a dark or pushed frame can pass [`monochrome`]
+/// without being black and white.
+pub(super) fn nearly_black(reference: &Rgb32f) -> bool {
+    let dark = reference.data.iter().filter(|p| luminance_2020(**p) < 0.015).count();
+    !reference.data.is_empty() && dark as f64 >= reference.data.len() as f64 * 0.9
+}
+
+/// What a camera JPEG showed of colour, for the starting colour ([`super::colour::starting_colour_at`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Grey {
+    /// Black and white ([`monochrome`]): the JPEG teaches no colour, only its tone curve.
+    pub black_and_white: bool,
+    /// Also nearly black ([`nearly_black`]): too dark to tell a black-and-white picture style from a colour one.
+    pub nearly_black: bool,
+}
+
+impl Grey {
+    /// What `reference`, a camera JPEG's proxy, shows.
+    pub(super) fn of(reference: &Rgb32f) -> Grey {
+        let black_and_white = monochrome(reference);
+        Grey { black_and_white, nearly_black: black_and_white && nearly_black(reference) }
+    }
+}
+
+impl From<bool> for Grey {
+    /// A JPEG black and white or not, with light enough to show its colour.
+    fn from(black_and_white: bool) -> Grey {
+        Grey { black_and_white, nearly_black: false }
+    }
+}
+
 /// The look of a raw whose camera JPEG is black and white ([`monochrome`]; issue #577) and gave no look with a camera
 /// profile's colour in [`fit_preview`] (or whose model has no profile). Such a JPEG has no colour to fit, so the photo
 /// would start from the spectral matrices or the neutral fallback with the default tone curve, about 1.3 EV darker
@@ -112,8 +144,7 @@ pub(super) fn fit_dark_tone(sensor: &Rgb32f, reference: &Rgb32f, clipped: &[bool
     {
         return None;
     }
-    let dark = reference.data.iter().filter(|p| luminance_2020(**p) < 0.015).count();
-    if (dark as f64) < reference.data.len() as f64 * 0.9 {
+    if !nearly_black(reference) {
         return None;
     }
     // no JPEG pixel reaches 0.85 here, so the bright-area check has nothing to hold

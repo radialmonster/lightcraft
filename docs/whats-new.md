@@ -9,7 +9,8 @@
   where it was 0.42 to 0.60. It is approximate, and some cameras come out a little more colourful than their own
   colour photos; a camera profile made with `lightcraft-cli calibrate` fits the colour to
   your own colour photos. Only these photos change, edited ones included, and only when the raw records its white balance;
-  infrared photos and photos whose camera JPEG has colour are unchanged (#2307).
+  infrared photos, photos whose camera JPEG has colour or is nearly black, and Sony's M and S size raws are
+  unchanged (#2307).
 
 ### Move Files to Trash in the app
 - On macOS and other Unix systems, choose **Photo ▸ Move Files to Trash…** or use a photo's grid menu. The app asks

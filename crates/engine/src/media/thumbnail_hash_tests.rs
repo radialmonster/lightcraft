@@ -363,6 +363,56 @@ fn a_pick_reads_the_held_source_and_a_changed_decode_releases_it() {
     assert_eq!(s.media.usage().1.bytes, 0, "released");
 }
 
+/// Issue #2307: an imported camera profile replaces the infrared camera look, but the tone it keeps from a
+/// black-and-white camera JPEG is fitted on the photo's own colour only when the decode knows the photo is an infrared
+/// one. The stored choice reaches the decode under the profile through the normal source, it is in the source cache
+/// key, and a source decoded without it doesn't stand in. A selected profile that is no longer imported decodes
+/// without it and without the infrared look, as before.
+#[test]
+fn the_stored_infrared_choice_reaches_a_decode_under_an_imported_camera_profile() {
+    use lightcraft_raw::dcp::DcpProfile;
+    let mut s = crate::Session::new();
+    let id = PhotoId(1);
+    let mut photo = Photo::new(id, Source::File { path: "infrared.arw".into() }, "infrared.arw", "ARW", 32, 24, "");
+    photo.kind = MediaKind::Raw;
+    let mut settings = photo.camera_defaults();
+    settings.profile.id = "dcp:test-profile".into();
+    settings.infrared = true;
+    photo.develop = Arc::new(settings.clone());
+    s.catalog.apply(Op::AddPhoto { photo: Box::new(photo) }).unwrap();
+    let profile = DcpProfile { name: "Test".into(), camera_model: "Test".into(), color: Default::default() };
+    s.media.camera_profiles.insert("dcp:test-profile".into(), crate::media::LoadedCameraProfile { profile: Arc::new(profile), fingerprint: 7 });
+    s.media.file_loader = Some(Arc::new(|_, _, with: crate::media::RawDecode<'_>| {
+        let value = if with.infrared && with.dcp.is_some() { [0.3; 3] } else { [0.2; 3] };
+        Ok((Rgb32f::filled(32, 24, value), SourceInfo { raw: true, relative_wb: true, ..Default::default() }))
+    }));
+    let p = (**s.catalog.photo(id).unwrap()).clone();
+    assert!(!crate::media::uses_infrared(&p, &p.develop), "no infrared look under the profile");
+
+    let job = s.render_job(id, 64, 64, false, true).unwrap();
+    assert!(matches!(&job.source, SourceRef::File { camera_profile: Some(_), infrared: true, .. }), "the stored choice is given to the decode");
+    let decoded = job.source.load_source().unwrap();
+    assert!(decoded.infrared && decoded.image.data[0][0] > 0.25, "the decode saw it with the profile");
+    let mut off = settings.clone();
+    off.infrared = false;
+    assert_ne!(quick::source_identity(&p, &settings), quick::source_identity(&p, &off), "in the source cache key");
+
+    // a source decoded under the profile without the choice doesn't stand in; one with it does
+    let tag = s.media.camera_profile_of(&p).map(|c| c.0);
+    assert!(tag.is_some());
+    let img = Arc::new(Rgb32f::new(32, 24));
+    let source = |infrared| DecodedSource { camera_profile: tag.clone(), infrared, ..DecodedSource::new(img.clone(), None) };
+    s.media.insert_source(id, SourceLevel::Preview, source(false));
+    assert!(!matches!(s.media.source_ref(&p, SourceLevel::Preview), SourceRef::Loaded(_)), "decoded without the choice");
+    s.media.insert_source(id, SourceLevel::Preview, source(true));
+    assert!(matches!(s.media.source_ref(&p, SourceLevel::Preview), SourceRef::Loaded(_)), "decoded with it");
+
+    // the profile no longer imported: no profile and no infrared look in the decode
+    s.media.camera_profiles.clear();
+    let job = s.render_job(id, 64, 64, false, true).unwrap();
+    assert!(matches!(&job.source, SourceRef::File { camera_profile: None, infrared: false, .. }));
+}
+
 #[test]
 fn infrared_jobs_use_the_requested_raw_source() {
     let mut s = crate::Session::new();

@@ -272,14 +272,13 @@ impl MediaCache {
     /// ([`chosen_lens`]) count.
     pub(super) fn source_facts(&self, p: &Photo, header: SourceInfo, profile: Option<&str>, lens: Option<&EmbeddedLens>) -> SourceInfo {
         let id = p.id;
-        let infrared = super::uses_infrared(p, &p.develop);
         let cached = || {
             self.thumbs
                 .peek(&id)
                 .into_iter()
                 .chain(self.previews.iter().filter(|e| e.0 == id).map(|e| &e.1))
                 .chain(self.full.iter().filter(|e| e.0 == id).map(|e| &e.1))
-                .filter(|s| s.infrared == infrared && s.camera_profile.as_deref() == profile && s.fits_lens(lens))
+                .filter(|s| infrared_fits(s, p, &p.develop) && s.camera_profile.as_deref() == profile && s.fits_lens(lens))
         };
         match cached().find(|s| s.info.is_some()).or_else(|| cached().next()) {
             Some(s) => s.info_or(header),
@@ -506,7 +505,7 @@ impl MediaCache {
 
     fn source_ref_plain(&mut self, p: &Photo, level: SourceLevel, cached: bool, wanted: Option<(String, Arc<DcpProfile>)>) -> SourceRef {
         let outliers = p.develop.removes_hot_pixels();
-        let infrared = super::uses_infrared(p, &p.develop);
+        let infrared = super::decodes_infrared(p, &p.develop, wanted.is_some());
         let lens = chosen_lens(p);
         // (a source developed with another camera profile, or none, doesn't stand in; a smart preview
         // has no camera profile, so a cached proxy source only stands in while the original is offline —
@@ -632,7 +631,7 @@ impl MediaCache {
     /// An import look can have different settings from the photo's current edit.
     pub(crate) fn decoded_fits(&self, a: &DecodedSource, p: &Photo, settings: &DevelopSettings) -> bool {
         let wanted = self.camera_profile_named(&settings.profile.id);
-        a.infrared == super::uses_infrared(p, settings)
+        infrared_fits(a, p, settings)
             && a.camera_profile.as_deref() == wanted.as_ref().map(|(id, _)| id.as_str())
             && a.fits_lens(chosen_lens(p).as_deref())
     }
@@ -641,7 +640,7 @@ impl MediaCache {
     /// A source decoded from a smart preview only stands in while the original is offline: its
     /// camera profile is also none, so a profile match would keep the proxy after the drive returns.
     fn cached_source_stands_in(&self, a: &DecodedSource, p: &Photo, wanted: Option<&(String, Arc<DcpProfile>)>) -> bool {
-        a.infrared == super::uses_infrared(p, &p.develop)
+        infrared_fits(a, p, &p.develop)
             && if a.from_proxy { self.original_offline(p) } else { a.camera_profile.as_deref() == wanted.map(|(id, _)| id.as_str()) }
     }
 
@@ -695,6 +694,13 @@ impl MediaCache {
             },
         }
     }
+}
+
+/// Whether decoded source `a` follows `settings`' infrared choice for photo `p` ([`super::decodes_infrared`]): under the
+/// imported camera profile it was developed with, the stored choice, which sets the tone the profile keeps; otherwise
+/// (a smart preview too) the infrared look.
+pub(super) fn infrared_fits(a: &DecodedSource, p: &Photo, settings: &DevelopSettings) -> bool {
+    a.infrared == super::decodes_infrared(p, settings, !a.from_proxy && a.camera_profile.is_some())
 }
 
 /// The profile chosen by hand for photo `p` ([`lightcraft_develop::LensSource::Chosen`], issue #1049), which its raw is
