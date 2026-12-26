@@ -452,3 +452,9 @@ Our open draft PR #6980 (threads/6980.md, see "PR round"): claude/6980-r1 (5247b
 
 ## pr-6996
 See "PR round" above; PR #6996. One CodeRabbit thread: with a luminance blur that does nothing, black pixels get no weight, so small renders differ from process 31. Keep CPU and GPU on one decision, and test the boundary size on both.
+
+## 5837-r2
+claude/5837-fix (ad5dbf489) got a review: REPORT.md on claude/report-5837-review, NOT CLEAN. New branch claude/5837-r2, ONE commit on current upstream/main, settling every finding and nit. For finding 1 take the choice that needs the least new behaviour and follows how the grid's keys already work (keys act on the active photo): a roving focus stop is preferred if it stays small. Report claude/report-5837-r2 with the corrected PR title and body (`Fixes #5713`, `Part of #5837`) and the diff against ad5dbf489.
+
+## review-5593-6208
+Two reviews in one lane, each with its own verdict. (a) claude/5593-r1 at 8809a4a46, one commit on PR #5593's head 377eceaea; decisions and replies in claude/report-5593-r1, threads in threads/5593.md: no render lost, overwritten or double-imported, no regression of what the PR's older rounds settled. (b) claude/6208-fix at eb7c81eae, one commit, for #6208; PR text in claude/report-6208: the strings read naturally in their sentence in each language you can judge, the catalogs parse, the test isn't a trap for later catalogs. Report claude/report-5593-6208-review.
