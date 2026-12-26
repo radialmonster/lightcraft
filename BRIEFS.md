@@ -139,3 +139,10 @@ claude/6188-fix (753ea38f9) got a review: REPORT.md on claude/report-6188-review
 
 ## review-2683
 Short review of claude/2683-r2 at 0f46f3c8f (one commit, "Part of #2683"); the first review is claude/report-2683-review, PR text in claude/report-2683-r2. Check that its points are settled without new ones: the held-locks list against forks, panics, a failed unlock and two threads; every match on LockError; that nothing shows a false message. Report claude/report-2683-r2-review.
+
+## 6977-r1
+PR storytold/lightcraft#6977 is fork branch fix/issue-5769 at abbe8f200 (for #5769). New branch claude/6977-r1: ONE commit on top of that head (no rebase), settling:
+1. After a failed preferences save the list of replaced profile copies is dropped (cmd/preset_files.rs about 117, cmd/lut_profiles.rs), so they stay on disk for good. Keep them with the session and remove them after the next preferences save that succeeds, whichever command makes it; one place, not two callers.
+2. Two profiles may name the same copy (the loader allows it, cmd/lut_profiles.rs about 434). Never remove a copy the saved preferences still name for any profile; also check remove_luts for the same.
+3. docs/whats-new.md says the import "reads and reports" every file when the preferences can't be saved; the command then returns the error and no rows. Say only what happens.
+Tests for 1 and 2 that fail without the change. List PR body sentences that must change. Report claude/report-6977-r1.
