@@ -35,5 +35,4 @@ PR body: add this sentence after "...and the choice is part of the source's cach
 A read with settings whose stored choice differs, such as a preset's preview, doesn't replace the photo's cached decode, and changing the choice under a profile clears a failed negative measurement as a profile change does.
 
 Follow-ups (not in this change)
-- crates/engine/src/media/session.rs:1139: stores does not compare the chosen lens profile (chosen_lens) either, so a read with another chosen lens could replace the cached source; same pattern, outside this PR.
 - crates/engine/src/merge.rs:218 still uses starting_colour_tags (noted before).
