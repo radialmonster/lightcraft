@@ -459,3 +459,35 @@ fn dropping_the_lock_removes_its_own_note_from_its_own_folder() {
     assert!(!dir.join(OWNER).exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Issue #2683: where the system can't tell a file's identity (some Windows volumes, other systems),
+/// this process's lock on it is recognised by the token in the owner note, so a second open in this
+/// process is not blamed on a program that can't be identified. Only the locks of unknown identity
+/// are tried that way, and only when none matches by identity.
+#[test]
+fn a_lock_of_unknown_identity_is_told_by_its_note_s_token() {
+    use crate::lock::{Held, own_lock, refusal};
+    let dir = std::path::Path::new("library");
+    let ours = LockOwner::this_process("LightCraft");
+    let held = vec![
+        Held { file: None, token: ours.token.clone(), program: "LightCraft".into() },
+        Held { file: Some((1, 2)), token: "elsewhere".into(), program: "lightcraft-cli".into() },
+    ];
+    for id in [None, Some((3, 4))] {
+        let own = own_lock(&held, id);
+        assert_eq!(own.program, None, "no identity matches");
+        assert!(own.unknown.iter().all(|(t, _)| *t != "elsewhere"), "a lock of known identity on another file is not a candidate");
+        let e = refusal(dir, own, Some(ours.clone()));
+        assert!(matches!(&e, LockError::InThisProcess(p) if p == "LightCraft"), "{e:?}");
+    }
+    // a note this process didn't write, even with its id, still names no one; another's names it
+    let stranger = LockOwner { pid: std::process::id(), ..LockOwner::this_process("LightCraft") };
+    assert!(matches!(refusal(dir, own_lock(&held, None), Some(stranger)), LockError::InUse(None)));
+    let other = LockOwner { pid: std::process::id().wrapping_add(1), host: "elsewhere-host".into(), ..LockOwner::this_process("someone") };
+    assert!(matches!(refusal(dir, own_lock(&held, None), Some(other.clone())), LockError::InUse(Some(o)) if o == other));
+    assert!(matches!(refusal(dir, own_lock(&held, None), None), LockError::InUse(None)));
+    // a match by identity wins over the note
+    let own = own_lock(&held, Some((1, 2)));
+    assert_eq!(own.program.as_deref(), Some("lightcraft-cli"));
+    assert!(matches!(refusal(dir, own, Some(ours)), LockError::InThisProcess(p) if p == "lightcraft-cli"));
+}
