@@ -341,3 +341,137 @@ fn an_sdr_only_look_whose_curve_the_photo_already_has_leaves_the_photos_vignette
     assert!(applied, "a look curve that applies counts");
     assert!(applying > 0.4, "the look's curve applies: the headroom stays ({applying})");
 }
+
+/// A float HDR render of `src` through an imported profile `id` with `look` (made for SDR only, or not).
+fn through_look(src: &Rgb32f, look: &DevelopSettings, sdr_only: bool, s: &DevelopSettings, depth: OutputDepth) -> Vec<f32> {
+    let id = "test:sdr-only-tone";
+    let mut info = raw();
+    let reg = crate::imported::Registration { look: Some(crate::profiles::Look::new(look, true)), sdr_only, ..Default::default() };
+    info.profiles.set(id, reg);
+    let mut s = s.clone();
+    s.profile.id = id.into();
+    let req = RenderRequest { depth, ..RenderRequest::fit(src.width, src.height) };
+    match render(src, &info, &s, &req).deep.map(|d| d.samples) {
+        Some(DeepSamples::F32(v)) => v,
+        other => panic!("expected float samples, got {other:?}"),
+    }
+}
+
+/// From process V38, a profile made for SDR only applies its look's tone (Exposure, Whites, Contrast, a point curve,
+/// darkening or brightening, at 100 % and 50 %) up to SDR white in an HDR render, and the headroom above it is what
+/// the photo's own settings make of it. Along a tinted ramp from the shadows to far above SDR white: below SDR white the
+/// look applies as on V31; every step brightens (no plateau where the look reaches SDR white before the photo does),
+/// by no more than the two renders together (no step); the colour stays between theirs (no hue shift); the brightest
+/// pixels are nearer the photo's own than V31's. On V31 the look's tone acted on the headroom too. SDR renders and
+/// profiles that support HDR are as on V31.
+#[test]
+fn an_sdr_only_looks_tone_leaves_the_hdr_headroom_to_the_photo() {
+    use lightcraft_develop::Process;
+    use lightcraft_geom::Point;
+    let (w, h) = (256, 4);
+    let tint = [1.0, 0.8, 0.55];
+    let src = Rgb32f::from_fn(w, h, |x, _| tint.map(|c| c * (0.01 + 8.0 * (x as f32 / (w - 1) as f32).powi(2))));
+    let looks: [(&str, fn(&mut DevelopSettings)); 8] = [
+        ("Exposure +1", |l| l.light.exposure = 1.0),
+        ("Exposure -1", |l| l.light.exposure = -1.0),
+        ("Whites +60", |l| l.light.whites = 60.0),
+        ("Whites -60", |l| l.light.whites = -60.0),
+        ("Contrast +60", |l| l.light.contrast = 60.0),
+        ("Contrast -60", |l| l.light.contrast = -60.0),
+        ("curve up", |l| l.curve.master = vec![Point::new(0.0, 0.0), Point::new(0.5, 0.66), Point::new(1.0, 1.0)]),
+        ("curve down", |l| l.curve.master = vec![Point::new(0.0, 0.0), Point::new(0.5, 0.36), Point::new(1.0, 1.0)]),
+    ];
+    let px = |v: &[f32], x: usize| -> [f32; 3] { [v[3 * x], v[3 * x + 1], v[3 * x + 2]] };
+    let m = |p: [f32; 3]| p[0].max(p[1]).max(p[2]);
+    for (name, set) in looks {
+        let mut look = DevelopSettings::default();
+        set(&mut look);
+        for amount in [100.0, 50.0] {
+            let settings = |process: Process| {
+                let mut s = hdr_on(3.0);
+                s.process = process.version();
+                s.profile.amount = amount;
+                s
+            };
+            let hdr = OutputDepth::F32Hdr;
+            let now = through_look(&src, &look, true, &settings(Process::LATEST), hdr);
+            let whole = through_look(&src, &look, true, &settings(Process::V31), hdr);
+            // the photo's own render: the look with nothing in it
+            let photo = through_look(&src, &DevelopSettings::default(), true, &settings(Process::LATEST), hdr);
+            let at = format!("{name} at {amount} %");
+            assert!(m(px(&photo, w - 1)) > 2.0 && m(px(&whole, w - 1)) > 1.2, "{at}: the ramp reaches well above SDR white");
+            let (mut below, mut above) = (0, 0);
+            for x in 0..w {
+                let (n, a, b) = (px(&now, x), px(&whole, x), px(&photo, x));
+                if m(a).max(m(b)) < 0.7 {
+                    // the look applies as on V31
+                    assert!((m(n) - m(a)).abs() < 1e-4, "{at}, x {x}: below SDR white {n:?} vs V31 {a:?}");
+                    below += 1;
+                }
+                // the colour stays between the two renders' (blue against red)
+                let ratio = |p: [f32; 3]| p[2] / p[0].max(1e-6);
+                let (lo, hi) = (ratio(a).min(ratio(b)), ratio(a).max(ratio(b)));
+                assert!((lo - 1e-3..=hi + 1e-3).contains(&ratio(n)), "{at}, x {x}: hue {} outside {lo}..{hi}", ratio(n));
+                if x > 0 {
+                    let (dn, da, db) = (m(n) - m(px(&now, x - 1)), m(a) - m(px(&whole, x - 1)), m(b) - m(px(&photo, x - 1)));
+                    if da > 1e-5 && db > 1e-5 {
+                        assert!(dn > 0.0, "{at}, x {x}: flat where both renders brighten ({dn}; {da}, {db})");
+                    }
+                    assert!(dn <= da.max(0.0) + db.max(0.0) + 1e-4, "{at}, x {x}: a step of {dn} ({da}, {db})");
+                }
+                above += usize::from(m(b) > 1.5);
+            }
+            assert!(below > 0 && above > 0, "{at}: the ramp has pixels on both sides of SDR white ({below}, {above})");
+            // the brightest pixel: the headroom is the photo's own, nearer it than V31's whole look
+            let (n, a, b) = (m(px(&now, w - 1)), m(px(&whole, w - 1)), m(px(&photo, w - 1)));
+            if (a - b).abs() > 0.05 {
+                assert!((n - b).abs() < 0.5 * (a - b).abs(), "{at}: the brightest {n}, photo {b}, V31 {a}");
+            }
+        }
+        // a profile that supports HDR, and an SDR render, take the look whole as before
+        let settings = |process: Process| {
+            let mut s = hdr_on(3.0);
+            s.process = process.version();
+            s.profile.amount = 100.0;
+            s
+        };
+        let same = |a: Vec<f32>, b: Vec<f32>| a.iter().zip(&b).all(|(a, b)| (a - b).abs() < 1e-5);
+        let (latest, v31) = (settings(Process::LATEST), settings(Process::V31));
+        assert!(
+            same(through_look(&src, &look, false, &latest, OutputDepth::F32Hdr), through_look(&src, &look, false, &v31, OutputDepth::F32Hdr)),
+            "{name}: a profile that supports HDR is as on V31"
+        );
+        assert!(
+            same(through_look(&src, &look, true, &latest, OutputDepth::F32Linear), through_look(&src, &look, true, &v31, OutputDepth::F32Linear)),
+            "{name}: an SDR render is as on V31"
+        );
+    }
+}
+
+/// From V38 the photo's own darkening vignette keeps the HDR headroom under a profile made for SDR only as it did
+/// before (the part above SDR white stays), whether the look holds only tone (here Exposure) or more besides
+/// (Vibrance): the profile is in the render either way. A render of the photo without the look's tone must not decide
+/// that from what of the look is left in it.
+#[test]
+fn the_photos_vignette_keeps_the_headroom_whatever_else_an_sdr_only_look_holds() {
+    let (w, h) = (96, 64);
+    let mut src = Rgb32f::new(w, h);
+    src.data.fill([6.0, 6.0, 6.0]);
+    let corner = |look: &DevelopSettings, process: lightcraft_develop::Process| {
+        let mut s = hdr_on(3.0);
+        s.vignette.amount = -100.0;
+        s.vignette.style = lightcraft_develop::VignetteStyle::PaintOverlay;
+        s.process = process.version();
+        s.profile.amount = 100.0;
+        through_look(&src, look, true, &s, OutputDepth::F32Hdr)[0]
+    };
+    let mut tone = DevelopSettings::default();
+    tone.light.exposure = -0.5;
+    let mut more = tone.clone();
+    more.color.vibrance = 10.0;
+    for process in [lightcraft_develop::Process::V31, lightcraft_develop::Process::LATEST] {
+        let (only, with_more) = (corner(&tone, process), corner(&more, process));
+        assert!(only > 0.4 && with_more > 0.4, "{process:?}: the headroom stays ({only}, {with_more})");
+        assert!((only - with_more).abs() < 0.05 * with_more, "{process:?}: one rule: {only} vs {with_more}");
+    }
+}

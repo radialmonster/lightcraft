@@ -37,7 +37,33 @@ stronger Light sliders, issue #196) without changing a single photo someone has 
 | **V28** | V26 plus: the camera look's chroma is bounded along each colour ray, so no channel falls as scene brightness rises, after the gamut map into any destination containing sRGB (#3865). Details below. |
 | **V29** *(none)* | Reserved by open pull request #5563. A photo saved with 29 renders as V28. |
 | **V30** | V28 with a gentler Dehaze slider. Positive values protect shadows near bright edges. Negative values add haze without lifting pure black (#1237). |
-| **V31** (the latest) | V30 plus even global Blacks steps on raws (#1371). Global Blacks on a raw outside the ProRAW chain, with its own camera curve, the fitted default curve (V18) or the generic curve, is one operator after the tone map and Contrast, before the curve stage's Whites (`light_v3::linear_blacks`): V4's fitted Blacks displacements, scaled in proportion to the slider directly in sRGB-encoded ProPhoto instead of through the fitted amount law, so each quarter of travel moves the shadows by about the same step. Negative drops are capped at 0.16 before scaling, with the same drop at the first two knots, so the black point advances by about ten 8-bit levels per quarter. On the generic curve Blacks leaves the tone map (`finish::base_tone`); Contrast stays where it was on every curve. CPU and GPU share the table through `FinishParams::light`. Masked Blacks, rendered images and the ProRAW chain render as on V30. |
+| **V31** | V30 plus even global Blacks steps on raws (#1371). Global Blacks on a raw outside the ProRAW chain, with its own camera curve, the fitted default curve (V18) or the generic curve, is one operator after the tone map and Contrast, before the curve stage's Whites (`light_v3::linear_blacks`): V4's fitted Blacks displacements, scaled in proportion to the slider directly in sRGB-encoded ProPhoto instead of through the fitted amount law, so each quarter of travel moves the shadows by about the same step. Negative drops are capped at 0.16 before scaling, with the same drop at the first two knots, so the black point advances by about ten 8-bit levels per quarter. On the generic curve Blacks leaves the tone map (`finish::base_tone`); Contrast stays where it was on every curve. CPU and GPU share the table through `FinishParams::light`. Masked Blacks, rendered images and the ProRAW chain render as on V30. |
+| **V32** to **V37** *(none)* | Reserved by open pull requests. A photo saved with any of them renders as V31. |
+| **V38** (the latest) | V31 plus: an imported profile made for SDR only (`crs:SupportsHighDynamicRange` false) applies its look's Light and Tone Curve settings (Exposure, Contrast, Highlights, Shadows, Whites, Blacks, the parametric and point curves) up to SDR white in an HDR render, and the headroom above SDR white is what the photo's own settings make of it (#6852). Details below. |
+
+### V38 — SDR-only profiles in HDR
+
+A profile's look is added to the photo's own sliders before any stage runs (`profiles::resolve`), so no stage can
+tell the look's Exposure from the photo's. An HDR render (`OutputDepth::F32Hdr`: HDR exports with or without a gain
+map, the HDR histogram, Visualize HDR) of a photo whose imported profile is made for SDR only, and whose look's tone
+changes the resolved settings, is therefore planned twice: with the whole look, and with the look's tone left out
+(`profiles::Look::without_tone`; colour, black and white, effects and vignette stay). Both plans share every stage up
+to the finish (resampling, white balance, spots, noise reduction, lens blur, the spatial planes), so the photo is
+prepared once and finished twice (`lightcraft_pipeline::sdr_headroom`). The second finish uses the same source facts
+as the first, so the photo's own vignette treats the headroom the same way whatever the look holds besides its tone.
+
+The two finishes are merged per pixel, in place, along each render's colour ray (`m` is a render's largest channel):
+the whole-look render times `s(m)/m`, plus the other render times `1 − s(m')/m'`, where `s` is the identity up to
+0.75 and above it eases towards SDR white (`0.75 + 0.25·(1 − e^(−(m − 0.75)/0.25))`). Below 0.75 the result is the
+whole look exactly; far above SDR white it tends to the photo's own render. It is nondecreasing in both renders with a
+continuous slope, so a gradient stays strictly brighter through SDR white whether the look darkens or brightens: no
+plateau, no step, no kink. Its colour lies between the two renders'. Under an Exposure −1 look a pixel the photo's
+own render puts at 4 stays near 4, where V31 took a stop off it. CPU (`pipeline::render`) and GPU (`lightcraft_gpu`,
+banded renders too) do the same; the GPU hands a render whose second plan has other early stages to the CPU.
+
+Cost, for an affected HDR render only: a second finish (the per-pixel stage) and its plan, about 12 bytes per pixel
+more at the merge (the second finish's samples). SDR renders, the SDR rendition of an HDR edit, profiles that support
+HDR and looks without tone render as on V31, once.
 
 ### V30 — Dehaze
 
@@ -208,6 +234,7 @@ extra field and retain their existing cached renders. No cache-version bump is n
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-26 | minor | V38: an SDR-only profile's Light and Tone Curve settings leave the HDR headroom to the photo's own settings (#6852). 32 to 37 are reserved by open pull requests and render as V31. |
 | 2026-12-24 | minor | V31: global Blacks on raws moves the shadows in even steps (#1371), first claimed as 27. V1 to V30 keep their Blacks; 27 names no process and renders as V26. |
 | 2026-12-24 | minor | V30 revises positive and negative Dehaze (#1237). Process 29 still renders as V28. |
 | 2026-12-23 | minor | Document the corrected Sony M/S white balance reference for existing edits (#4078). |

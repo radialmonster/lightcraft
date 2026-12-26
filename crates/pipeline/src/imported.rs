@@ -335,6 +335,25 @@ impl ImportedProfiles {
         Arc::make_mut(&mut self.map).insert(id.to_string(), Arc::new(p));
     }
 
+    /// This snapshot with profile `id`'s look replaced by `look` (its colour table, `.cube` table, camera and SDR-only
+    /// flag kept, shared, not copied), under a fingerprint of its own. `None`: no profile `id`.
+    pub fn with_look(&self, id: &str, look: Look) -> Option<ImportedProfiles> {
+        let p = self.get(id)?;
+        let mut h = Digest::new();
+        h.str("look-replaced").u128(p.fingerprint).u64(look.fingerprint());
+        let q = ImportedProfile {
+            lut: p.lut.clone(),
+            look: Some(Arc::new(look)),
+            table: p.table.clone(),
+            camera: p.camera.clone(),
+            sdr_only: p.sdr_only,
+            fingerprint: h.finish().max(1),
+        };
+        let mut out = self.clone();
+        Arc::make_mut(&mut out.map).insert(id.to_string(), Arc::new(q));
+        Some(out)
+    }
+
     /// A catalogue of just profile `id` with `p`'s content: a render worker's snapshot for one job.
     pub fn only(id: &str, p: Arc<ImportedProfile>) -> ImportedProfiles {
         let restricted = usize::from(p.camera.is_some());

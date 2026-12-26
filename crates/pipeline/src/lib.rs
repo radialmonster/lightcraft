@@ -70,6 +70,7 @@ pub mod output;
 pub mod profiles;
 pub mod proraw;
 pub mod redeye;
+pub mod sdr_headroom;
 pub mod spots;
 pub mod straighten;
 pub mod tone;
@@ -1051,17 +1052,33 @@ fn lap(what: &str, t: &mut Option<std::time::Instant>) {
 /// Run the whole-frame CPU stages of an existing render plan, including mask
 /// evaluation. A GPU finish can then consume arbitrary rows without halos.
 pub fn prepare_for_finish(src_img: &Rgb32f, info: &SourceInfo, plan: &Plan<'_>, req: &RenderRequest) -> Prepared {
-    prepare_cpu(&Src::Borrowed(src_img), info, plan, req, None, &mut None).0
+    prepare_cpu(&Src::Borrowed(src_img), info, plan, None, req, None, &mut None).0
 }
 
+/// [`prepare_for_finish`] for `plan` and, when there is one, the plan of the same render with an SDR-only profile's
+/// look without its tone ([`sdr_headroom::headroom_plan`]): prepared together, sharing every stage before the finish.
+pub fn prepare_for_finishes(
+    src_img: &Rgb32f,
+    info: &SourceInfo,
+    plan: &Plan<'_>,
+    rest: Option<&Plan<'_>>,
+    req: &RenderRequest,
+) -> (Prepared, Option<Prepared>) {
+    let (prep, rest, _) = prepare_cpu(&Src::Borrowed(src_img), info, plan, rest, req, None, &mut None);
+    (prep, rest)
+}
+
+/// The prepared image of `plan`, of `rest` when given (a plan of the same render with other finishing settings:
+/// [`sdr_headroom::headroom_plan`]), and the alpha.
 fn prepare_cpu(
     src: &Src<'_>,
     info: &SourceInfo,
     plan: &Plan<'_>,
+    rest: Option<&Plan<'_>>,
     req: &RenderRequest,
     cache: Option<&StageCache>,
     t: &mut Option<std::time::Instant>,
-) -> (Prepared, Option<Plane>) {
+) -> (Prepared, Option<Prepared>, Option<Plane>) {
     let src_img = src.image();
     let Plan { ref frame, w, h, px_per_long, detail_scale, geo, lin_key, .. } = *plan;
     let s = &*plan.settings;
@@ -1124,12 +1141,27 @@ fn prepare_cpu(
         Some(p) if req.quality == Quality::Draft && p.pre_nr == plan.pre_nr_key => p.for_other_nr(),
         _ => local::Planes { key: lin_key, pre_nr: plan.pre_nr_key, ..Default::default() },
     };
-    let alpha_cache = cache_target.as_ref().map(|_| &mut alphas);
+    // (a second plan reuses the masks the first evaluated, where they don't read what differs)
+    let alpha_cache = (cache_target.is_some() || rest.is_some()).then_some(&mut alphas);
     let mut prep = local::prepare(lin.clone(), plan, req.quality, &mut planes, alpha_cache);
     if let Some(a) = plan.fixed_air {
         prep.air = a;
     }
     prep.hs_range = plan.hs_range;
+    let rest = rest.map(|r| {
+        if (r.geo, r.lin_key) != (geo, lin_key) {
+            // (its earlier stages differ: prepared on its own)
+            return prepare_cpu(src, info, r, None, req, None, &mut None).0;
+        }
+        // (on copies: a stage cache keeps the first plan's planes and masks)
+        let (mut planes, mut alphas) = (planes.clone(), alphas.clone());
+        let mut p = local::prepare(lin.clone(), r, req.quality, &mut planes, Some(&mut alphas));
+        if let Some(a) = r.fixed_air {
+            p.air = a;
+        }
+        p.hs_range = r.hs_range;
+        p
+    });
     lap("prepare", t);
     if let Some((a, c, sampled)) = cache_target {
         c.put(CacheEntry {
@@ -1143,7 +1175,7 @@ fn prepare_cpu(
             masks: alphas,
         });
     }
-    (prep, alpha)
+    (prep, rest, alpha)
 }
 
 fn render_impl(
@@ -1162,7 +1194,9 @@ fn render_impl(
     let mut t = profiling().then(std::time::Instant::now);
     let src_img = src.image();
     let plan = plan(src_img, info, s, req);
-    let (prep, alpha) = prepare_cpu(&src, info, &plan, req, cache, &mut t);
+    // an HDR render through a profile made for SDR only: finished twice, with and without its look's tone
+    let rest = if input.is_none() { sdr_headroom::headroom_plan(src_img, info, s, req, &plan) } else { None };
+    let (prep, rest_prep, alpha) = prepare_cpu(&src, info, &plan, rest.as_ref(), req, cache, &mut t);
     if let Some(input) = input {
         return curve_input::finish(&prep, &plan, info, req, input);
     }
@@ -1171,7 +1205,17 @@ fn render_impl(
         (a, _) => a,
     };
     if req.depth != OutputDepth::U8 {
-        let deep = finish::finish_deep(&prep, &plan, info, req);
+        let mut deep = finish::finish_deep(&prep, &plan, info, req);
+        drop(prep);
+        if let Some((rest, rest_prep)) = rest.as_ref().zip(rest_prep) {
+            // (the same source facts: the profile is in both renders, `sdr_headroom::headroom_plan`)
+            let other = finish::finish_deep(&rest_prep, rest, info, req);
+            drop(rest_prep);
+            if let (DeepSamples::F32(a), DeepSamples::F32(b)) = (&mut deep.samples, &other.samples) {
+                sdr_headroom::keep_headroom(a, b);
+            }
+            lap("finish (headroom)", &mut t);
+        }
         let deep = match plan.keep {
             Some(k) => deep.crop(k.x, k.y, k.w, k.h),
             None => deep,

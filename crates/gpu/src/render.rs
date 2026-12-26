@@ -941,6 +941,13 @@ pub(crate) fn render(
         *declined = true;
         return None;
     }
+    // an HDR render through a profile made for SDR only is finished twice, with and without its look's tone, over one
+    // preparation (`lightcraft_pipeline::sdr_headroom`); a second plan whose earlier stages differ is the CPU's
+    let rest = lightcraft_pipeline::sdr_headroom::headroom_plan(src, info, s, req, &plan);
+    if rest.as_ref().is_some_and(|r| (r.geo, r.lin_key) != (plan.geo, plan.lin_key)) {
+        *declined = true;
+        return None;
+    }
     let Some(n) = w.checked_mul(h).filter(|n| n.checked_mul(12).is_some()) else {
         fail(FailKind::Limit, format!("{w}×{h} output is too large"));
         return None;
@@ -970,7 +977,7 @@ pub(crate) fn render(
             fail(FailKind::Limit, format!("{w}×{h} render exceeds the device's {} MiB storage-buffer limit", gpu.limit() >> 20));
             return None;
         }
-        return banded(gpu, src, info, &plan, req, rows.min((BAND_PIXELS / w).max(1)), fault).map(Output::Image);
+        return banded(gpu, src, info, (&plan, rest.as_ref()), req, rows.min((BAND_PIXELS / w).max(1)), fault).map(Output::Image);
     }
     let s = &*plan.settings;
     let cached = stages.and_then(|c| c.get(src, plan.geo));
@@ -1035,6 +1042,16 @@ pub(crate) fn render(
     // 4. masks
     let (masks, terms) = masks(&mut cx, &lin, &prep, &plan, &mut host, alphas.as_mut());
     lap("masks", &mut t, &mut cx);
+    // the same for the second plan, from the same linear image (on copies: a view's stages keep the first plan's)
+    let rest = rest.map(|r| {
+        let (mut planes, mut alphas) = (planes.clone(), alphas.clone());
+        let mut prep = prepare(&mut cx, &lin, &r, req, &mut planes);
+        if let Some(a) = r.fixed_air {
+            prep.air = a;
+        }
+        let (masks, terms) = self::masks(&mut cx, &lin, &prep, &r, &mut host, alphas.as_mut());
+        (r, prep, masks, terms)
+    });
     // A concurrent view must not reuse these stages before finish verifies their workgroup count.
     let verified = |output| {
         if let Some((cache, alphas)) = stages.zip(alphas)
@@ -1055,48 +1072,25 @@ pub(crate) fn render(
     };
 
     // 5. per-pixel stage
-    let present = Present {
-        clarity: prep.clarity.is_some(),
-        texture: prep.texture.is_some(),
-        sharpen: prep.sharpen.is_some(),
-        dark: prep.dark.is_some(),
-        chroma: masks.is_some() && prep.chroma.is_some(),
-    };
-    let mut finish = Finish::new(&mut cx, &plan, info, req, prep.air, &terms, &present)?;
-    let haze = plan.haze.as_ref().map(|map| {
-        let upload = || upload_haze(gpu, map);
-        stages.map_or_else(|| Arc::new(upload()), |cache| cache.haze(map, upload))
-    });
-    // the finish kernel's `tex` binding: the texture plane, then the sharpening plane (one binding
-    // for both keeps the kernel within the storage-buffer count every supported device has)
-    let tex_buf: Option<Arc<Buf>> = match (&prep.texture, &prep.sharpen) {
-        (Some(t), Some(sh)) => {
-            let both = gpu.buffer(2 * n);
-            cx.copy_into(t, &both, 0);
-            cx.copy_into(sh, &both, n);
-            Some(Arc::new(both))
-        }
-        (Some(b), None) | (None, Some(b)) => Some(b.clone()),
-        (None, None) => None,
-    };
-
-    let inputs = FinishInputs {
-        lin: &lin,
-        log_l: &prep.log_l,
-        base: &prep.base,
-        clarity: prep.clarity.as_deref(),
-        tex: tex_buf.as_deref(),
-        dark: haze.as_deref().or(prep.dark.as_deref()),
-        masks: masks.as_ref(),
-    };
-    let out = finish.dispatch(&mut cx, &inputs, 0..h, fault)?;
-    if finish.deep {
-        let samples = if req.depth == OutputDepth::U16 {
+    let pass = Pass { plan: &plan, prep: &prep, masks: masks.as_ref(), terms: &terms };
+    let (out, deep) = finish_pass(&mut cx, pass, &lin, info, req, stages, fault)?;
+    if deep {
+        let mut samples = if req.depth == OutputDepth::U16 {
             DeepSamples::U16(read_u16_samples(&mut cx, &out, n, None)?)
         } else {
             let words = read_sample_words(&mut cx, &out, n, None)?;
             DeepSamples::F32(words.map(f32::from_bits).collect())
         };
+        if let Some((r, prep, masks, terms)) = &rest {
+            // the second finish, merged into the first's samples
+            drop(out);
+            let pass = Pass { plan: r, prep, masks: masks.as_ref(), terms };
+            let (other, _) = finish_pass(&mut cx, pass, &lin, info, req, stages, fault)?;
+            let other: Vec<f32> = read_sample_words(&mut cx, &other, n, None)?.map(f32::from_bits).collect();
+            if let DeepSamples::F32(a) = &mut samples {
+                lightcraft_pipeline::sdr_headroom::keep_headroom(a, &other);
+            }
+        }
         let rendered = deep_output(samples, &plan, req);
         lap("finish + readback (deep)", &mut t, &mut cx);
         return rendered.map(Output::Image).map(verified);
@@ -1159,6 +1153,65 @@ pub(crate) fn render(
         image = image.crop(k.x, k.y, k.w, k.h);
     }
     Some(verified(Output::Image(Rendered { image, histogram, deep: None, alpha: None })))
+}
+
+/// What one finish of a render reads besides the linear image: its plan, prepared planes and masks.
+struct Pass<'a> {
+    plan: &'a Plan<'a>,
+    prep: &'a Prep,
+    masks: Option<&'a Buf>,
+    terms: &'a [[f32; MASK_TERMS]],
+}
+
+/// The per-pixel stage of a [`Pass`] over the linear image `lin`: the finished output, and whether it holds deep
+/// samples.
+fn finish_pass(
+    cx: &mut Cx<'_>,
+    pass: Pass<'_>,
+    lin: &Buf,
+    info: &SourceInfo,
+    req: &RenderRequest,
+    stages: Option<&GpuStages>,
+    fault: Option<crate::Fault>,
+) -> Option<(Buf, bool)> {
+    let Pass { plan, prep, masks, terms } = pass;
+    let gpu = cx.gpu;
+    let n = plan.w * plan.h;
+    let present = Present {
+        clarity: prep.clarity.is_some(),
+        texture: prep.texture.is_some(),
+        sharpen: prep.sharpen.is_some(),
+        dark: prep.dark.is_some(),
+        chroma: masks.is_some() && prep.chroma.is_some(),
+    };
+    let mut finish = Finish::new(cx, plan, info, req, prep.air, terms, &present)?;
+    let haze = plan.haze.as_ref().map(|map| {
+        let upload = || upload_haze(gpu, map);
+        stages.map_or_else(|| Arc::new(upload()), |cache| cache.haze(map, upload))
+    });
+    // the finish kernel's `tex` binding: the texture plane, then the sharpening plane (one binding
+    // for both keeps the kernel within the storage-buffer count every supported device has)
+    let tex_buf: Option<Arc<Buf>> = match (&prep.texture, &prep.sharpen) {
+        (Some(t), Some(sh)) => {
+            let both = gpu.buffer(2 * n);
+            cx.copy_into(t, &both, 0);
+            cx.copy_into(sh, &both, n);
+            Some(Arc::new(both))
+        }
+        (Some(b), None) | (None, Some(b)) => Some(b.clone()),
+        (None, None) => None,
+    };
+    let inputs = FinishInputs {
+        lin,
+        log_l: &prep.log_l,
+        base: &prep.base,
+        clarity: prep.clarity.as_deref(),
+        tex: tex_buf.as_deref(),
+        dark: haze.as_deref().or(prep.dark.as_deref()),
+        masks,
+    };
+    let out = finish.dispatch(cx, &inputs, 0..plan.h, fault)?;
+    Some((out, finish.deep))
 }
 
 // The output was cleared. A missing marker means a driver silently dropped
@@ -1401,7 +1454,7 @@ fn banded(
     gpu: &Gpu,
     src: &Rgb32f,
     info: &SourceInfo,
-    plan: &Plan<'_>,
+    (plan, rest): (&Plan<'_>, Option<&Plan<'_>>),
     req: &RenderRequest,
     rows: usize,
     fault: Option<crate::Fault>,
@@ -1411,47 +1464,31 @@ fn banded(
     // The mask terms and optional planes are known before evaluating any
     // pixels. Bind the actual tables once so a device limit rejects this
     // path before the CPU has run noise reduction and the other filters.
-    let terms: Vec<_> = lightcraft_pipeline::masks::evaluated(&plan.settings.masks, &plan.frame, w, h).map(|m| mask_terms(&m.adjust)).collect();
-    let planes = local::plane_sigmas(&plan.settings, plan.px_per_long, plan.native_long as f64, req.quality, plan.lr_tone);
-    let present = Present {
-        clarity: planes.clarity.is_some(),
-        texture: planes.texture.is_some(),
-        sharpen: planes.sharpen.is_some(),
-        dark: planes.dark.is_some(),
-        chroma: !terms.is_empty() && planes.chroma.is_some(),
+    let mut first = BandFinish::new(&mut cx, plan, info, req)?;
+    // (an HDR render through a profile made for SDR only: a second finish of each band, without the look's tone)
+    let mut second = match rest {
+        Some(r) => Some(BandFinish::new(&mut cx, r, info, req)?),
+        None => None,
     };
-    let mut finish = Finish::new(&mut cx, plan, info, req, 0., &terms, &present)?;
-    let haze = plan.haze.as_deref().map(|map| upload_haze(gpu, map));
     if crate::ctx::failed() {
         return None;
     }
     #[cfg(test)]
     BAND_PREPARATIONS.set(BAND_PREPARATIONS.get() + 1);
-    let p = lightcraft_pipeline::prepare_for_finish(src, info, plan, req);
-    // Only airlight depends on the prepared photo. Use the gain resolved
-    // by FinishParams, including any changes from the selected profile.
-    let gain = f32::from_bits(finish.params[crate::params::index("GAIN")?]);
-    finish.params[crate::params::index("AIR_PRE")?] = p.air.to_bits();
-    finish.params[crate::params::index("AIR")?] = (p.air * gain).to_bits();
+    let (p, rp) = lightcraft_pipeline::prepare_for_finishes(src, info, plan, rest, req);
+    first.set_air(p.air)?;
     // Allocate once. Dropping fresh uploads after each readback would fill
     // the device pool with buffers the next upload never uses.
     let cap = rows * w;
-    let lin = gpu.buffer(3 * cap);
-    let log_l = gpu.buffer(cap);
-    let base = (!Arc::ptr_eq(&p.log_l, &p.base)).then(|| gpu.buffer(cap));
-    let clarity = present.clarity.then(|| gpu.buffer(cap));
-    let dark = present.dark.then(|| gpu.buffer(cap));
-    let detail = usize::from(present.texture) + usize::from(present.sharpen);
-    let tex = (detail > 0).then(|| gpu.buffer(cap * detail));
-    let masks = (!terms.is_empty()).then(|| gpu.buffer(cap * (terms.len() + if present.chroma { 3 } else { 0 })));
-    let inputs = FinishInputs {
-        lin: &lin,
-        log_l: &log_l,
-        base: base.as_ref().unwrap_or(&log_l),
-        clarity: clarity.as_ref(),
-        tex: tex.as_ref(),
-        dark: haze.as_ref().or(dark.as_ref()),
-        masks: masks.as_ref(),
+    let first_in = BandInputs::new(gpu, cap, &p, &first);
+    let first_haze = plan.haze.as_deref().map(|map| upload_haze(gpu, map));
+    let mut second = match (second.as_mut(), rp.as_ref(), rest) {
+        (Some(f), Some(rp), Some(r)) => {
+            f.set_air(rp.air)?;
+            let inputs = BandInputs::new(gpu, cap, rp, f);
+            Some((f, rp, inputs, r.haze.as_deref().map(|map| upload_haze(gpu, map))))
+        }
+        _ => None,
     };
     let mut samples = match req.depth {
         OutputDepth::U8 => None,
@@ -1463,43 +1500,29 @@ fn banded(
         let height = rows.min(h - y);
         let range = y * w..(y + height) * w;
         let n = range.len();
-        write_band(gpu, &lin, 0, bytemuck::cast_slice(&p.img.data[range.clone()]))?;
-        write_band(gpu, &log_l, 0, &p.log_l.data[range.clone()])?;
-        if let Some(b) = &base {
-            write_band(gpu, b, 0, &p.base.data[range.clone()])?;
-        }
-        if let Some((b, plane)) = clarity.as_ref().zip(p.clarity_blur.as_ref()) {
-            write_band(gpu, b, 0, &plane.data[range.clone()])?;
-        }
-        if let Some((b, plane)) = dark.as_ref().zip(p.dark.as_ref()) {
-            write_band(gpu, b, 0, &plane.data[range.clone()])?;
-        }
-        // The last band can be shorter. The shader uses its actual pixel
-        // count as the stride of every packed plane.
-        if let Some(b) = &tex {
-            for (i, plane) in p.texture_blur.iter().chain(&p.sharpen_blur).enumerate() {
-                write_band(gpu, b, i * n, &plane.data[range.clone()])?;
-            }
-        }
-        if let Some(b) = &masks {
-            for (i, m) in p.masks.iter().enumerate() {
-                write_band(gpu, b, i * n, &m.alpha.data[range.clone()])?;
-            }
-            if let Some(c) = &p.chroma_blur {
-                write_band(gpu, b, terms.len() * n, bytemuck::cast_slice(&c.data[range]))?;
-            }
-        }
+        first_in.write(gpu, &p, range.clone())?;
         // Exercise the partial-result case on injected failures, after earlier bands succeeded.
         let last_fault = fault.filter(|_| y + height == h);
-        let out = finish.dispatch(&mut cx, &inputs, y..y + height, last_fault)?;
+        let out = first.finish.dispatch(&mut cx, &first_in.inputs(first_haze.as_ref()), y..y + height, last_fault)?;
         let band = Some(Band { y, rows: height, width: w, height: h });
         match &mut samples {
             Some(DeepSamples::U16(samples)) => samples.extend(read_u16_samples(&mut cx, &out, n, band)?),
-            Some(DeepSamples::F32(samples)) => samples.extend(read_sample_words(&mut cx, &out, n, band)?.map(f32::from_bits)),
+            Some(DeepSamples::F32(samples)) => {
+                let at = samples.len();
+                samples.extend(read_sample_words(&mut cx, &out, n, band)?.map(f32::from_bits));
+                if let Some((f, rp, inputs, haze)) = &mut second {
+                    // (read back first: the uploads below must not reach the band before its finish ran)
+                    drop(out);
+                    inputs.write(gpu, rp, range)?;
+                    let other = f.finish.dispatch(&mut cx, &inputs.inputs(haze.as_ref()), y..y + height, last_fault)?;
+                    let other: Vec<f32> = read_sample_words(&mut cx, &other, n, band)?.map(f32::from_bits).collect();
+                    lightcraft_pipeline::sdr_headroom::keep_headroom(samples.get_mut(at..)?, &other);
+                }
+            }
             None => pixels.extend(read_pixels(&mut cx, &out, n, band)?),
         }
     }
-    drop(p);
+    drop((p, rp));
     if let Some(samples) = samples {
         return deep_output(samples, plan, req);
     }
@@ -1511,6 +1534,113 @@ fn banded(
     let histogram = Histogram::of_srgb8(&image);
     nonblank(&histogram, w * h)?;
     Some(Rendered { image, histogram, deep: None, alpha: None })
+}
+
+/// The finish of one plan in a banded render ([`banded`]), set up before anything is prepared.
+struct BandFinish {
+    finish: Finish,
+    present: Present,
+    terms: usize,
+}
+
+impl BandFinish {
+    fn new(cx: &mut Cx<'_>, plan: &Plan<'_>, info: &SourceInfo, req: &RenderRequest) -> Option<Self> {
+        let terms: Vec<_> =
+            lightcraft_pipeline::masks::evaluated(&plan.settings.masks, &plan.frame, plan.w, plan.h).map(|m| mask_terms(&m.adjust)).collect();
+        let planes = local::plane_sigmas(&plan.settings, plan.px_per_long, plan.native_long as f64, req.quality, plan.lr_tone);
+        let present = Present {
+            clarity: planes.clarity.is_some(),
+            texture: planes.texture.is_some(),
+            sharpen: planes.sharpen.is_some(),
+            dark: planes.dark.is_some(),
+            chroma: !terms.is_empty() && planes.chroma.is_some(),
+        };
+        let finish = Finish::new(cx, plan, info, req, 0., &terms, &present)?;
+        Some(BandFinish { finish, present, terms: terms.len() })
+    }
+
+    /// Only airlight depends on the prepared photo. Use the gain resolved
+    /// by FinishParams, including any changes from the selected profile.
+    fn set_air(&mut self, air: f32) -> Option<()> {
+        let params = &mut self.finish.params;
+        let gain = f32::from_bits(*params.get(crate::params::index("GAIN")?)?);
+        *params.get_mut(crate::params::index("AIR_PRE")?)? = air.to_bits();
+        *params.get_mut(crate::params::index("AIR")?)? = (air * gain).to_bits();
+        Some(())
+    }
+}
+
+/// The band-sized device buffers a [`BandFinish`] reads, filled band by band from its prepared photo.
+struct BandInputs {
+    lin: Buf,
+    log_l: Buf,
+    base: Option<Buf>,
+    clarity: Option<Buf>,
+    dark: Option<Buf>,
+    tex: Option<Buf>,
+    masks: Option<Buf>,
+    terms: usize,
+}
+
+impl BandInputs {
+    fn new(gpu: &Gpu, cap: usize, p: &lightcraft_pipeline::Prepared, f: &BandFinish) -> Self {
+        let present = &f.present;
+        let detail = usize::from(present.texture) + usize::from(present.sharpen);
+        BandInputs {
+            lin: gpu.buffer(3 * cap),
+            log_l: gpu.buffer(cap),
+            base: (!Arc::ptr_eq(&p.log_l, &p.base)).then(|| gpu.buffer(cap)),
+            clarity: present.clarity.then(|| gpu.buffer(cap)),
+            dark: present.dark.then(|| gpu.buffer(cap)),
+            tex: (detail > 0).then(|| gpu.buffer(cap * detail)),
+            masks: (f.terms != 0).then(|| gpu.buffer(cap * (f.terms + if present.chroma { 3 } else { 0 }))),
+            terms: f.terms,
+        }
+    }
+
+    /// Uploads the pixels `range` of `p` (one band).
+    fn write(&self, gpu: &Gpu, p: &lightcraft_pipeline::Prepared, range: std::ops::Range<usize>) -> Option<()> {
+        let n = range.len();
+        write_band(gpu, &self.lin, 0, bytemuck::cast_slice(p.img.data.get(range.clone())?))?;
+        write_band(gpu, &self.log_l, 0, p.log_l.data.get(range.clone())?)?;
+        if let Some(b) = &self.base {
+            write_band(gpu, b, 0, p.base.data.get(range.clone())?)?;
+        }
+        if let Some((b, plane)) = self.clarity.as_ref().zip(p.clarity_blur.as_ref()) {
+            write_band(gpu, b, 0, plane.data.get(range.clone())?)?;
+        }
+        if let Some((b, plane)) = self.dark.as_ref().zip(p.dark.as_ref()) {
+            write_band(gpu, b, 0, plane.data.get(range.clone())?)?;
+        }
+        // The last band can be shorter. The shader uses its actual pixel
+        // count as the stride of every packed plane.
+        if let Some(b) = &self.tex {
+            for (i, plane) in p.texture_blur.iter().chain(&p.sharpen_blur).enumerate() {
+                write_band(gpu, b, i * n, plane.data.get(range.clone())?)?;
+            }
+        }
+        if let Some(b) = &self.masks {
+            for (i, m) in p.masks.iter().enumerate() {
+                write_band(gpu, b, i * n, m.alpha.data.get(range.clone())?)?;
+            }
+            if let Some(c) = &p.chroma_blur {
+                write_band(gpu, b, self.terms * n, bytemuck::cast_slice(c.data.get(range)?))?;
+            }
+        }
+        Some(())
+    }
+
+    fn inputs<'a>(&'a self, haze: Option<&'a Buf>) -> FinishInputs<'a> {
+        FinishInputs {
+            lin: &self.lin,
+            log_l: &self.log_l,
+            base: self.base.as_ref().unwrap_or(&self.log_l),
+            clarity: self.clarity.as_ref(),
+            tex: self.tex.as_ref(),
+            dark: haze.or(self.dark.as_ref()),
+            masks: self.masks.as_ref(),
+        }
+    }
 }
 
 /// Assemble the validated samples in the requested output space.

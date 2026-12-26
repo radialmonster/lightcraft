@@ -575,9 +575,13 @@ the file import's summary, or the catalog import's result window. A photo from a
 it anyway (settings written by an earlier version, or a profile imported again made for another camera, which an edit
 leaves as it is) renders without it; the import row and `profiles.list` carry
 `cameraModel` and the row's note says so. `crs:SupportsHighDynamicRange="False"` marks a profile made for standard
-dynamic range: in an HDR render it shapes the range up to SDR white and never clips the headroom above it away (its
-settings are slider offsets, which work in HDR as in SDR; a darkening post-crop vignette darkens the part up to SDR
-white and leaves the excess above it). `SupportsNormalDynamicRange`, `SupportsColor` and
+dynamic range: in an HDR render it shapes the range up to SDR white and never clips the headroom above it away (a
+darkening post-crop vignette darkens the part up to SDR white and leaves the excess above it). From process V38 the
+same holds for its Light and Tone Curve settings: they shape the range up to SDR white, and above it the headroom is
+what the photo's own settings make of it, eased across SDR white so that no gradient flattens or steps there
+(`lightcraft_pipeline::sdr_headroom`, on the CPU and the GPU: HDR exports with or without a gain map, the HDR histogram
+and Visualize HDR agree; see [process-versions.md](process-versions.md)). Its other settings (colour, black and white,
+effects) act on the whole range. Before V38 the tone settings acted on the whole range too. `SupportsNormalDynamicRange`, `SupportsColor` and
 `SupportsMonochrome` are informational: a profile applies the same way to colour and black-and-white photos.
 
 A session keeps its own catalogue of what its imported profiles render with (a `.cube` LUT, or a look with its colour
