@@ -2449,6 +2449,14 @@ fn hdr_float_render_matches() {
     s.profile.id = "lut:gpu-test-hdr-clip-2020".into();
     s.profile.amount = 100.0;
     check_hdr("HDR colours outside a clipping table's space", &vivid, &with_lut, &s, &req, true);
+    // from V38 the colour reaches that table before the output's gamut map, which follows the table
+    // (`FinishParams::lut_signed`); V1 to V31 map into the output first
+    let mut s = hdr(Process::V31);
+    s.profile.id = "lut:gpu-test-hdr-clip-2020".into();
+    s.profile.amount = 100.0;
+    check_hdr("V31 HDR colours outside a clipping table's space", &vivid, &with_lut, &s, &req, true);
+    saturated(&mut s);
+    check_hdr("V31 HDR saturated colour table that clips to a wider space", &src, &with_lut, &s, &req, true);
     // a profile made for SDR only: the photo's darkening vignette darkens the range up to SDR white and keeps the
     // headroom above it (`VIG_KEEP`), in each style
     // (a look that changes the photo, at Amount 100: an empty one, or one at 0 %, isn't in the render at all, and being

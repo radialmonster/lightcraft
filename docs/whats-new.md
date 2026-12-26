@@ -19,6 +19,13 @@
   exported metadata. Copies already in the library are unchanged: remove the keywords there if a copy has them.
 - If the catalog's keywords or captions could not be read at all, a new copy still takes them from its original.
 
+### Wide colour tables keep vivid colours in HDR (process 38)
+- In an HDR render, a profile's colour table made for a wider gamut than the output (Rec. 2020 or ProPhoto in an sRGB
+  render, say) now sees vivid colours as they are, before they are fitted into the output, instead of after (#6077).
+  Such a table's look on saturated greens, blues and reds now follows the table. SDR renders and `.cube` profiles are
+  unchanged. This is rendering process 38: photos you already edited keep their look until you choose Photo ▸
+  Update to Current Process.
+
 ### Blacks moves raw shadows in even steps (process 31)
 - Global Blacks darkens or lifts the shadows of a raw photo in more even steps, with or without a camera look or an
   imported camera profile, and the black point moves from the first small step (#1371). ProRAW photos keep their own

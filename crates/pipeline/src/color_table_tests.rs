@@ -688,3 +688,58 @@ fn curve_samples_and_colour_probes_never_bake_the_table() {
         assert_eq!(color_table::computing::count() - before, 1);
     });
 }
+
+/// The middle pixel of a flat photo of linear Rec. 2020 colour `c`, rendered in HDR into `space` (linear, values above
+/// SDR white kept) on `process` with `id` as its profile at 100 %, and the render's peak.
+fn render_hdr_colour(id: &str, c: [f32; 3], space: OutputSpace, process: lightcraft_develop::Process) -> ([f64; 3], f32) {
+    let mut s = DevelopSettings { process: process.version(), ..DevelopSettings::default() };
+    s.profile.id = id.into();
+    s.hdr.enabled = true;
+    s.hdr.max_ev = 2.0;
+    let mut req = RenderRequest::fit(16, 8);
+    req.depth = OutputDepth::F32Hdr;
+    req.space = space;
+    let src = Arc::new(Rgb32f::from_fn(16, 8, |_, _| c));
+    let r = crate::render(&src, &info(), &s, &req);
+    let Some(DeepSamples::F32(v)) = r.deep.map(|d| d.samples) else { panic!("no float render") };
+    let i = (4 * 16 + 8) * 3;
+    ([v[i], v[i + 1], v[i + 2]].map(f64::from), s.hdr.peak())
+}
+
+/// In HDR a colour table that clips to a space wider than the output's sees the colour as it is, outside the output's
+/// gamut too, and the output's gamut map comes after it (from process V38, issue #6077): a table that mutes colour
+/// brings a green the output can't hold back from where the gamut map would have folded it. Before, the colour was
+/// mapped into the output first, and the table muted the folded colour instead. Earlier processes and SDR renders keep
+/// that order.
+#[test]
+fn in_hdr_a_clipping_table_wider_than_the_output_sees_the_colour_before_the_gamut_map() {
+    use lightcraft_develop::Process;
+    let mute = |c: [f64; 3]| {
+        let m = (c[0] + c[1] + c[2]) / 3.0;
+        c.map(|v| m + (v - m) * 0.6)
+    };
+    // Rec. 2020 primaries, sRGB curve, clip
+    let t = color_table::decode(&table(33, mute, (4, 1, 0, 0.0, 2.0))).unwrap();
+    let id = "lut:test-table-hdr-wide-clip";
+    let green = [0.06f32, 0.45, 0.05];
+    // the colour the table should see: the render without a table, in a space that holds it, as linear sRGB
+    let (in2020, peak) = render_hdr_colour("lut:test-table-hdr-wide-none", green, OutputSpace::Rec2020, Process::V38);
+    let to_srgb = REC2020.to_space(&SRGB);
+    let lin = to_srgb.apply(in2020);
+    assert!(lin.iter().any(|v| *v < -0.02), "a colour sRGB can't hold: {lin:?}");
+    // the table applied to it directly, then the gamut map into sRGB
+    let into = REC2020.to_space(&t.primaries.space()).mul(&SRGB.to_space(&REC2020));
+    let back = into.inverse().unwrap();
+    let looked = back.apply(t.apply_encoded(into.apply(lin).map(|v| t.transfer.encode(v)), 1.0).map(|v| t.transfer.decode(v)));
+    let luma = OutputSpace::Srgb.luma();
+    let want = crate::finish::gamut_map_to(looked.map(|v| v as f32), luma, peak).0.map(f64::from);
+    with_table(id, &table(33, mute, (4, 1, 0, 0.0, 2.0)), || {
+        let (now, _) = render_hdr_colour(id, green, OutputSpace::Srgb, Process::V38);
+        let (before, _) = render_hdr_colour(id, green, OutputSpace::Srgb, Process::V31);
+        let off = |a: [f64; 3]| enc(a).iter().zip(enc(want)).map(|(x, y)| (x - y).abs()).fold(0.0, f64::max);
+        assert!(off(now) < 0.01, "V38: the table on the colour, then the map: {now:?}, want {want:?}");
+        assert!(off(before) > 4.0 * off(now).max(0.005), "V31 maps first and the table mutes the folded colour: {before:?}");
+        // within the output's range after the table
+        assert!(now.iter().all(|v| (-1e-4..=f64::from(peak) + 1e-4).contains(v)), "{now:?}");
+    });
+}
