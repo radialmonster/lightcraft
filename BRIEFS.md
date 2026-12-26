@@ -79,3 +79,12 @@ Also list any PR body sentence that must change. Report claude/report-6972-r1.
 
 ## review-5769
 Review claude/5769-fix at 92018e7ae (one commit), for #5769; PR text in claude/report-5769. Above all: what a crash or failed save at each point leaves on disk and in the library, two imports in one session, the same Look twice in one batch, undo, and every caller of look_profiles::add. Report claude/report-5769-review.
+
+## review-4609
+Short review of claude/4609-r2 at a43fac40b (one commit, "Part of #4609"); its first review is claude/report-4609-review if it exists, PR text in claude/report-4609-r2. Check that the earlier findings are settled without new ones: the found editor's lifetime, what the web and test fakes do, --watch-bus on hosts with an old flatpak, and that behaviour outside a Flatpak is unchanged. Report claude/report-4609-r2-review.
+
+## review-6852
+Review claude/6852-fix at 3b8c4ccc7 (one commit), for #6852; PR text in claude/report-6852. Above all: is rendering twice the simplest right answer, what it costs on the CPU and GPU (memory and time) for a big HDR export, does the merge leave a step or a hue shift at SDR white, do the profile's amount and a photo without the profile behave, and everything a new process needs under AGENTS.md. A finding needs a concrete case. Report claude/report-6852-review.
+
+## review-6950-6953
+Two separate changes in crates/engine/src/lightroom_catalog.rs: claude/6950-fix at 54ecf7c03 (PR text in claude/report-6950) and claude/6953-fix at ca1dbc975 (claude/report-6953). Review each on its own, then say whether they merge together cleanly in either order and whether their tests pass on the merged tree. One report with a verdict for each: claude/report-6950-review.
