@@ -5012,6 +5012,41 @@ fn an_offline_record_keeps_its_own_profile_over_a_default_preset_made_for_anothe
     assert_eq!(q.meta.camera, "Testmaker Synthetic X2", "{r2}");
     assert_ne!(q.develop.profile.id, restricted.id, "the other order ends on X2, with the record's own profile: {r2}");
     assert!(r2.get("keptOwnProfile").is_some(), "and counts it: {r2}");
+    // (an untouched row with no packet, then an edited row that chooses the record's own profile on camera X2, which
+    // is also the profile a fit of the preset to X2 gives, then a metadata row whose packet names S1: the record keeps
+    // the profile the edited row chose, not the preset's fitted to S1. The edit is in the row's own packet, or in its
+    // settings text with the profile in its packet)
+    let mut chosen = Photo::new(PhotoId(0), lightcraft_catalog::Source::File { path: "/missing/test.ARW".into() }, "test.ARW", "ARW", 20, 10, "t");
+    let own = chosen.camera_defaults().profile;
+    let lc = format!("xmlns:lc=\"{}\"", lightcraft_meta::LC_NS);
+    let x2_camera = format!("{lc} lc:scanCamera=\"Testmaker Synthetic X2\"");
+    for by_text in [false, true] {
+        let mut d = lightcraft_develop::DevelopSettings::default();
+        d.profile = own.clone();
+        if !by_text {
+            d.light.contrast = 20.0;
+        }
+        chosen.develop = Arc::new(d);
+        let packet = crate::sidecar::sidecar_packet(&chosen, &crate::Session::new().catalog);
+        let mut edited = s1.clone();
+        (edited.source_id, edited.uuid) = (9021, "an-edited-row-that-chooses-the-profile".into());
+        edited.image = row(json!({"id_local":9021,"fileFormat":"ARW","fileWidth":20,"fileHeight":10}));
+        edited.xmp = if packet.contains(&lc) {
+            packet.replacen(&lc, &x2_camera, 1)
+        } else {
+            packet.replacen("<rdf:Description rdf:about=\"\"", &format!("<rdf:Description rdf:about=\"\" {x2_camera}"), 1)
+        };
+        assert_ne!(edited.xmp, packet);
+        edited.settings = if by_text { "s = { Contrast2012 = 20 }".into() } else { String::new() };
+        let mut three = data.clone();
+        three.photos[0].xmp = String::new();
+        three.photos.push(edited);
+        three.photos.push(s1.clone());
+        let (p, r) = s1_last(three);
+        assert_eq!(p.meta.camera, "Testmaker Synthetic S1", "by text {by_text}: the last packet names S1: {r}");
+        assert_ne!(p.develop.light.contrast, 0.0, "by text {by_text}: the edited row's edit stays: {r}");
+        assert_eq!(p.develop.profile, own, "by text {by_text}: so does the profile it chose: {r}");
+    }
     for (case, data, last) in
         [("one row", data, 1u64), ("then a row with no packet", both, 9020), ("then a metadata row with the packet", later, 9020)]
     {
