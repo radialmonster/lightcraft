@@ -716,9 +716,10 @@ fn edit_copy_inner(
     // an editor saved over that file, and the content hash the library stored for it went stale. Edit In has just proved
     // that photo is no copy of the render, so the next import is told so (`staleContent`: its stored hash is no proof of
     // a duplicate) and adds the render. Once the render is in the library (added, or a copy reused), each photo in the
-    // library proved so is reloaded from disk, by Reload from Disk itself (`photo.reload`: everything its file says now,
-    // its size, dimensions, content hash and what it reads of the file, for it and the virtual copies that share the
-    // file). When its file can't be read (a variant the editor saved that this version can't decode, or a file still
+    // library proved so that is also this photo's own edit copy (its name and folder) is reloaded from disk, by Reload
+    // from Disk itself (`photo.reload`: everything its file says now, its size, dimensions, content hash and what it
+    // reads of the file, for it and the virtual copies that share the file); any other photo is left as it was, with a
+    // warning. When its file can't be read (a variant the editor saved that this version can't decode, or a file still
     // being written) the reload changes nothing: the photo keeps its record, so Synchronize Folder still flags it as
     // changed, and the failure is a warning beside the render added, not a reason to add nothing. When Edit In fails
     // after all (a later match proves nothing, or there are too many), nothing was reloaded: the catalog and the undo
@@ -765,6 +766,13 @@ fn edit_copy_inner(
             }
             Some(None) if trashed => {
                 Some((file.clone(), "trashed", format!("{file} changed on disk since the library read it, and its photo is in Recently Deleted")))
+            }
+            // Only this photo's own edit copy (in its folder, named as Edit In names it: [`is_edit_copy_name`]) is
+            // reloaded: an editor saved over it. Any other photo that once held these bytes (a delivery copy in another
+            // folder, say) is no business of Edit In: its stored hash still proves nothing about the render, which is
+            // added, but its record is left exactly as it was (Synchronize Folder finds it changed) and a warning says so.
+            Some(None) if !is_edit_copy_name(&name, &dir, &file) => {
+                Some((file.clone(), "changed", format!("{file} changed on disk since the library read it")))
             }
             // (reloaded only once the render is in the library, below: a later match can still end Edit In with an
             // error, which must leave the catalog and the undo history as they were)
@@ -828,7 +836,8 @@ fn edit_copy_inner(
 }
 
 /// Add to `warnings` that Edit In left library photo `stale` (a photo import matched) as it was: `path` changed on disk,
-/// `why` in words and `reason` for a frontend ("unreadable", "trashed", or "changed" in the message of an error).
+/// `why` in words and `reason` for a frontend ("unreadable", "trashed", or "changed": a photo that is not this photo's
+/// edit copy, or one left as it was because Edit In failed).
 fn push_failure(s: &Session, warnings: &mut Vec<Value>, stale: lightcraft_catalog::PhotoId, path: String, reason: &str, why: String) {
     // (named by the photo whose file it is, not by whichever of its virtual copies import matched, nor by a master
     // removed for good: [`file_owner`]; with no owner, by the photo import matched)
@@ -864,8 +873,8 @@ enum Proof {
 }
 
 /// Prove the photo `r` (the import of the render `out`) matched: Edit In reuses (and restores from Recently Deleted)
-/// only a [`Proof::Copy`], and reloads only a [`Proof::Stale`] photo in the library. `name` is the render's file name
-/// and `dir` its folder.
+/// only a [`Proof::Copy`], and reloads only a [`Proof::Stale`] photo in the library that is this photo's edit copy by
+/// its name and folder. `name` is the render's file name and `dir` its folder.
 ///
 /// Only the name proves which photo a copy was made from: in `dir` and named as Edit In names this photo's copy now
 /// (`<name>-Edit…`). Nothing else does. Same bytes don't; neither does a stack with the original (anyone can stack an

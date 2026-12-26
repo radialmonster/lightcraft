@@ -4796,6 +4796,68 @@ fn external_edit_failing_on_a_later_match_never_reloads_the_stale_copy() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// Review of #5593: a photo in another folder (a delivery copy, even one named like the edit copy) once held exactly the
+/// render and the library still stores that content hash, but its file was since replaced by another readable image.
+/// Edit In proves its stored hash stale, so the render is still added, but the photo is not this photo's edit copy (not
+/// in its folder): its record is left exactly as it was, with a warning, and only the real edit copy, changed by an
+/// editor, is reloaded. Before, Edit In ran Reload from Disk on the unrelated photo too and folded that into its undo step.
+#[test]
+fn external_edit_never_reloads_an_unrelated_photo_behind_a_stale_hash() {
+    let dir = temp_dir("extedit-unrelated-stale");
+    let src = dir.join("beach.png");
+    write_png(&src, 9);
+    let delivery = dir.join("delivery");
+    std::fs::create_dir_all(&delivery).unwrap();
+    let unrelated = delivery.join("beach-Edit.tif");
+    std::fs::write(&unrelated, cropped_tiff()).unwrap();
+    let mut s = Session::new().with_fs();
+    s.execute("library.import", &json!({"paths": [src.to_string_lossy()]})).unwrap();
+    let orig = s.active().unwrap();
+    s.execute("library.import", &json!({"paths": [unrelated.to_string_lossy()]})).unwrap();
+    let unrelated_path = unrelated.to_string_lossy().to_string();
+    let u = s.catalog.photos().find(|p| p.source == lightcraft_catalog::Source::File { path: unrelated_path.clone() }).unwrap().id;
+    let first = s.execute("photo.editExternal", &json!({"ids": [orig.0]})).unwrap();
+    let first_path = first["path"].as_str().unwrap().to_string();
+    let first_id = PhotoId(first["id"].as_u64().unwrap());
+    // the delivery photo comes to hold exactly the render, and the library reads it so
+    let render = std::fs::read(&first_path).unwrap();
+    std::fs::write(&unrelated, &render).unwrap();
+    s.execute("photo.reload", &json!({"ids": [u.0]})).unwrap();
+    assert_eq!(s.catalog.photo(u).unwrap().content_hash, s.catalog.photo(first_id).unwrap().content_hash);
+    // then its file is replaced by another readable image, and an editor saves the edit copy at other dimensions
+    let (w, h) = (30usize, 6usize);
+    let data: Vec<[u8; 4]> = (0..w * h).map(|i| [(i % w * 7) as u8, 90, (i / w * 31) as u8, 255]).collect();
+    let other = lightcraft_codecs::encode_tiff(
+        &lightcraft_codecs::EncodeImage::rgba8(&lightcraft_raster::Rgba8 { width: w, height: h, data }),
+        lightcraft_codecs::TiffCompression::default(),
+        &lightcraft_codecs::EncodeMeta::default(),
+    )
+    .unwrap();
+    std::fs::write(&unrelated, &other).unwrap();
+    std::fs::write(&first_path, cropped_tiff()).unwrap();
+    let unrelated_before = serde_json::to_value(&**s.catalog.photo(u).unwrap()).unwrap();
+    let undo_before = s.undo.len();
+    let again = s.execute("photo.editExternal", &json!({"ids": [orig.0]})).expect("the render is added");
+    assert_eq!(s.undo.len(), undo_before + 1, "Edit In is one undo step");
+    let copy = PhotoId(again["id"].as_u64().unwrap());
+    assert!(copy != first_id && copy != u, "a new copy: {again}");
+    let path = again["path"].as_str().unwrap();
+    assert_eq!(s.catalog.photo(copy).unwrap().source, lightcraft_catalog::Source::File { path: path.to_string() });
+    // the unrelated photo's record and file are left exactly as they were, and a warning names it
+    assert_eq!(serde_json::to_value(&**s.catalog.photo(u).unwrap()).unwrap(), unrelated_before, "the unrelated photo is not reloaded");
+    assert_eq!(std::fs::read(&unrelated).unwrap(), other);
+    let warnings = again["warnings"].as_array().unwrap_or_else(|| panic!("a warning: {again}"));
+    assert!(warnings.iter().any(|w| w["id"] == json!(u.0) && w["path"] == json!(unrelated_path)), "{again}");
+    assert!(warnings.iter().all(|w| w["id"] != json!(first_id.0)), "the edit copy is reloaded, not warned about: {again}");
+    // the edit copy the editor changed is reloaded, as before
+    let changed = s.catalog.photo(first_id).unwrap();
+    assert_eq!((changed.width, changed.height), (20, 10), "the edit copy says what its file holds now");
+    // undo leaves the unrelated photo as it was too
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(serde_json::to_value(&**s.catalog.photo(u).unwrap()).unwrap(), unrelated_before);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// Review of #5593 (r10): the record of an edit copy whose file is gone spells its path another way (`./`, `x/..`) than
 /// the render's. A changed render (another content hash) is never placed at that path, whether the record is in the
 /// library or in Recently Deleted: import would then add a second record for the same file, and the older one would
