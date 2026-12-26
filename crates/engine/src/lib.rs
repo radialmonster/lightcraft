@@ -340,6 +340,8 @@ pub struct UndoEntry {
     /// The step brought in what a photo's file says beside a sidecar that was never read (Locate Missing File):
     /// undoing or redoing it writes no sidecar either ([`Session::skip_auto_write`]).
     pub(crate) leave_sidecars: bool,
+    /// The Find Subject requests the settings it brings back wait for (issues #6866, #6276).
+    pub(crate) subjects: Vec<segment::Waiting>,
 }
 
 /// An undo or redo step's label, with what could not be done about its files.
@@ -1509,6 +1511,8 @@ impl Session {
             self.end_interaction()?;
         }
         let fwd = op.clone();
+        // (what waits for Find Subject before the step: undoing it brings that back)
+        let subjects = self.waiting_subjects();
         let (inv, failure) = match self.apply_through(op, Catalog::apply_new, invalidate_reads, preserve_faces.as_deref()) {
             Ok(inv) => (inv, None),
             Err(EngineError::Catalog(CatalogError::PartlyApplied { cause, remaining })) => {
@@ -1532,6 +1536,7 @@ impl Session {
             sort: None,
             preserve_faces,
             leave_sidecars: false,
+            subjects,
         });
         self.commits = self.commits.wrapping_add(1);
         if self.undo.len() > UNDO_LIMIT {
@@ -1916,6 +1921,7 @@ impl Session {
         let Some(stem_shares) = self.merged_stem_shares(&rename::RealFs, &folded) else { return };
         let tail = self.undo.split_off(self.undo.len() - n);
         let (kept, folded): (Vec<_>, Vec<_>) = tail.into_iter().partition(apart);
+        let subjects = folded.first().map(|e| e.subjects.clone()).unwrap_or_default();
         let ops = folded.into_iter().rev().map(|e| e.op).collect();
         let merged = UndoEntry {
             label: label.to_string(),
@@ -1929,6 +1935,7 @@ impl Session {
             sort: None,
             preserve_faces: None,
             leave_sidecars,
+            subjects,
         };
         if below {
             self.undo.extend(kept);
@@ -2189,6 +2196,7 @@ impl Session {
     pub(crate) fn undo_step_with(&mut self, fs: &dyn rename::MoveFs) -> Result<String> {
         self.refuse_while_trashing("edit.undo")?;
         let mut e = self.undo.pop().ok_or_else(|| EngineError::Other("nothing to undo".into()))?;
+        let held = self.waiting_subjects();
         let album_order = self.album_removal_order(&e.op);
         let redo = match self.apply_with_files(&mut e, fs) {
             Ok(r) => r,
@@ -2207,7 +2215,7 @@ impl Session {
         let sort = self.put_back_sort(e.sort);
         self.show_undone(&e.op);
         self.reconcile_view();
-        self.forget_stale_subject_requests();
+        self.reconnect_subject_requests(std::mem::take(&mut e.subjects));
         // (consumed when the command ends: a call outside one must not hold back a later command's write)
         self.skip_auto_write |= e.leave_sidecars && self.depth > 0;
         self.pending_log.push(e.op);
@@ -2223,6 +2231,7 @@ impl Session {
             sort,
             preserve_faces: e.preserve_faces.clone(),
             leave_sidecars: e.leave_sidecars,
+            subjects: held,
         });
         Ok(noted(e.label, note))
     }
@@ -2258,6 +2267,7 @@ impl Session {
             sort: None,
             preserve_faces: e.preserve_faces.clone(),
             leave_sidecars: e.leave_sidecars,
+            subjects: Vec::new(),
         })
     }
 
@@ -2317,6 +2327,7 @@ impl Session {
 
     fn redo_checked_step(&mut self, fs: &dyn rename::MoveFs) -> Result<String> {
         let mut e = self.redo.pop().ok_or_else(|| EngineError::Other("nothing to redo".into()))?;
+        let held = self.waiting_subjects();
         match e.label.as_str() {
             cmd::missing::RELINK_LABEL => e.op = cmd::missing::redo_relink(&self.catalog, e.op),
             cmd::missing::FIND_LABEL => cmd::missing::redo_find(&self.catalog, &mut e.op),
@@ -2349,7 +2360,7 @@ impl Session {
         self.follow_edit_in_interaction(&e.op);
         self.show_undone(&e.op);
         self.reconcile_view();
-        self.forget_stale_subject_requests();
+        self.reconnect_subject_requests(std::mem::take(&mut e.subjects));
         // (consumed when the command ends: a call outside one must not hold back a later command's write)
         self.skip_auto_write |= e.leave_sidecars && self.depth > 0;
         self.pending_log.push(e.op);
@@ -2365,6 +2376,7 @@ impl Session {
             sort,
             preserve_faces: e.preserve_faces.clone(),
             leave_sidecars: e.leave_sidecars,
+            subjects: held,
         });
         Ok(noted(e.label, note))
     }

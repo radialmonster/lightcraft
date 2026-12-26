@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Undo and Redo keep up with Subject and Background masks
+- Undoing past a Subject or Background mask whose search failed no longer brings back an empty mask that waits for
+  nothing (#6866). A mask undone while its subject was being found, then redone, still gets its selection (#6276).
+- Filling the mask with the subject found is no longer an undo step of its own: Undo takes the mask away.
+
 ### Move Files to Trash in the app
 - On macOS and other Unix systems, choose **Photo ▸ Move Files to Trash…** or use a photo's grid menu. The app asks
   first, then moves the files and their unshared XMP sidecars in the background. ✕ on the activity row stops after

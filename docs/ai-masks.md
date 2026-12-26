@@ -26,8 +26,11 @@ In the Masking panel (M):
   Object waiting for that selection and becomes a Describe selection of `person, animal` (shown as
   Subject); the selection is stored with the mask. **Background** is the same selection as one
   inverted component, so its edge is the subject's. Both also work as Add / Subtract / Intersect
-  components, and `mask.add` reports `{pending, subject: "camera" | "photo"}`. Adding the mask and
-  filling it are two undo steps, as with Find Subject. Without the model they keep the legacy
+  components, and `mask.add` reports `{pending, subject: "camera" | "photo"}`. Adding the mask is
+  one undo step: the selection fills it when it is found, as with Find Subject, in that step and
+  in the undo and redo steps that bring the waiting mask back, so Undo and Redo never return a mask
+  that waits for nothing. When nothing is found or the search fails, the mask (or component) goes
+  from those steps as well. Without the model they keep the legacy
   estimate (the photo's person mattes when present, else the saliency heuristic): `mask.add` /
   `mask.addComponent` report `legacySubject: true`, and the app says so once per session, as for
   Sky. Saved Subject and Background masks keep their legacy rendering.
