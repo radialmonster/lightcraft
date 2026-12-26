@@ -2149,11 +2149,28 @@ fn prepare(cx: &mut Cx<'_>, lin: &Buf, plan: &Plan<'_>, req: &RenderRequest, pla
             }
         },
     };
+    let weighted = local::chroma_weighted(&plan.settings);
     let chroma = sig.chroma.map(|sg| {
-        plane_at(&mut planes.chroma, sg.to_bits(), || {
-            let ch = cx.gpu.buffer(n * 3);
-            map(cx, "chroma_k", n, &[], [Some(lin), None, None], &ch);
-            gaussian(cx, &ch, w, h, 3, sg)
+        plane_at(&mut planes.chroma, local::chroma_key(sg, weighted), || {
+            if weighted {
+                // (`local::chroma_plane`: process V32)
+                let y = cx.gpu.buffer(n);
+                map(cx, "lum_pos_k", n, &[], [Some(lin), None, None], &y);
+                let around = gaussian(cx, &y, w, h, 1, local::chroma_luma_sigma(sg));
+                // (the weighted chromaticity and its weight apart: the box blur takes at most three channels)
+                let q = cx.gpu.buffer(n * 3);
+                map(cx, "chroma_weigh_k", n, &[], [Some(lin), Some(&around), None], &q);
+                let wt = cx.gpu.buffer(n);
+                map(cx, "chroma_weight_k", n, &[], [Some(lin), Some(&around), None], &wt);
+                let (q, wt) = (gaussian(cx, &q, w, h, 3, sg), gaussian(cx, &wt, w, h, 1, sg));
+                let ch = cx.gpu.buffer(n * 3);
+                map(cx, "chroma_unweigh_k", n, &[], [Some(&q), Some(&wt), None], &ch);
+                ch
+            } else {
+                let ch = cx.gpu.buffer(n * 3);
+                map(cx, "chroma_k", n, &[], [Some(lin), None, None], &ch);
+                gaussian(cx, &ch, w, h, 3, sg)
+            }
         })
     });
     Prep { log_l, base, clarity, texture, sharpen, dark, chroma, air }

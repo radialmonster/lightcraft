@@ -922,6 +922,16 @@ fn cases() -> Vec<(&'static str, Edit)> {
                 m(linear, L { noise: -60.0, moire: -40.0, ..Default::default() }),
             ];
         }),
+        // V31 blurs every pixel's chromaticity alike, V32 weighs it by its luminance (#2866)
+        ("masks (local noise, moiré, process V31)", |s| {
+            s.process = Process::V31.version();
+            let radial = MaskShape::Radial { center: Point::new(0.4, 0.6), rx: 0.3, ry: 0.25, angle: 0.0, feather: 50.0, invert: false };
+            s.masks = vec![Mask {
+                components: vec![MaskComponent { name: None, op: MaskOp::Add, invert: false, shape: radial }],
+                adjust: lightcraft_develop::LocalAdjustments { noise: 80.0, moire: 60.0, ..Default::default() },
+                ..Default::default()
+            }];
+        }),
         // local grain: the global grain, a radial mask adding to it and a linear one grain-only (crystals, then V6's value noise)
         ("masks (local grain)", local_grain),
         ("masks (local grain, process V6)", |s| {
