@@ -228,11 +228,43 @@ pub fn may_close(app: &mut LightcraftApp) -> bool {
     if crate::trash_run::defer_quit(app) {
         return false;
     }
+    match save_for_close(app) {
+        Ok(()) => true,
+        Err(unsaved) => {
+            app.quit_prompt = Some(QuitPrompt::Unsaved(unsaved_message(unsaved.count, &unsaved.error)));
+            false
+        }
+    }
+}
+
+/// Changes applied in memory that the app could not write to disk as it closed
+/// ([`save_for_close`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unsaved {
+    /// How many changes ([`lightcraft_engine::Session::unsaved`]'s count).
+    pub count: usize,
+    /// Why they could not be written.
+    pub error: String,
+}
+
+impl Unsaved {
+    /// The changes and why, for a message that cannot ask what to do.
+    pub fn message(&self) -> String {
+        let s = crate::i18n::plural_s(self.count);
+        crate::i18n::tr_format!("{n} change{} couldn't be written to disk: {e}", s, n = self.count, e = self.error)
+    }
+}
+
+/// The close's save, the one rule for every way the app closes (the close button, Quit, and a
+/// window closed because its GPU device was lost, issue #6901): what the catalog log's thread was
+/// handed is written, and what it could not take is retried, the log first, then a snapshot of
+/// everything in memory. `Err`: changes that are still only in memory.
+pub fn save_for_close(app: &mut LightcraftApp) -> Result<(), Unsaved> {
     // what the catalog log's thread was handed is written first, and what it holds read now: a
     // change it accepted but hasn't written yet must not pass for saved (review of #3557)
     let flushed = app.session.flush_log();
     if flushed.is_ok() && app.session.unsaved().is_none() {
-        return true;
+        return Ok(());
     }
     let _ = app.session.persist();
     // a snapshot of everything in memory saves what the log couldn't take
@@ -244,18 +276,12 @@ pub fn may_close(app: &mut LightcraftApp) -> bool {
         }
     }
     match (app.session.unsaved(), flushed, closed) {
-        (None, Ok(()), _) | (None, _, Ok(())) => true,
-        (Some((n, e)), _, _) => {
-            app.quit_prompt = Some(QuitPrompt::Unsaved(unsaved_message(n, e)));
-            false
-        }
+        (None, Ok(()), _) | (None, _, Ok(())) => Ok(()),
+        (Some((n, e)), _, _) => Err(Unsaved { count: n, error: e.to_string() }),
         // the snapshot landed; only the log's reset after it failed
-        (None, Err(_), Err(_)) if app.session.snapshot_holds_everything() => true,
+        (None, Err(_), Err(_)) if app.session.snapshot_holds_everything() => Ok(()),
         // the log's thread didn't finish and the snapshot failed: changes may be lost
-        (None, Err(_), Err(e)) => {
-            app.quit_prompt = Some(QuitPrompt::Unsaved(unsaved_message(1, &e.to_string())));
-            false
-        }
+        (None, Err(_), Err(e)) => Err(Unsaved { count: 1, error: e.to_string() }),
     }
 }
 

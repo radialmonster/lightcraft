@@ -244,12 +244,17 @@ lost device. egui-wgpu does not panic then: it logs "Dropped frame with error: V
 LightCraft now watches the window's own device (`window_gpu::WindowWatch`; the app owns the device's lost
 callback and passes the loss on to egui-wgpu and the photo renderer) and closes the window when it is lost,
 saving text being typed (as the close button does: a value the app refuses is named in the log, not kept),
-the library and the settings as on any quit. Lost before the first frame was presented, that is a failed
-start: the next start is relaunched at once and tries that renderer last. A loss heard on another thread
-once the first frame went to the painter is a loss while running. Lost later, it is the GPU loss above.
+then the library by the close's own rule (`notices::save_for_close`: the log, then a snapshot, retried), and
+the settings as on any quit. Lost before the first frame was presented, that is a failed start: the next
+start is relaunched at once and tries that renderer last. Until the first frame's last pass is built and
+handed to the painter, a loss on any thread is a failed start; after that, one heard on another thread is a
+loss while running. Lost later, it is the GPU loss above.
 One rule decides what follows, on every platform (`window_gpu::after_loss`): a quit asked for (Finder, or
-Quit in the menu bar) ends quietly; a loss within two minutes of a GPU-loss restart starts nothing again,
-not even the next renderer, and shows the message; Finder opens the window had taken go to the retry. A
+Quit in the menu bar, read even when the window never ran it) ends quietly; changes the close could not
+write to disk start nothing (a new copy would open the library without them), and the message names them;
+a loss within two minutes of a GPU-loss restart starts nothing again, not even the next renderer, and shows
+the message; launch files held for the library chooser keep the restart from starting until their import
+has finished; Finder opens the window had taken go to the retry. A
 renderer chosen after such a failed start is remembered like any other, even when the memory was short
 only for a moment: `LIGHTCRAFT_GPU_BACKEND=dx12` (or `vulkan`, `gl`) picks one by hand.
 

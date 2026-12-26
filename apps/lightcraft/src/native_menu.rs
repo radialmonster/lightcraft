@@ -19,7 +19,6 @@
 //! and About included), and only Quit stays available for the host's existing confirmation.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::mpsc::{Receiver, channel};
 
 use lightcraft_ui_egui::LightcraftApp;
 use lightcraft_ui_egui::menubar::{
@@ -29,6 +28,7 @@ use muda::accelerator::{Accelerator, Code, Modifiers};
 use muda::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 use serde_json::Value;
 
+use crate::menu_queue::{MenuQueue, QUIT, QuitIntent};
 use crate::panel_menu::Bar;
 
 /// Resolve a submenu's display label and escape literal ampersands for muda.
@@ -36,7 +36,6 @@ fn native_submenu_title(id: Option<&str>, label: &str) -> String {
     display_submenu_label(id, label).replace('&', "&&")
 }
 
-const QUIT: &str = "app.quit";
 /// Settings… (the app menu on macOS; Edit elsewhere).
 const SETTINGS: &str = "app.settings";
 const SETTINGS_KEY: &str = "Cmd+,";
@@ -256,7 +255,8 @@ pub struct NativeMenu {
     /// such as Hide ⌘H, Close Window ⌘W and Minimize ⌘M, are muda predefined items whose key
     /// cannot be changed or swapped.)
     app_items: Vec<Item>,
-    rx: Receiver<String>,
+    /// What was chosen; a Quit in it is counted where the host sees it too ([`QuitIntent`]).
+    queue: MenuQueue,
     /// Structure of the installed menu (ids, kinds, submenu names); a change rebuilds it.
     structure: String,
     text_focus: bool,
@@ -436,19 +436,20 @@ fn native_rows<'a>(nodes: &'a [MenuNode], ids: &mut RowIds, out: &mut Vec<(Strin
 
 impl NativeMenu {
     /// Build the menu bar and install it as the application menu (main thread, after launch).
-    pub fn install(app: &mut LightcraftApp, ctx: &egui::Context) -> NativeMenu {
-        let (tx, rx) = channel::<String>();
+    /// `quit` counts the Quits chosen and not read yet, for the host (issue #6901).
+    pub fn install(app: &mut LightcraftApp, ctx: &egui::Context, quit: QuitIntent) -> NativeMenu {
+        let (sender, queue) = crate::menu_queue::channel(quit);
         let repaint = ctx.clone();
         // muda now takes the handler as `Arc<dyn Fn(MenuEvent) + Send + Sync>`.
         MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |e: MenuEvent| {
-            let _ = tx.send(e.id.0);
+            sender.send(e.id.0);
             repaint.request_repaint();
         })));
         let mut m = NativeMenu {
             menu: Menu::new(),
             items: HashMap::new(),
             app_items: Vec::new(),
-            rx,
+            queue,
             structure: String::new(),
             text_focus: false,
             capturing: false,
@@ -613,16 +614,6 @@ impl NativeMenu {
         app.native_shortcuts.insert(SETTINGS_KEY.to_string());
     }
 
-    /// The window is closing on a lost GPU device and runs no more menu commands (issue #6901):
-    /// empty the queue, and say whether Quit was chosen. The other commands are dropped.
-    pub fn take_quit(&mut self) -> bool {
-        let mut quit = false;
-        while let Ok(key) = self.rx.try_recv() {
-            quit |= key == QUIT;
-        }
-        quit
-    }
-
     /// Per frame: run chosen items, then sync labels / enabled / checked and the text-focus
     /// accelerators with the app state. Returns whether Quit was chosen: the caller saves
     /// everything and exits the process itself (closing the viewport while AppKit terminates the
@@ -630,7 +621,7 @@ impl NativeMenu {
     pub fn update(&mut self, app: &mut LightcraftApp, ctx: &egui::Context) -> bool {
         lightcraft_ui_egui::i18n::set_language(app.ui.language);
         let mut quit = false;
-        while let Ok(key) = self.rx.try_recv() {
+        while let Some(key) = self.queue.next() {
             // Resolve the native id to its command, then let the shared policy decide. Native menu
             // events never reach `shortcuts::handle`, so this is the one guard for AppKit's
             // accelerators and clicks: while the blocking library window or a quit/settings notice
