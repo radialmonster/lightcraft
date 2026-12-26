@@ -167,3 +167,11 @@ Pull request #5582, second step. Exception to the header: new branch claude/5582
 1. Finding 1: the Grain Size / Roughness gate in crates/ui-egui/src/panels/edit.rs uses Mask::selects like the render; a UI test with a whole-frame inverted mask without components, run reverted. Then search every crate and app for other `components.is_empty()` (or equivalent) gates that decide whether a mask applies, and settle each; list them in the report.
 2. The memory nit: allocate the line-coverage plane on the CPU only when the brush has a line of more than one piece (a single accumulating stroke needs none), and reuse one cleared buffer in the GPU Auto Mask path. Pixels unchanged: the existing engine test and the GPU parity cases must pass. If this turns out larger than a small change, leave it out and say so.
 Report: the three reply lines of report-5582-d1 (true for the final state), one REVIEW line for the whole step, and the PR body sentence worded as the review's nit gives it.
+
+## 7034-d2
+Pull request #7034, second step. Exception to the header: new branch claude/7034-d2 = claude/7034-d1 (e99361d43) plus ONE commit; report claude/report-7034-d2. Read claude/report-7034-d1-review first; do:
+1. Finding 1 as it gives it: on leaving Detail, Region and RegionBefore are retired like the loupe (map entry, workers' stages, queued jobs). Only when the zoomed windows are really gone: check that no view outside Detail keeps showing or requesting them. A native test with a queued window edit (weak reference to the real cache, no window render in the grid) and the worker test with a Region view, each run reverted.
+2. Nit 1: forget_all tells the workers which views it cleared. Test it with the existing test offload.
+3. Nit 2: skip drop_queued for a Main job that is running, not queued. Nit 3: make the doc comment true for a draft running with the final render queued.
+Look at the review's follow-up on Scopes, HdrHistogram and CurveHistogram: if their panels can't show outside Detail, retire them the same way; if they can, leave them and say so in the report.
+Report: one REVIEW line for both commits together, and the PR body's paragraphs worded for the final state (what is freed, what is kept, native and browser).
