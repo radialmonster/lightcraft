@@ -249,9 +249,9 @@ start: the next start is relaunched at once and tries that renderer last. A loss
 once the first frame went to the painter is a loss while running. Lost later, it is the GPU loss above.
 One rule decides what follows, on every platform (`window_gpu::after_loss`): a quit asked for (Finder, or
 Quit in the menu bar) ends quietly; a loss within two minutes of a GPU-loss restart starts nothing again,
-not even the next renderer, and shows the message; Finder opens the window had taken go to the retry. A renderer chosen after such a failed start is remembered like any other,
-even when the memory was short only for a moment: `LIGHTCRAFT_GPU_BACKEND=dx12` (or `vulkan`, `gl`) picks
-one by hand.
+not even the next renderer, and shows the message; Finder opens the window had taken go to the retry. A
+renderer chosen after such a failed start is remembered like any other, even when the memory was short
+only for a moment: `LIGHTCRAFT_GPU_BACKEND=dx12` (or `vulkan`, `gl`) picks one by hand.
 
 **The whole Mac freezes or restarts while photos render (macOS, older AMD cards; issues #5813, #5951).**
 On Radeon cards driven by `AMDRadeonX4000` (a MacBook Pro with a Radeon Pro 4xx/5xx or R9 M-series,
