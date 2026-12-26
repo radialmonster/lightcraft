@@ -176,3 +176,12 @@ Two separate film changes. (a) Short review of claude/6188-r2 at 7b9d8e00d, for 
 
 ## review-6262
 Review claude/6262-fix at ea846b3d3 (one commit), for #6262; PR text in claude/report-6262. Above all: photos that rendered fine before stay byte-identical, the search for the fade always ends in a sane curve (monotone, no plateau), very dark or very short embedded-JPEG curves, the version bumps under AGENTS.md. Report claude/report-6262-review.
+
+## 5638-r2
+claude/5638-fix (10d3ff96c) got a review: REPORT.md on claude/report-5638-review. New branch claude/5638-r2, ONE commit on current upstream/main, settling it: dark noisy pupils must be corrected at least as well as on main (use the reviewer's table as a test, or a cheaper relation from it), a red at noise level must not count, colours outside the gamut are not noise, and the render cache version goes up. If the noise-floor way grows large, look for a smaller rule that passes both; if none does, stop and report the trade-off with numbers. Correct the PR text and docs. Report claude/report-5638-r2, `Fixes #5638`.
+
+## review-5116
+Review claude/5116-fix at 30d4219be (one commit), for #5116; PR text in claude/report-5116. Above all: every reader of Catalog.photos (order, ranges, lookups in hot loops: measure a few against main at 100k photos), saved files read by an older version, memory, ids with large gaps, and whether the map is more code than the problem deserves. Report claude/report-5116-review.
+
+## review-5354
+Review claude/5354-fix at 146085179 (one commit), for #5354; PR text in claude/report-5354. Report claude/report-5354-review.
