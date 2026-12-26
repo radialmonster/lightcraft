@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Tab to the photos and move between them with the arrows
+- The grid's photos are one Tab stop: Tab enters them on the active photo and the next Tab leaves them. There, and
+  on the photo in Detail, the arrows, Home, End, Page Up and Page Down move between photos as they do when nothing
+  has the keyboard focus, and the rating, flag and label keys act on the photo with the focus. In the grid the focus
+  moves with the active photo, so a screen reader reads the photo you moved to; in Detail the new photo is announced.
+  Before, these keys did nothing there (#5713).
+- The photo in Detail shows a focus ring while it has the keyboard focus.
+- Shift+Tab from a focused photo moves the focus back to the control before it. With nothing focused (after a click on
+  a photo, for example) Shift+Tab still hides all the panels.
+
 ### Import from cameras that don't show up as a drive (Windows)
 - Cameras and phones that connect over USB without appearing as a drive (they talk PTP or MTP: a Fujifilm X100T,
   a Leica M11, most phones) are listed in File ▸ Import from Device next to memory cards (issue #1005). Choosing
