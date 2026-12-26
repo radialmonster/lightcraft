@@ -1,4 +1,4 @@
-IMPORTANT: runs wait a long time for a machine. Your first message says when your task FIRED (UTC). Your row is the LAST row below for your slot letter whose time is BEFORE your fire time, not the newest row of your slot. Rows: time, slot, role file (FIX.md or REVIEW.md), section of BRIEFS.md.
+IMPORTANT: runs wait a long time for a machine. Your first message says when your task FIRED (UTC). Your row is the LAST row below for your slot letter whose time is BEFORE your fire time, not the newest row of your slot. Compare to the second; if your fire time shows no seconds, take the last row of an EARLIER minute. Rows: time, slot, role file (FIX.md or REVIEW.md), section of BRIEFS.md.
 Before starting, check `git ls-remote origin "refs/heads/claude/report-*"`: if the report branch your section names exists already, stop at once.
 
 2026-12-26T06:50:00 C FIX 6992-r1
@@ -120,3 +120,8 @@ Before starting, check `git ls-remote origin "refs/heads/claude/report-*"`: if t
 2026-12-26T17:51:17 E FIX 7012-d1
 2026-12-26T17:51:40 A FIX 6963-6965-d1
 2026-12-26T18:15:14 B REVIEW review-6980-d1
+2026-12-26T18:20:53 A FIX 7025-d1
+2026-12-26T18:20:53 B FIX 6997-d1
+2026-12-26T18:20:53 C FIX 6942-d1
+2026-12-26T18:20:53 D FIX 6934-d1
+2026-12-26T18:20:53 E FIX 5558-d1
