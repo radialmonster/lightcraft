@@ -20,5 +20,5 @@ One commit on upstream/main fd02a656a. Earlier review: claude/report-5638-review
 - Report's own follow-ups (detect_in without a floor, pet branch on negative luminance) are fair and out of scope.
 
 ## Checks
-Run: cargo fmt --all --check on the branch (clean). cargo test -p lightcraft-pipeline --lib red at RUST_TEST_THREADS=2 was started; see the line below for its outcome.
+Run: cargo fmt --all --check on the branch (clean). cargo test -p lightcraft-pipeline --lib red at RUST_TEST_THREADS=2: 44 passed, 0 failed (includes both new tests_signed_retouch tests and redeye unit tests).
 Not run (time box, no full suites asked): clippy, gpu equivalence on llvmpipe, revert-and-rerun of the new tests, wasm check, engine tests.
