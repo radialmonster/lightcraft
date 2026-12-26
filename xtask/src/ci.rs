@@ -372,12 +372,9 @@ pub(crate) fn cmd_ci(args: &[&str]) -> Result<(), String> {
                     c.env("LIGHTCRAFT_GPU_BACKEND", &backend).env(ci_report::SKIP_LOG_ENV, ci_report::skip_log(&root, &step));
                     let t = std::time::Instant::now();
                     let ok = run(c, &format!("LIGHTCRAFT_GPU_BACKEND={backend} {what}")).is_ok();
-                    hardware_runs.borrow_mut().push(serde_json::json!({
-                        "backend": backend,
-                        "adapter": adapter,
-                        "status": if ok { "ok" } else { "fail" },
-                        "seconds": t.elapsed().as_secs_f64(),
-                    }));
+                    // tests that didn't get the device skip and pass: the run's own skips decide `ok` (#4451)
+                    let skips = std::fs::read_to_string(ci_report::skip_log(&root, &step)).unwrap_or_default();
+                    hardware_runs.borrow_mut().push(ci_report::hardware_entry(&backend, &adapter, ok, &skips, &root, t.elapsed().as_secs_f64()));
                     if !ok {
                         failed.push(backend);
                     }
