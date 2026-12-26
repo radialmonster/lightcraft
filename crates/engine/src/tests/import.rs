@@ -7705,13 +7705,21 @@ fn a_bare_auto_sidecar_is_read_on_the_profile_of_a_preset_without_white_balance(
     }
 }
 
-/// A library photo's file named another way (`dir/./a.png`) is never imported anyway: an Add makes
-/// no second record of it, and a Move leaves the photo's file and its sidecar where they are.
+/// A library photo's file named another way (`dir/./a.png`, a link) is never imported anyway: an Add
+/// makes no second record of it, and a Move leaves the photo's file and its sidecar where they are.
+/// Also when the file was replaced with the bytes of another library photo before the library read it
+/// again: the content its record names is stale, and the file's new content names that other photo.
 #[test]
 fn import_anyway_never_takes_a_library_file_under_another_spelling() {
-    for mode in ["add", "move"] {
-        let src = temp_dir(&format!("dup-anyway-alias-{mode}"));
-        let dest = temp_dir(&format!("dup-anyway-alias-dest-{mode}"));
+    let mut cases = vec![("add", "dot", false), ("move", "dot", false), ("add", "dot", true), ("move", "dot", true)];
+    if cfg!(unix) {
+        cases.extend([("add", "link", true), ("move", "link", true)]);
+    }
+    for (mode, spelling, replaced) in cases {
+        let case = format!("{mode}-{spelling}-{replaced}");
+        let src = temp_dir(&format!("dup-anyway-alias-{case}"));
+        let dest = temp_dir(&format!("dup-anyway-alias-dest-{case}"));
+        let links = temp_dir(&format!("dup-anyway-alias-links-{case}"));
         write_png(&src.join("a.png"), 1);
         std::fs::write(
             src.join("a.xmp"),
@@ -7720,17 +7728,36 @@ fn import_anyway_never_takes_a_library_file_under_another_spelling() {
         )
         .unwrap();
         let mut s = Session::new().with_fs();
-        s.execute("library.import", &json!({"paths": [src.join("a.png").to_string_lossy()]})).unwrap();
-        let alias = format!("{}/./a.png", src.to_string_lossy());
+        let r = s.execute("library.import", &json!({"paths": [src.join("a.png").to_string_lossy()]})).unwrap();
+        let x = r["imported"][0].as_u64().unwrap();
+        if replaced {
+            // another library photo, then `a.png` replaced with its bytes outside the app
+            write_png(&src.join("b.png"), 7);
+            s.execute("library.import", &json!({"paths": [src.join("b.png").to_string_lossy()]})).unwrap();
+            std::fs::copy(src.join("b.png"), src.join("a.png")).unwrap();
+        }
+        let records = s.catalog.len();
+        let alias = if spelling == "dot" {
+            format!("{}/./a.png", src.to_string_lossy())
+        } else {
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(src.join("a.png"), links.join("fav.png")).unwrap();
+            links.join("fav.png").to_string_lossy().into_owned()
+        };
         let args = json!({"paths": [alias], "importAnyway": [alias], "mode": mode, "destination": dest.to_string_lossy(), "organize": "flat"});
         let r = s.execute("library.import", &args).unwrap();
-        assert_eq!(ids(&r, "imported"), 0, "{mode}: {r}");
-        assert_eq!(r.get("importedAnyway"), None, "{mode}: {r}");
-        assert_eq!(r["duplicates"][0]["reason"], "path", "{mode}: {r}");
-        assert_eq!(s.catalog.len(), 1, "{mode}");
-        assert!(src.join("a.png").is_file() && src.join("a.xmp").is_file(), "{mode}: the photo's file and sidecar stay: {r}");
-        let _ = std::fs::remove_dir_all(&src);
-        let _ = std::fs::remove_dir_all(&dest);
+        assert_eq!(ids(&r, "imported"), 0, "{case}: {r}");
+        assert_eq!(r.get("importedAnyway"), None, "{case}: {r}");
+        assert_eq!(
+            (&r["duplicates"][0]["reason"], &r["duplicates"][0]["existing"]),
+            (&json!("path"), &json!(x)),
+            "{case}: names the photo whose file it is: {r}"
+        );
+        assert_eq!(s.catalog.len(), records, "{case}");
+        assert!(src.join("a.png").is_file() && src.join("a.xmp").is_file(), "{case}: the photo's file and sidecar stay: {r}");
+        for d in [&src, &dest, &links] {
+            let _ = std::fs::remove_dir_all(d);
+        }
     }
 }
 

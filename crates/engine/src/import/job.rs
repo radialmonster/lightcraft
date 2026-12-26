@@ -54,9 +54,13 @@ pub struct ImportJob {
     /// Files to import although their content is known ([`ImportOptions::import_anyway`]), by
     /// [`normalize_import_path`].
     anyway: std::collections::HashSet<String>,
-    /// With [`ImportJob::anyway`] files: the library's files by content (base hash), to tell a file
-    /// the library has under another spelling of its path (`a/./b.jpg`, a link) from a copy.
-    files_by_content: HashMap<String, Vec<(String, PhotoId)>>,
+    /// With [`ImportJob::anyway`] files: the library's files, to tell a file the library has under
+    /// another spelling of its path (`a/./b.jpg`, a link) from a copy, until
+    /// [`ImportJob::same_file_in_library`] first needs them as `anyway_keys`. All of them, whatever
+    /// content their records name: a record's content can be stale (its file replaced since).
+    anyway_records: Vec<(String, PhotoId)>,
+    /// Those files by [`crate::import_move::compare_key`] (made once, for the first file to import anyway).
+    anyway_keys: Option<HashMap<PathBuf, PhotoId>>,
     /// A Move's: the files of the library's records (trashed and browsed ones too), until
     /// [`ImportJob::note_sources_in_use`] first needs them as `record_keys`.
     move_records: Vec<String>,
@@ -352,7 +356,8 @@ impl ImportJob {
             local_sizes: HashMap::new(),
             by_hash: HashMap::new(),
             anyway,
-            files_by_content: HashMap::new(),
+            anyway_records: Vec::new(),
+            anyway_keys: None,
             move_records: Vec::new(),
             record_keys: None,
             file_keys: crate::import_move::FileKeys::default(),
@@ -452,10 +457,8 @@ impl ImportJob {
                 self.by_path.insert(path.clone(), (p.id, p.local, p.content_hash.clone()));
                 if p.local {
                     self.local_sizes.insert(path.clone(), p.file_size);
-                } else if !self.anyway.is_empty()
-                    && let Some(h) = &p.content_hash
-                {
-                    self.files_by_content.entry(crate::sync::base_hash(h).to_string()).or_default().push((path.clone(), p.id));
+                } else if !self.anyway.is_empty() {
+                    self.anyway_records.push((path.clone(), p.id));
                 }
             }
             // (a copy that was only browsed in Local isn't in the library)
@@ -541,15 +544,15 @@ impl ImportJob {
         }
     }
 
-    /// Whether `path` (content `hash`) is imported although its content is known
+    /// Whether `path` is imported although its content is known
     /// ([`ImportOptions::import_anyway`]; noted in `anyway`), or `Err` with the library photo whose
     /// file it is under another spelling of its path: that photo, never a copy of it.
-    fn import_anyway(&self, local: bool, path: &str, hash: Option<&str>, anyway: &mut std::collections::HashSet<String>) -> Result<bool, PhotoId> {
+    fn import_anyway(&mut self, local: bool, path: &str, anyway: &mut std::collections::HashSet<String>) -> Result<bool, PhotoId> {
         let key = normalize_import_path(path);
         if local || !self.anyway.contains(&key) {
             return Ok(false);
         }
-        if let Some(existing) = self.same_file_in_library(path, hash) {
+        if let Some(existing) = self.same_file_in_library(path) {
             return Err(existing);
         }
         anyway.insert(key);
@@ -557,11 +560,20 @@ impl ImportJob {
     }
 
     /// The library photo whose file `path` is (another spelling of its path: `.` or `..` parts, a
-    /// link), among those with the content `hash`: the same file has the same bytes.
-    fn same_file_in_library(&self, path: &str, hash: Option<&str>) -> Option<PhotoId> {
-        let files = self.files_by_content.get(crate::sync::base_hash(hash?))?;
-        let key = crate::import_move::compare_key(Path::new(path));
-        files.iter().find(|(f, _)| crate::import_move::compare_key(Path::new(f)) == key).map(|(_, id)| *id)
+    /// link), told by the file itself and not by content: the content a record names is what its
+    /// file had when it was last read, and the file may have been replaced since.
+    fn same_file_in_library(&mut self, path: &str) -> Option<PhotoId> {
+        let keys = &mut self.file_keys;
+        let records = self.anyway_keys.get_or_insert_with(|| {
+            let mut by_key = HashMap::new();
+            for (path, id) in std::mem::take(&mut self.anyway_records) {
+                if let Some(key) = keys.key(Path::new(&path)) {
+                    by_key.entry(key).or_insert(id);
+                }
+            }
+            by_key
+        });
+        keys.key(Path::new(path)).and_then(|key| records.get(&key).copied())
     }
 
     /// A browsed file this import brings into the library (its size unchanged): a duplicate of a library photo with
@@ -664,7 +676,7 @@ impl ImportJob {
             };
             // (this file's place in the lookups above: files that failed to probe have none)
             let found_sidecar = found.next().flatten();
-            let anyway = match self.import_anyway(opts.local, &path, info.content_hash.as_deref(), &mut out.anyway) {
+            let anyway = match self.import_anyway(opts.local, &path, &mut out.anyway) {
                 Ok(anyway) => anyway,
                 Err(existing) => {
                     self.done.fetch_add(1, Relaxed);
