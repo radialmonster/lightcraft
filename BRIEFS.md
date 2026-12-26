@@ -295,3 +295,11 @@ Pull request #6935, second step. Exception to the header: new branch claude/6935
 3. Finding 3: a `wait: true` change asked over the control channel runs its job on the worker and answers when it ends, if the answer can be given later there as for the other commands; only if it can't, narrow docs/background-tasks.md and the command help.
 4. Nits: undo the folder when check_writable made it and failed; never follow a link in unmake_thumbs_folder; announce "Checking the folders…" as AGENTS.md rule 21 asks. The others stay as they are.
 Report: a reply line for ALL nine threads, worded for the final state (the first one true as the review says), one REVIEW line for all commits together, and the PR body's corrected paragraphs.
+
+## 6997-d2
+Pull request #6997, second step. Exception to the header: new branch claude/6997-d2 = claude/6997-d1 (ceb8463de) plus ONE commit; report claude/report-6997-d2. Read claude/report-6997-d1-review first; do:
+1. Finding 1: the spot basis goes over the web worker's wire (optional, serde default) and into SourceInfo there; a wire round-trip test that the plan keeps what spots_rendered counts, for a File lens the catalog lacks and for a demo photo. Run it reverted.
+2. Finding 2: the render, thumbnail and view keys cover the spot basis when the settings have spots, and ONLY then: photos without spots keep their keys and cached files. Test: SetEmbeddedLens with a File lens changes the key of a photo with spots and not of one without; undo gives the first key back. Run it reverted.
+3. Finding 3: the pin drag belongs to its photo; when the active photo differs, the gesture ends properly (interaction closed, backlog dropped) and nothing moves on the other photo. A UI test, run reverted. Look whether the other gestures in detail/retouch.rs do the same by index; same small fix if so.
+Do NOT change RENDER_CACHE_VERSION: main's 106 isn't on this branch, the merge takes the next free one.
+Report: a reply line for every open thread in threads/6997.md, worded for the final state, including PRRT_kwDOU1ac_M7JK9H1 (the merge takes a number past the one main holds then, noted in the PR body; plus the key change of point 2), one REVIEW line for all commits together, and the PR body's corrected paragraphs.
