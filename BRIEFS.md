@@ -590,3 +590,15 @@ See "PR round" above; PR #7015 (branch claude/7015-c1, report claude/report-7015
 
 ## 6693-r4
 claude/6693-r3 (97ed7213e) got a review: REPORT.md on claude/report-6693-r3-review, NOT CLEAN: the grain level depends on the crop and the zoomed window, and black borders switch the fix off. New branch claude/6693-r4: 97ed7213e plus ONE commit: the level is measured once on the photo in photo coordinates as the review says, windows without signal left out, passed into every frame, window and band, CPU and GPU alike, and its cost bounded and cached. The review's scenes are the tests. Report claude/report-6693-r4 with the PR title and full body. Push what you have by 11:40 UTC and say what is missing.
+
+## review-6852-r3
+Review claude/6852-r3 at fb5bac2af (one commit on upstream/main, process 38); claude/report-6852-r3 (PR text), the review before is claude/report-6852-r2-review. Judge the new merge rule by its numbers and proof, colours included; processes before 38 byte-identical; SDR output unchanged. Report claude/report-6852-r3-review, done by 12:00 UTC.
+
+## 5593-r2
+Two branches, two reports, both small.
+(1) claude/5593-r1 (8809a4a46, PR #5593) got a review: part (a) of REPORT.md on claude/report-5593-6208-review. New branch claude/5593-r2: 8809a4a46 plus ONE commit settling the finding (use the crate's fold_key everywhere names are compared there) and the nits. Report claude/report-5593-r2 with the PR's reply lines (threads/5593.md) and body.
+(2) PR #7009, one new thread (threads/7009.md): in crates/fetch/src/http.rs unanswered_address, only a refusal by the system may skip; bind, address and a queue that never fills must fail the test with a reason. Think of which outcomes a real Windows, macOS or loaded machine gives, so that the test does not become flaky. New branch claude/7009-c3 on the PR head 6c2e71034, one commit. Report claude/report-7009-c3 with the reply line.
+Push both by 11:50 UTC.
+
+## review-7012-c1
+Two reviews, one REPORT.md on claude/report-7012-6852-review, a verdict each. (a) claude/7012-c1 at b0f34eb9b on PR #7012's head eec6242d8; claude/report-7012-c1, threads/7012.md: the lock's critical section (no deadlock, no slow work while holding it, Drop, a failed unlock), file identity on Windows by reading. (b) the section review-6852-r3 above. Push the (a) verdict first as soon as you have it. Done by 12:00 UTC.
