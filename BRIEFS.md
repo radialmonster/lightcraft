@@ -449,3 +449,6 @@ Our open draft PR #6988 has two new threads (threads/6988.md, the two by wanikha
 
 ## 6980-r2
 Our open draft PR #6980 (threads/6980.md, see "PR round"): claude/6980-r1 (5247b539e; reply in claude/report-6980-r1) got a review, NOT CLEAN: REPORT.md on claude/report-6980-r1-review. New branch claude/6980-r2: 5247b539e plus ONE commit settling that finding at its root, and the second thread (a later row whose develop text can't be read must not drop the earlier row's edit). Report claude/report-6980-r2 with replies for both threads and the full PR body.
+
+## pr-6996
+See "PR round" above; PR #6996. One CodeRabbit thread: with a luminance blur that does nothing, black pixels get no weight, so small renders differ from process 31. Keep CPU and GPU on one decision, and test the boundary size on both.
