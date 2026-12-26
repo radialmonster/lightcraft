@@ -548,3 +548,6 @@ Review claude/6693-r3: its last commit 97ed7213e on 3439c9a80, against claude/re
 
 ## 5582-c2
 PR #5582 round (threads/5582.md, see "PR round"). claude/5582-r1 (c685e6148; report-5582-r1) got a review: section (a) of REPORT.md on claude/report-5582-6117-review, one medium finding. New branch claude/5582-c2: c685e6148 plus ONE commit settling it as the review says: one stroke-started Subtract brush, erases in it accumulate, CPU and GPU alike, saved edits unchanged. Its section "How they merge" says what #6117 will build on this later: keep that possible. Report claude/report-5582-c2 with one reply line per thread (still true after your change) and PR body changes.
+
+## review-6977-6988
+Two reviews in one lane, each with its own verdict, both done by 11:20 UTC. (a) claude/6988-c1 at 3b225e90f, one commit on PR #6988's head 90bccfa3b; claude/report-6988-c1, threads/6988.md. (b) claude/6977-r3 at 5f27f88d2 (PR #6977): its last two rounds, i.e. the diff from the PR's head to it; claude/report-6977-r3, claude/report-6977-r2, threads/6977.md. Above all: no profile copy that saved preferences name is ever removed, a caller that treated the error as failure still sees one, the toast says everything once. Report claude/report-6977-6988-review.
