@@ -882,6 +882,7 @@ mod tests {
     fn centre_mask(id: u32, r: f64) -> Mask {
         let mut m = Mask { id, ..Mask::default() };
         m.components.push(MaskComponent {
+            from_stroke: false,
             name: None,
             op: MaskOp::Add,
             invert: false,
@@ -954,7 +955,11 @@ mod tests {
         use crate::{RenderRequest, SourceInfo, StageCache, render, render_cached};
         let src = std::sync::Arc::new(Rgb32f::from_fn(96, 64, |x, y| if (x / 4 + y / 4) % 2 == 0 { [0.6; 3] } else { [0.3; 3] }));
         let shape = MaskShape::LuminanceRange { lo: 0.5, hi: 1.0, lo_feather: 0.1, hi_feather: 0.1 };
-        let range = Mask { id: 7, components: vec![MaskComponent { name: None, op: MaskOp::Add, invert: false, shape }], ..Mask::default() };
+        let range = Mask {
+            id: 7,
+            components: vec![MaskComponent { from_stroke: false, name: None, op: MaskOp::Add, invert: false, shape }],
+            ..Mask::default()
+        };
         let mut focused = on(60.0);
         focused.lens_blur.focus_mask = Some(7);
         focused.lens_blur.transition = 0.0;
@@ -1253,7 +1258,7 @@ mod tests {
         let mut s = on(100.0);
         let mut m = Mask { id: 9, ..Mask::default() };
         let pending = MaskShape::Object { hint: vec![], exclude: vec![], seg: None, detail: vec![], edge: 0.0 };
-        m.components.push(MaskComponent { name: None, op: MaskOp::Add, invert: false, shape: pending });
+        m.components.push(MaskComponent { from_stroke: false, name: None, op: MaskOp::Add, invert: false, shape: pending });
         assert!(awaiting_ai(&m));
         s.masks.push(m);
         s.lens_blur.focus_mask = Some(9);
@@ -1311,6 +1316,7 @@ mod tests {
         // the left half (a linear gradient with a short ramp in the middle)
         let mut m = Mask { id: 2, ..Mask::default() };
         m.components.push(MaskComponent {
+            from_stroke: false,
             name: None,
             op: MaskOp::Add,
             invert: false,
@@ -1353,6 +1359,7 @@ mod tests {
         // the left third selected
         let mut m = Mask { id: 2, ..Mask::default() };
         m.components.push(MaskComponent {
+            from_stroke: false,
             name: None,
             op: MaskOp::Add,
             invert: false,

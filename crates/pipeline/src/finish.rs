@@ -1873,9 +1873,10 @@ mod tests {
         let plain = crate::render(&src, &SourceInfo::default(), &settings, &req);
         use lightcraft_develop::{Mask, MaskComponent, MaskShape};
         let shape = MaskShape::Linear { start: lightcraft_geom::Point::new(0.1, 0.5), end: lightcraft_geom::Point::new(0.9, 0.5) };
-        settings
-            .masks
-            .push(Mask { components: vec![MaskComponent { name: None, op: Default::default(), invert: false, shape }], ..Default::default() });
+        settings.masks.push(Mask {
+            components: vec![MaskComponent { from_stroke: false, name: None, op: Default::default(), invert: false, shape }],
+            ..Default::default()
+        });
         let masked = crate::render(&src, &SourceInfo::default(), &settings, &req);
         assert_eq!(plain.image, masked.image);
         let bits = |deep: Option<crate::DeepImage>| match deep.map(|image| image.samples) {
@@ -1926,9 +1927,10 @@ mod tests {
         settings.detail.sharpen_amount = 65.0;
         let mut masked = settings.clone();
         let shape = MaskShape::Linear { start: Point::new(0.1, 0.5), end: Point::new(0.9, 0.5) };
-        masked
-            .masks
-            .push(Mask { components: vec![MaskComponent { name: None, op: Default::default(), invert: false, shape }], ..Default::default() });
+        masked.masks.push(Mask {
+            components: vec![MaskComponent { from_stroke: false, name: None, op: Default::default(), invert: false, shape }],
+            ..Default::default()
+        });
         // a camera curve with a chroma correction, which takes V28's bound in the tone stage
         let knots = std::array::from_fn(|i| [(i + 1) as f32 / 33.0; 2]);
         let curve = crate::tone::CameraTone::new(knots).unwrap().with_chroma([1.3, 1.2, 1.1, 1.0, 0.9, 0.7, 0.5, 0.4]);
@@ -2063,6 +2065,7 @@ mod tests {
         let plain = crate::render(&src, &SourceInfo::default(), &s, &req).image;
         s.masks.push(Mask {
             components: vec![MaskComponent {
+                from_stroke: false,
                 name: None,
                 op: MaskOp::Add,
                 invert: false,
@@ -2086,6 +2089,7 @@ mod tests {
         (s.wb.mode, s.wb.temp) = (WbMode::Custom, 12000.0);
         s.masks.push(Mask {
             components: vec![MaskComponent {
+                from_stroke: false,
                 name: None,
                 op: MaskOp::Add,
                 invert: false,
@@ -2149,6 +2153,7 @@ mod tests {
             let mut s = DevelopSettings { process: p.version(), ..Default::default() };
             s.masks.push(Mask {
                 components: vec![MaskComponent {
+                    from_stroke: false,
                     name: None,
                     op: MaskOp::Add,
                     invert: false,

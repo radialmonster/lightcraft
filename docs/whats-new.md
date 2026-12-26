@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Brush strokes take effect where they land after other mask shapes
+- Erasing over a gradient, radial or object you added to a mask after its brush now unselects the spot. Before, the
+  erase went into the earlier brush and could only remove that brush's own paint, so nothing changed (#6117).
+- Such a stroke starts a brush of its own after the last shape: a Subtract brush for an erase, an Add brush for
+  paint, shown in the Masking panel's component list. Erases one after another share it, and painting over an erased
+  spot selects it again. A brush you added yourself is painted as before. Existing edits look the same.
+
 ### Move Files to Trash in the app
 - On macOS and other Unix systems, choose **Photo ▸ Move Files to Trash…** or use a photo's grid menu. The app asks
   first, then moves the files and their unshared XMP sidecars in the background. ✕ on the activity row stops after

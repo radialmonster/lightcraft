@@ -160,6 +160,7 @@ fn refine_edges_on_an_enlarged_ai_mask_neither_halos_nor_tightens() {
     let f = frame(n, n);
     let mask = |refine: f64| Mask {
         components: vec![MaskComponent {
+            from_stroke: false,
             name: None,
             op: MaskOp::Add,
             invert: false,
@@ -224,7 +225,7 @@ fn radial_inside_and_invert() {
     let shape = MaskShape::Radial { center: Point::new(0.5, 0.5), rx: 0.2, ry: 0.2, angle: 0.0, feather: 20.0, invert: false };
     let a = shape_alpha(&shape, &f, 100, 100, &img, &l, 0.0, None);
     assert!(a.get(50, 50) > 0.99 && a.get(5, 5) < 0.01);
-    let m = Mask { components: vec![MaskComponent { name: None, op: MaskOp::Add, invert: true, shape }], ..Default::default() };
+    let m = Mask { components: vec![MaskComponent { from_stroke: false, name: None, op: MaskOp::Add, invert: true, shape }], ..Default::default() };
     let e = evaluate(&[m], &f, 100, 100, &img, &l, 0.0, None);
     assert!(e[0].alpha.get(50, 50) < 0.01);
 }
@@ -414,7 +415,13 @@ fn brush_and_subtract() {
     let stroke = BrushStroke { points: vec![Point::new(0.1, 0.5), Point::new(0.9, 0.5)], size: 0.05, ..Default::default() };
     let erase = BrushStroke { points: vec![Point::new(0.5, 0.5)], size: 0.05, erase: true, feather: 0.0, ..Default::default() };
     let m = Mask {
-        components: vec![MaskComponent { name: None, op: MaskOp::Add, invert: false, shape: MaskShape::Brush { strokes: vec![stroke, erase] } }],
+        components: vec![MaskComponent {
+            from_stroke: false,
+            name: None,
+            op: MaskOp::Add,
+            invert: false,
+            shape: MaskShape::Brush { strokes: vec![stroke, erase] },
+        }],
         ..Default::default()
     };
     let e = evaluate(&[m], &f, 200, 100, &img, &l, 0.0, None);
@@ -583,6 +590,7 @@ fn refine_edges_follows_the_photo() {
     let f = Frame::new(w, h, &Default::default(), true);
     let soft = Mask {
         components: vec![MaskComponent {
+            from_stroke: false,
             name: None,
             op: MaskOp::Add,
             invert: false,
@@ -796,7 +804,7 @@ fn evaluate_caps_visible_masks_at_max_masks() {
         Mask {
             id: 100,
             visible: false,
-            components: vec![MaskComponent { name: None, op: MaskOp::Add, invert: false, shape: shape.clone() }],
+            components: vec![MaskComponent { from_stroke: false, name: None, op: MaskOp::Add, invert: false, shape: shape.clone() }],
             ..Default::default()
         },
         Mask { id: 101, visible: true, components: Vec::new(), ..Default::default() },
@@ -805,7 +813,7 @@ fn evaluate_caps_visible_masks_at_max_masks() {
         masks.push(Mask {
             id,
             visible: true,
-            components: vec![MaskComponent { name: None, op: MaskOp::Add, invert: false, shape: shape.clone() }],
+            components: vec![MaskComponent { from_stroke: false, name: None, op: MaskOp::Add, invert: false, shape: shape.clone() }],
             ..Default::default()
         });
     }
@@ -826,7 +834,7 @@ fn evaluate_cached_caps_visible_masks_at_max_masks() {
     let masks: Vec<Mask> = (1..=20u32)
         .map(|id| Mask {
             id,
-            components: vec![MaskComponent { name: None, op: MaskOp::Add, invert: false, shape: shape.clone() }],
+            components: vec![MaskComponent { from_stroke: false, name: None, op: MaskOp::Add, invert: false, shape: shape.clone() }],
             ..Default::default()
         })
         .collect();
@@ -849,7 +857,10 @@ fn intersect_first_component_selects_its_shape() {
     let img = Rgb32f::new(100, 100);
     let l = Plane::new(100, 100);
     let shape = MaskShape::Radial { center: Point::new(0.5, 0.5), rx: 0.2, ry: 0.2, angle: 0.0, feather: 20.0, invert: false };
-    let m = Mask { components: vec![MaskComponent { name: None, op: MaskOp::Intersect, invert: false, shape }], ..Default::default() };
+    let m = Mask {
+        components: vec![MaskComponent { from_stroke: false, name: None, op: MaskOp::Intersect, invert: false, shape }],
+        ..Default::default()
+    };
     let a = evaluate_one(&m, &f, 100, 100, &img, &l, 0.0, None);
     assert!(a.get(50, 50) > 0.99 && a.get(5, 5) < 0.01, "intersect first: {} {}", a.get(50, 50), a.get(5, 5));
 }
@@ -1050,7 +1061,7 @@ fn a_saved_process_keeps_its_brush_look() {
 #[test]
 fn alpha_keys_change_with_every_input_of_the_alpha() {
     let keys = AlphaKeys { geo: 1, image: 2 };
-    let comp = |shape| MaskComponent { name: None, op: MaskOp::Add, invert: false, shape };
+    let comp = |shape| MaskComponent { from_stroke: false, name: None, op: MaskOp::Add, invert: false, shape };
     let one = |shape| Mask { components: vec![comp(shape)], ..Default::default() };
     let radial = one(MaskShape::Radial { center: Point::new(0.5, 0.5), rx: 0.3, ry: 0.2, angle: 0.0, feather: 50.0, invert: false });
     let lum = one(MaskShape::LuminanceRange { lo: 0.3, hi: 0.7, lo_feather: 0.1, hi_feather: 0.1 });
@@ -1085,7 +1096,7 @@ fn alpha_keys_change_with_every_input_of_the_alpha() {
         },
         |m| {
             let shape = MaskShape::Linear { start: Point::new(0.0, 0.0), end: Point::new(0.0, 1.0) };
-            m.components.push(MaskComponent { name: None, op: MaskOp::Subtract, invert: false, shape });
+            m.components.push(MaskComponent { from_stroke: false, name: None, op: MaskOp::Subtract, invert: false, shape });
         },
     ];
     for (i, edit) in edits.iter().enumerate() {

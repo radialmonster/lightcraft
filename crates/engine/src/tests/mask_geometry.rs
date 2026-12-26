@@ -18,6 +18,7 @@ fn radial_at(p: Point) -> Mask {
     Mask {
         id: 1,
         components: vec![MaskComponent {
+            from_stroke: false,
             name: None,
             op: MaskOp::Add,
             invert: false,
@@ -249,6 +250,7 @@ fn a_click_on_an_old_object_mask_goes_onto_the_photo_with_it() {
         id: 1,
         on_photo: false,
         components: vec![MaskComponent {
+            from_stroke: false,
             name: None,
             op: MaskOp::Add,
             invert: false,
@@ -355,6 +357,7 @@ fn old_object_mask() -> (Session, lightcraft_catalog::PhotoId, DevelopSettings, 
         id: 1,
         on_photo: false,
         components: vec![MaskComponent {
+            from_stroke: false,
             name: None,
             op: MaskOp::Add,
             invert: false,
