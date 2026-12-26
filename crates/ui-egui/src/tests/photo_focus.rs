@@ -248,30 +248,42 @@ fn tab_into_a_grid_that_hides_the_active_photo_makes_the_focused_photo_the_activ
     key(&mut h, "1", false);
     let hidden = order[2];
     assert_eq!(rating(&h, hidden), 1);
-    // the focus on the control just before the grid's photos, so the next Tab lands on them
-    assert!(tab_until(&mut h, false, on_a_thumbnail), "Tab never reached a photo of the grid");
-    key(&mut h, "Tab", true);
-    assert!(!on_a_thumbnail(&h) && h.view.ctx.memory(|m| m.focused()).is_some(), "Shift+Tab moved the focus to the control before");
-    assert!(h.app.run("library.filter", json!({"rating": 5})).is_ok());
+    // two stars and up: the rating typed below keeps the photo it rates in the grid
+    assert!(h.app.run("library.filter", json!({"rating": 2})).is_ok());
     h.settle(SETTLE);
     let shown = visible(&mut h);
     assert!(!shown.contains(&hidden) && !shown.is_empty(), "the filter hides the active photo and shows others");
-    assert_eq!(h.app.session.active(), Some(hidden), "the hidden photo is still the active one");
+    // the focus on the control just before the grid's photos, so the next Tab lands on them, and the hidden photo
+    // the active one again (the Tab onto the photos made a shown one active)
+    assert!(tab_until(&mut h, false, on_a_thumbnail), "Tab never reached a photo of the grid");
+    key(&mut h, "Tab", true);
+    assert!(!on_a_thumbnail(&h) && h.view.ctx.memory(|m| m.focused()).is_some(), "Shift+Tab moved the focus to the control before");
+    assert!(h.app.run("library.select", json!({"ids": [hidden.0], "active": hidden.0})).is_ok());
+    h.settle(SETTLE);
+    assert!(!on_a_thumbnail(&h), "the focus stays before the grid's photos: {:?}", focused_name(&h));
+    assert_eq!(h.app.session.active(), Some(hidden), "the hidden photo is the active one");
     let ratings = |h: &Headless| shown.iter().map(|id| rating(h, *id)).collect::<Vec<_>>();
     let before = ratings(&h);
-    // a rating no shown photo has: the filter shows five-star photos only
+    // a rating the filter still shows and the photo Tab enters on (the first shown, the active one being hidden)
+    // does not have yet
+    let first = before.first().copied().expect("a shown photo");
+    let (stars, digit) = [(2, egui::Key::Num2), (3, egui::Key::Num3), (4, egui::Key::Num4), (5, egui::Key::Num5)]
+        .into_iter()
+        .find(|(stars, _)| *stars != first)
+        .expect("a free rating");
     let key = |key, pressed| egui::Event::Key { key, physical_key: Some(key), pressed, repeat: false, modifiers: egui::Modifiers::NONE };
-    h.events.extend([key(egui::Key::Tab, true), key(egui::Key::Tab, false), key(egui::Key::Num2, true)]);
-    h.events.extend([egui::Event::Text("2".to_owned()), key(egui::Key::Num2, false)]);
+    h.events.extend([key(egui::Key::Tab, true), key(egui::Key::Tab, false), key(digit, true)]);
+    h.events.extend([egui::Event::Text(stars.to_string()), key(digit, false)]);
     for _ in 0..3 {
         h.step();
     }
+    assert_eq!(rating(&h, hidden), 1, "the hidden photo keeps its rating");
     let focused = focused_name(&h);
     let on = shown.iter().position(|id| thumb(*id) == focused).expect("the Tab put the focus on a photo the grid shows");
     assert_eq!(h.app.session.active(), shown.get(on).copied(), "the focused photo is the active one");
     let rated = ratings(&h).iter().zip(&before).enumerate().filter(|(_, (now, was))| now != was).map(|(at, _)| at).collect::<Vec<_>>();
     assert_eq!(rated, vec![on], "the rating typed with the Tab rates the focused photo, and only it: {before:?} -> {:?}", ratings(&h));
-    assert_eq!(rating(&h, hidden), 1, "the hidden photo keeps its rating");
+    assert_eq!(ratings(&h).get(on).copied(), Some(stars), "with the rating typed");
 }
 
 /// Tab into the grid with the active photo's row scrolled away brings that photo into view, so its focus ring shows
