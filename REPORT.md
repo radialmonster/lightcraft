@@ -21,6 +21,8 @@ leave its settings alone. On main the commit count refused both.
    delete (Op::SetDeleted, "moves to Recently Deleted"), and Synchronize Folder's "Remove Missing Photos"
    (crates/engine/src/sync.rs:1105) is one too. In both cases catalog.photo(id) stays Some, with the same develop
    settings.
+   Confirmed with a throwaway headless test (paste_ready, then photo.delete of the last target, then finish_job), for
+   all three commands.
    Scenario: Cmd+V of a conversion onto B and C. While it measures, Delete C, or run Synchronize Folder after C's file
    was removed. The job ends and C, which is in Recently Deleted, is written, with a sidecar write for a file that may
    be gone. The "Paste Settings" undo step now includes a photo that is not in the library.
@@ -51,7 +53,7 @@ leave its settings alone. On main the commit count refused both.
   Session::sources_with).
 
 ## Checks
-Run (fmt clean): code reading of every undo/redo/commit path for rewinds, a throwaway headless test for finding 1 (result pending at the time of writing),
+Run (fmt clean): code reading of every undo/redo/commit path for rewinds, a throwaway headless test for finding 1 (confirmed: for develop.paste, pastePrevious and sync the photo deleted mid-read ends converted and measured, toast "Settings pasted"),
 cargo fmt --all --check.
 Not run: clippy, the engine lib tests, the wasm check, a revert run of the branch's tests (the fix lane reports them),
 full suites (by brief). Finding 2 is from code reading only.
