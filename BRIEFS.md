@@ -260,3 +260,12 @@ Check first that main still has it. Fix on claude/6208-fix, one commit; report c
 
 ## review-6977-r1
 Short review of the ONE commit abbe8f200..ad280bd57 on claude/6977-r1, a round of corrections on our open draft PR #6977 (#5769); report of the round: claude/report-6977-r1. Files are deleted here: look above all for any order of failed saves, reimports, deletions, undo, library changes and a second process that removes a copy still named by the saved preferences or by a profile in the session. Report claude/report-6977-r1-review.
+
+## 5353-r2
+claude/5353-fix (6ceeea0f5) got a review: REPORT.md on claude/report-5353-review. New branch claude/5353-r2, ONE commit on current upstream/main, settling both findings and the nits. An original is removed only while the photo it was copied to is still in the same open library with the same file; an undo, a removal or a relink before that keeps it (one test for each). Report claude/report-5353-r2 with the corrected PR title and body.
+
+## 6693-r2
+claude/6693-color-range (54c39f87c, process 36) got a review: REPORT.md on claude/report-6693-review. New branch claude/6693-r2, ONE commit on current upstream/main, settling it at the root: grain is removed without crossing structure, so clean photos keep their selection (the reviewer's lines and rim within a few percent of process 31), grainy ones get the fix, and the soft plane is computed once per render and shared. Judge a noise measure from the plane itself (local variance) and an edge-aware smoother by measurement, CPU and GPU equal, and take the simpler one that passes. If neither does, stop and report the trade-off with numbers. Correct docs and PR text. Report claude/report-6693-r2.
+
+## review-2866-r2
+Short review of claude/2866-r2 at 4c640d4f9 (one commit), for #2866; the review before is claude/report-2866-review, PR text in claude/report-2866-r2. Findings settled, nothing new: above all the in-place blurs and early drops on the GPU (order of passes and flushes, pooled buffers reused while still read, tiles and bands), and that processes before 37 are byte-identical. Report claude/report-2866-r2-review.
