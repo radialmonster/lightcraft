@@ -100,6 +100,70 @@ Triage batch 2 against upstream main c652b3c11 (paths relative to the checkout).
 
 RANK: #5353 slow, #5375 slow, #5349 slow, #5354 slow, #5352 other, #5564 other
 
+#5634 Library reads use blocking File::open — FIXED (bug part; shared helper refactor left)
+  evidence: 3a28a10b9 (PR #5810) + PR #5536; crates/engine/src/sidecar.rs:734 opens via read_file::open_regular, safe_file.rs:938 same_content now checks the already-open written handle; first in v0.24.0. Issue comment already says the three opens are fixed; only the "one shared non-blocking open helper" proposal remains (maintainer decision: cross-crate/craft-libs API).
+  comment: "All three blocking opens listed here are fixed on main (#5810, #5536), each with a FIFO test, and ship in v0.24.0. The remaining proposal, one shared non-blocking open helper for every crate, is a refactor that needs a maintainer decision on where it lives."
+
+#5635 bw_input duplicates craft-develop ColorOps::apply — STILL
+  where: crates/pipeline/src/colorops.rs:132 | cause: bw_input re-implements mixer/points/vibrance/saturation of craft_develop::ColorOps::apply in OkLCh because the shared renderer exposes only final RGB | size: M | fix: export an OkLCh-stage fn from craft-develop (stop before B&W neutralisation) and call it from both | test: a drift test already exists (colorops.rs:313 retained_bw_input_matches_shared_render_band_by_band); after the refactor keep it plus near-neutral colours | same cause: none | needs: maintainer decision (craft-libs API change; refactor, not a user-visible bug)
+
+#5638 Red-eye/blemish redness on signed near-black pixels — STILL (red-eye only)
+  where: crates/pipeline/src/redeye.rs:181 and crates/gpu/src/wgsl/map.wgsl:249 | cause: red = (r - max(g,b))/max(r,1e-6) on signed values: [0.001,-0.004,-0.003] scores 4.0 → full correction inside the eye disc; blemish detect (blemish.rs:90/120) runs on clamped Rgba8 so it is NOT affected; tests_signed_retouch.rs:150 documents the exception | size: S | fix: compute the gate on max(c,0) channels (and require c.x > small floor) on CPU and GPU | test: eye_pixel([0.001,-0.004,-0.003]) inside a red-eye disc returns the input unchanged, and GPU redeye_k matches CPU on that pixel | same cause: none | needs: none
+
+#5677 NEF Z50 blotchy shadows on skin — SKIP: needs a sample raw (reporter can't share; only crops attached), cause can't be located from screenshots.
+
+#5707 Sony 24-105 lens not auto-detected in 0.23 — SKIP: needs reporter info; maintainer comment asked for an ARW and couldn't reproduce a 0.22→0.23 difference (embedded Sony correction takes precedence by design).
+
+#5713 Grid/Detail not keyboard focus stops — STILL (partly)
+  where: crates/ui-egui/src/panels/grid.rs:1122 (each grid/filmstrip cell is already a host::target focus stop; Tab/Shift+Tab walk cells, tests/scroll.rs:150-176) but the Detail loupe has no stop and host_canvas is unused anywhere; with nothing focused a selected photo isn't focused, so Tab goes to the first framework control (shortcuts.rs:465) | cause: selection ≠ keyboard focus; no canvas stop for the loupe | size: M | fix: register grid scroll area and loupe via craft focus::host_canvas, give focus to the active cell when the canvas is entered, route arrows via keyboard_owned | test: headless Tab round trip from a sidebar control reaches the active grid cell and back; arrow with loupe focused changes active photo | same cause: #5837 | needs: none (UNSURE how far grid already satisfies acceptance — run the round-trip test first)
+
+#5720 Presets panel doesn't scroll / blanks on scrollbar drag — FIXED
+  evidence: bd3699591 (issue #6028; merged via ed3b2c0ff), crates/ui-egui/src/docking.rs:1532 (flyout measure pass no longer draws scroll areas), test tests/docking_acceptance.rs:109; whats-new names #5720; first in v0.24.0. UNSURE only if reporter used an expanded (not collapsed) column.
+  comment: "The presets list now scrolls with the wheel and the scrollbar when the panel is opened from a collapsed column, and dragging the scrollbar no longer blanks it; this ships in v0.24.0. If you still see it with the column expanded, please tell us your panel layout."
+
+#5729 exportPrevious in desktop app returns only background marker — STILL
+  where: crates/ui-egui/src/menus/run.rs:2626 (reply), 2621-2622 (errors only toasted, result discarded) | cause: the folder check runs as a task and export_previous answers {"background":true} immediately; the control reply channel isn't carried into the done closure | size: M | fix: add app.exportPrevious to the reply_later path (control.rs:594, as edit.undo/redo do) and have the done closure send finish_export_previous's Ok(result)/Err to the waiting reply; keep the toast for UI-initiated runs | test: Headless with headless_host=false: app.exportPrevious to a folder answers with written files; to a path that is a file answers an error (not background) | same cause: none | needs: none
+
+#5769 Profile import: failed prefs save stops batch, Look copy ahead of saved settings — STILL
+  where: crates/engine/src/look_profiles.rs:718 (s.save_prefs()? inside add) and :668/315 write_copy overwrites the existing copy in place before the save | cause: add() saves and propagates its error mid-command, so preset_files.rs:75 never processes the presets and lut_profiles.rs:681 never reaches .dcp files; copy overwritten before prefs point to it | size: M | fix: drop save_prefs from add (callers already save once at the end, lut_profiles.rs:692); write a changed copy to a new file name, delete the old after the save succeeds | test: prefs path unwritable, batch = reimported Look (changed table) + preset: every file reported, old copy bytes unchanged on disk and prefs still name it | same cause: none | needs: none
+
+#5771 Fresh sidecars/exports drop unresolved imported-profile reference — STILL
+  where: crates/engine/src/profile_refs.rs:43 sidecar_look (used by sidecar.rs:1899, export/prepare.rs:410) | cause: reference found only by looking up lut_profiles; an unresolved id lut:~<uuid> (sidecar.rs:547) has no entry, so no crs:Look; only the existing-sidecar keep path (sidecar.rs:1187) preserves it | size: M | fix: keep the unresolved reference (name, group, uuid) with the photo's settings when read, and have sidecar_look fall back to it for lut:~ ids; drop it when the profile changes | test: photo with profile id lut:~<uuid> and stored ref, no sidecar → save metadata and Original+XMP export packets contain crs:Look with that uuid/name/amount | same cause: none | needs: none
+
+#5813 Radeon Pro 560 GPU resets on Intel macOS — FIXED (UNSURE)
+  evidence: 1a5b47b7c (PR #5996), crates/gpu/src/backend.rs:408 is_older_amd + apps/lightcraft/src/gpu_crash.rs:164 older_amd_start turns GPU rendering off on first start; first in v0.24.0. UNSURE: window renderer stays Metal; needs hardware confirmation.
+  comment: "From v0.24.0, Macs with older AMD graphics render photos on the CPU by default, and a GPU hang or incomplete GPU image is remembered so the next launch uses the CPU. Please try v0.24.0 and tell us if the freezes are gone."
+
+#5818 Sony A6400 previews flat and noisy — SKIP: needs reporter info (which view, a sample raw); camera is in the colour table (spectral_table.rs:305).
+
+#5820 Canon 5D Mark IV temp/tint off-scale (1785 K / -189) — STILL (UNSURE)
+  where: crates/develop/src/controls.rs:238-239 (slider 2000–50000 K, tint ±150) vs as-shot from DevelopSettings::for_raw (develop/src/lib.rs:41) | cause: as-shot WB from this CR2 converts to an implausible 1785 K/-189, outside the slider range, so any slider move snaps into range and shifts colour; likely wrong WB multipliers/matrix for this camera in the raw decoder (craft-raw) | size: M | fix: correct the as-shot read for this model; also clamp/handle as-shot outside the slider range without a jump | test: decode sample, as-shot temp in 4000–7000 K for daylight | same cause: none | needs: sample file
+
+#5829 Canon R8 colours differ from maker software — SKIP: needs the raw file (only exported JPEGs attached); colour matching is the camera-calibration roadmap item.
+
+#5833 Heal/Remove one source offset per long stroke — SKIP: feature request (per-segment sources / structure-propagating fill).
+
+#5837 Shift+Tab hides panels instead of reverse focus from grid — SKIP: by design: unfocused Shift+Tab = Hide All Panels (shortcuts.rs:318, :465; tests panel_keys.rs:57); a focused cell already traverses. Changing it is a maintainer decision; related #5713.
+
+#5907 Epic: reduce CPU during background work — SKIP: epic.
+
+#5951 2015 iMac (R9 M395) WindowServer freeze on launch — FIXED (UNSURE)
+  evidence: 1a5b47b7c (PR #5996), crates/gpu/src/backend.rs:408 (R9 M395 in test list backend.rs:1308), apps/lightcraft/src/main.rs:655; first in v0.24.0. UNSURE: window still uses Metal; needs hardware confirmation.
+  comment: "From v0.24.0, LightCraft renders photos on the CPU by default on Macs with this generation of AMD graphics, and you can also start it with LIGHTCRAFT_GPU=0. Please try v0.24.0 and tell us whether it still freezes at launch."
+
+#5973 Local Whites barely changes a normally exposed face — STILL
+  where: crates/pipeline/src/finish.rs:1677 and crates/gpu/src/wgsl/finish.wgsl:1246 | cause: local whites weight smooth(0.5, 3.0, l1) with l1 = log2 luminance re middle grey: it starts 0.5 stop above grey and is full only at +3 stops, so skin around grey gets ≈0 weight (blacks mirror at -6..-1.5) | size: S | fix: widen/shift the ramp (e.g. relative to the image's white point, reaching well-lit midtones) identically on CPU and GPU | test: mask over a uniform patch at grey+0.3 stop: whites +100 brighter than 0 brighter than -100 by ≥ a few 8-bit levels, CPU = GPU | same cause: none | needs: none (curve shape may want a maintainer look)
+
+#5975 Replace Recently Deleted with Remove/Delete from Disk — SKIP: product proposal (maintainer decision).
+
+#5999 Unauthenticated loopback SAM 3 worker — STILL
+  where: crates/segment/src/remote.rs:222 serve (loopback+Metal only), :98 Client::request sends JSON + RGB before any peer check, :198 one connection at a time with 10-min read timeout (:152) | cause: loopback treated as trusted; no handshake either way | size: M | fix: per-user token file (0600) created on first use; client sends it first, worker compares in constant time and the client sends pixels only after the worker proves it holds the token; per-connection threads or a shorter idle timeout | test: client without token gets closed before inference; a fake listener on the port receives no RGB bytes from Client::request | same cause: none | needs: none
+
+#6020 Face cache refused for low memory → re-embed everything — STILL
+  where: crates/engine/src/faces_index.rs:433-435 (too_big → fail_load clears entries), :165 needs() looks only at entries, cmd/face_recognize.rs:407/491/532 | cause: a cache refused for memory leaves entries empty, so every face is needs()=true and gets embedded into the same memory; retry_load (:498) re-checks free memory while this session's embeddings are held, so it may never load and nothing is saved | size: M | fix: on a memory refusal keep the cache's key set (cheap) so needs() is false for faces already in the file (or pause the scan while load_failed), and count session entries in retry's fit check | test: index with free_memory tiny and a cache of N faces: needs() false for a cached face, scan embeds 0 faces | same cause: none | needs: none
+
+RANK: #5769 data-loss, #5771 data-loss, #6020 slow, #5973 wrong-picture, #5638 wrong-picture, #5729 other, #5999 other, #5713 other
+
 #6322 Desktop: pause speculative work / release cold caches when minimized — FIXED (partial)
   evidence: f7cc9daab (PR #6357) defers automatic preview prep while hidden; 17ee174ec (PR #6507) reclaim_cold_caches_when_hidden at crates/ui-egui/src/app/frame.rs:318,325-365 (once per hide, re-armed on restore, keeps active/compare/second-window photos); first in v0.24.0. The "pressure while hidden" part is not in frame.rs and waits on the shared policy in #2785.
   comment: "While the window is hidden, LightCraft now holds off automatic preview preparation and frees cold decoded photos and unused thumbnails once, re-arming when the window comes back (in v0.24.0). Reacting to system memory pressure while hidden is still tracked with the shared policy in #2785."
