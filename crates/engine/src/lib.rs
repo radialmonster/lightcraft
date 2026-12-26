@@ -927,6 +927,12 @@ pub struct Session {
     /// Auto import: files seen in the watched folder and their size then (a file is imported once
     /// its size held between two scans).
     pub auto_import_seen: std::collections::HashMap<String, u64>,
+    /// Auto import: the watched folder's files already imported or tried, with their size and
+    /// modification time then ([`cmd::library::AutoImportStamp`]). Kept with the library's
+    /// preferences (`prefs.json` `autoImported`), so a photo deleted from the library is not
+    /// imported again at the next launch. A file that leaves the folder is forgotten, and one
+    /// with another size or time is a new arrival.
+    pub(crate) auto_imported: std::collections::HashMap<String, cmd::library::AutoImportStamp>,
     /// Copies handed to an importer and placements awaiting a catalog retry.
     pub(crate) watched_copies: import::WatchedCopies,
     /// Keyword sets (⌥1–⌥9 apply the current set's keywords), the one in use (`None` = Recent
@@ -1155,6 +1161,7 @@ impl Session {
             captured_edited: Default::default(),
             captured_unconfirmed: Default::default(),
             auto_import_seen: Default::default(),
+            auto_imported: Default::default(),
             watched_copies: Default::default(),
             keyword_sets: Vec::new(),
             keyword_set: None,

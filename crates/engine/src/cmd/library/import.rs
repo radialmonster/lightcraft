@@ -1,18 +1,98 @@
 use super::selection::strs;
 use super::{AlbumId, PhotoId, Result, Selection, Session, Value, bad, bool_or, json, str_param};
+use std::collections::{HashMap, HashSet};
 
-/// The auto-import folder's visible files with their sizes (the file-system half of
-/// `library.autoImportScan`; the app lists on a worker thread and passes `listing`).
-pub fn list_auto_import_folder(folder: &str) -> std::result::Result<Vec<(String, u64)>, String> {
+/// A file in the watched folder as Auto Import saw it: its size and modification time
+/// (nanoseconds since 1970; `None` when the system doesn't say).
+pub type AutoImportStamp = (u64, Option<u64>);
+
+/// The auto-import folder's visible files with their sizes and modification times (the
+/// file-system half of `library.autoImportScan`; the app lists on a worker thread and passes `listing`).
+pub fn list_auto_import_folder(folder: &str) -> std::result::Result<Vec<(String, u64, Option<u64>)>, String> {
     let rd = std::fs::read_dir(folder).map_err(|e| format!("{folder}: {e}"))?;
     Ok(rd
         .flatten()
         .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
         .filter_map(|e| {
             let m = std::fs::metadata(e.path()).ok()?;
-            m.is_file().then(|| (e.path().to_string_lossy().to_string(), m.len()))
+            let modified =
+                m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).and_then(|d| u64::try_from(d.as_nanos()).ok());
+            m.is_file().then(|| (e.path().to_string_lossy().to_string(), m.len(), modified))
         })
         .collect())
+}
+
+/// `prefs.json`'s `autoImported` entries (`[path, size, modified]`); a damaged entry costs only itself.
+pub(crate) fn read_auto_imported(entries: &[Value]) -> HashMap<String, AutoImportStamp> {
+    entries.iter().filter_map(|e| Some((e.get(0)?.as_str()?.to_string(), (e.get(1)?.as_u64()?, e.get(2).and_then(Value::as_u64))))).collect()
+}
+
+/// [`read_auto_imported`]'s entries, sorted so the file doesn't change when the set doesn't.
+pub(crate) fn write_auto_imported(done: &HashMap<String, AutoImportStamp>) -> Vec<Value> {
+    let mut entries: Vec<_> = done.iter().collect();
+    entries.sort_unstable();
+    entries.into_iter().map(|(path, (size, modified))| json!([path, size, modified])).collect()
+}
+
+/// The listed files Auto Import should try now: new ones whose size held since the last scan.
+/// Files imported or tried before ([`Session::auto_imported`], kept across launches) and the
+/// library's own files are passed over without being read. A file that left the folder is
+/// forgotten, so one put back later is a new arrival, as is a file replaced by another of the
+/// same name (another size or modification time). Records changes in `prefs.json`.
+pub(super) fn auto_import_arrivals(s: &mut Session, listing: Vec<(String, u64, Option<u64>)>) -> Vec<(String, AutoImportStamp)> {
+    let before = s.auto_imported.len();
+    // An empty listing may be a drive that isn't mounted: forget nothing then.
+    if !listing.is_empty() {
+        let listed: HashSet<&str> = listing.iter().map(|(path, ..)| path.as_str()).collect();
+        s.auto_imported.retain(|path, _| listed.contains(path.as_str()));
+    }
+    let mut changed = s.auto_imported.len() != before;
+    let mut known: Option<HashSet<String>> = None;
+    let mut fresh = Vec::new();
+    for (ps, size, modified) in listing {
+        let stamp = (size, modified);
+        match s.auto_imported.get(&ps) {
+            Some(done) if *done == stamp => continue,
+            Some(_) => {
+                // another file now has this name
+                s.auto_imported.remove(&ps);
+                if s.auto_import_seen.get(&ps) == Some(&u64::MAX) {
+                    s.auto_import_seen.remove(&ps);
+                }
+                changed = true;
+            }
+            None => {}
+        }
+        if s.watched_copies.pending(&ps) {
+            continue;
+        }
+        // The library's own file (a photo added in place, also in Recently Deleted), or a file
+        // completed or deliberately skipped in this session: not tried again, now or after a restart.
+        let known = known.get_or_insert_with(|| {
+            s.catalog
+                .photos()
+                .filter_map(|p| match &p.source {
+                    lightcraft_catalog::Source::File { path } => Some(path.clone()),
+                    _ => None,
+                })
+                .collect()
+        });
+        if known.contains(&ps) || s.auto_import_seen.get(&ps) == Some(&u64::MAX) {
+            s.auto_imported.insert(ps, stamp);
+            changed = true;
+            continue;
+        }
+        // only files that stopped growing: a file still being written is left for later
+        let seen = s.auto_import_seen.insert(ps.clone(), size);
+        if size > 0 && seen == Some(size) {
+            fresh.push((ps, stamp));
+        }
+    }
+    if changed && let Err(e) = s.save_prefs() {
+        // kept in memory and written with the next preferences save
+        log::warn!("auto import: {e}");
+    }
+    fresh
 }
 
 /// `library.import`'s params, checked (no file-system calls).

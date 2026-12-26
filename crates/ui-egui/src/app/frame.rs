@@ -216,7 +216,7 @@ impl LightcraftApp {
                 self.ui.auto_import_at = now;
                 let listed = folder.clone();
                 let work = move || lightcraft_engine::cmd::library::list_auto_import_folder(&listed);
-                let done = move |app: &mut LightcraftApp, _ctx: &egui::Context, listing: Result<Vec<(String, u64)>, String>| {
+                let done = move |app: &mut LightcraftApp, _ctx: &egui::Context, listing: Result<Vec<(String, u64, Option<u64>)>, String>| {
                     // the watched folder changed while this one was listed: its result is for nothing on screen
                     if app.session.import_defaults.auto_folder.as_ref() != Some(&folder) {
                         return;

@@ -10,6 +10,9 @@ pub(crate) struct WatchedCopies {
     // A copy survives rejection of the catalog batch. Remember only our own
     // placements so a retry never adopts an unrelated file at the destination.
     placed: HashMap<String, Placement>,
+    // The size and time each reserved file had when it was listed, kept
+    // across launches once its copy is committed.
+    stamps: HashMap<String, crate::cmd::library::AutoImportStamp>,
 }
 
 #[derive(Clone, Debug)]
@@ -31,15 +34,19 @@ impl WatchedCopies {
         // must never claim a new batch with the same paths.
         self.pending.clear();
         self.placed.clear();
+        self.stamps.clear();
     }
 
     pub(crate) fn pending(&self, path: &str) -> bool {
         self.pending.contains_key(path)
     }
 
-    pub(crate) fn reserve(&mut self, paths: &[String]) -> u64 {
+    pub(crate) fn reserve(&mut self, arrivals: &[(String, crate::cmd::library::AutoImportStamp)]) -> u64 {
         self.next = self.next.wrapping_add(1);
-        self.pending.extend(paths.iter().cloned().map(|p| (p, self.next)));
+        for (path, stamp) in arrivals {
+            self.pending.insert(path.clone(), self.next);
+            self.stamps.insert(path.clone(), *stamp);
+        }
         self.next
     }
 
@@ -99,9 +106,27 @@ impl Session {
     }
 
     pub(super) fn complete_watched_copies(&mut self, paths: Vec<String>) {
+        let mut done = Vec::new();
         for path in paths {
             self.watched_copies.placed.remove(&path);
+            if let Some(stamp) = self.watched_copies.stamps.remove(&path) {
+                done.push((path.clone(), stamp));
+            }
             self.auto_import_seen.insert(path, u64::MAX);
+        }
+        self.remember_auto_imported(done);
+    }
+
+    /// Record files Auto Import has taken ([`Session::auto_imported`]) so they aren't tried
+    /// again after a restart, even when their photos are deleted from the library.
+    pub(crate) fn remember_auto_imported(&mut self, done: Vec<(String, crate::cmd::library::AutoImportStamp)>) {
+        if done.is_empty() {
+            return;
+        }
+        self.auto_imported.extend(done);
+        if let Err(e) = self.save_prefs() {
+            // kept in memory and written with the next preferences save
+            log::warn!("auto import: {e}");
         }
     }
 }

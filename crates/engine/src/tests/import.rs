@@ -9321,3 +9321,64 @@ fn convert_to_dng_replaces_source_facts_without_reusing_old_sensor_proxies() {
         assert_eq!(std::fs::read(&raw).unwrap(), input);
     }
 }
+
+/// Issue #5352: a photo Auto Import took and the person then deleted for good (removed from the
+/// library and Recently Deleted emptied) is not imported again when the library is opened
+/// again, in place or as a copy. A file put back in the folder, or replaced by another picture
+/// of the same name, still is.
+#[test]
+fn auto_import_does_not_bring_back_photos_deleted_for_good_after_a_restart() {
+    for copy in [false, true] {
+        let root = temp_dir(&format!("auto-deleted-{copy}"));
+        let (lib, watch) = (root.join("Library"), root.join("Watch"));
+        let arrival = watch.join("arrival.png");
+        write_png(&arrival, 1);
+        let mut s = Session::new().with_fs();
+        s.open_library(&lib, false).unwrap();
+        s.execute("library.autoImport", &json!({"folder": watch, "copy": copy})).unwrap();
+        let scan = |s: &mut Session| {
+            s.execute("library.autoImportScan", &json!({})).unwrap();
+            s.execute("library.autoImportScan", &json!({})).unwrap()
+        };
+        let live = |s: &Session| s.catalog.photos().filter(|p| !p.deleted).count();
+        let delete_for_good = |s: &mut Session| {
+            let ids: Vec<u64> = s.catalog.photos().map(|p| p.id.0).collect();
+            s.execute("photo.delete", &json!({"ids": ids})).unwrap();
+            s.execute("library.emptyRecentlyDeleted", &json!({})).unwrap();
+            assert_eq!(s.catalog.photos().count(), 0);
+        };
+        let reopen = |s: &mut Session| {
+            s.close_library().unwrap();
+            s.open_library(&lib, false).unwrap();
+        };
+        assert_eq!(ids(&scan(&mut s), "imported"), 1, "copy {copy}");
+        delete_for_good(&mut s);
+        reopen(&mut s);
+        let report = scan(&mut s);
+        assert_eq!(ids(&report, "imported"), 0, "copy {copy}: {report}");
+        assert_eq!(live(&s), 0, "copy {copy}: the deleted photo came back");
+
+        // put back in the folder on purpose: a new arrival
+        std::fs::remove_file(&arrival).unwrap();
+        write_png(&watch.join("other.png"), 2);
+        scan(&mut s);
+        write_png(&arrival, 1);
+        reopen(&mut s);
+        scan(&mut s);
+        assert_eq!(live(&s), 2, "copy {copy}: the file put back (and the new one) are imported");
+
+        // replaced by another picture of the same name while the app was closed
+        delete_for_good(&mut s);
+        reopen(&mut s);
+        scan(&mut s);
+        assert_eq!(live(&s), 0, "copy {copy}");
+        s.close_library().unwrap();
+        write_png_sized(&arrival, 3, 64, 40);
+        s.open_library(&lib, false).unwrap();
+        scan(&mut s);
+        assert!(s.catalog.photos().any(|p| !p.deleted && p.width == 64), "copy {copy}: the replacement is imported");
+        assert_eq!(live(&s), 1, "copy {copy}");
+        s.close_library().unwrap();
+        let _ = std::fs::remove_dir_all(root);
+    }
+}

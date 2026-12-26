@@ -14,7 +14,8 @@ mod selection;
 mod specs;
 
 pub(crate) use filters::covers_other_disks;
-pub use import::{ImportRequest, import_batch_done, import_params, list_auto_import_folder};
+pub use import::{AutoImportStamp, ImportRequest, import_batch_done, import_params, list_auto_import_folder};
+pub(crate) use import::{read_auto_imported, write_auto_imported};
 pub(crate) use selection::select_after_deletion;
 pub use specs::{recently_deleted_files, specs};
 
