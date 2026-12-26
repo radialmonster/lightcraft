@@ -529,3 +529,15 @@ Report: both thread reply lines and one REVIEW line for the final state, the PR 
 
 ## regress-5582-d2
 Regression pass only (REVIEW.md) over the whole diff of pull request #5582 at claude/5582-d2 (e9bf770b7) against its merge base with upstream main. For masks people already have (every stored form, older libraries and sidecars) and for each way to add, erase, subtract, intersect, invert, duplicate, delete, reorder or paste a component, on the CPU, the GPU, the web wire, CLI, control channel and MCP: which rendered result, stored value, undo step, default or message differs from main? Each difference is what the issue asks for, or it is a finding. An earlier review was CLEAN (claude/report-5582-d2-review); don't repeat it. Report: branch claude/report-5582-d2r-review (orphan, REPORT.md only), first two lines as REVIEW.md gives them, the list, findings.
+
+## 6942-d6
+Pull request #6942, next step, as FIX.md says (neighbour list and half-right-fix tests included). Exception to the header: new branch claude/6942-d6 = claude/6942-d5 (6384dcbb0) plus ONE commit (run the tests before the first push so one commit is enough); no merge of main. Report claude/report-6942-d6. Read claude/report-6942-d5r-review. The pull request's own rule decides every case: no photo that opens on main today is refused, shrunk or answered differently, unless its decode really cannot fit.
+1. Finding 1: price a full-size Bayer raw with a small default crop as the developer really holds it (the lower of the two ways), with the review's scratch case as a test on both sides of the true hold.
+2. Finding 2: a raw whose samples are damaged or whose variant isn't supported keeps main's answer (embedded preview with its damaged or unsupported notice) on a small computer too. First read why 3f20bc2 made a refused raw an error and keep what that protects (an export or a render must not silently use the preview). Say in the report which way you took and why.
+3. Finding 3: price a reduced copy by its real samples per pixel, as the whole raw is priced, and never refuse a copy only to try the larger full picture.
+4. Finding 4: where the swap size isn't known, don't invent one: read it where the system gives it (FreeBSD), and where swap grows on demand (macOS) don't refuse on RAM alone; address-space and user limits still count. Public system documentation only. Keep it small; no new dependency.
+5. Item 12 of the list: say how many more header reads a thumbnail and an open cost than on main; if a compressed raw's sample rows are read twice, share the one probe.
+6. The converter nit if it is a one-line fix; otherwise a follow-up.
+Then repeat the regression pass over the whole diff (FIX.md step on changed conditions); the list goes in the report.
+Run the memory, heic, binned, reduced, admit, opcode and merge tests of the engine (with the heif feature), the codecs, raster, raw and sysmem lib tests, fmt, clippy -D warnings, the wasm check.
+Report: reply lines for any thread whose text changes, one REVIEW line, exact sentences for the PR body, checks run and not run.
