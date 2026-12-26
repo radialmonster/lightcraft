@@ -1429,3 +1429,30 @@ fn a_gate_that_closes_during_the_takeover_stops_it() {
     assert!(d.needs_tidying() && !dir.join("CACHEDIR.TAG").exists(), "not finished, so not marked as done");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A chosen cache folder that is missing (its drive unplugged) counts as empty only while it is
+/// missing: once it is back, the thumbnails it holds are counted, so its size limit applies to
+/// them (issue #903: the 0 was kept, and the folder grew past its limit by what it held).
+#[test]
+fn a_missing_chosen_folder_is_counted_once_it_is_back() {
+    let root = temp_dir("missing-size");
+    let dir = root.join("chosen");
+    let away = DiskCache::chosen(&dir, 1 << 20);
+    assert_eq!(away.size(), 0);
+    std::fs::create_dir_all(&dir).unwrap();
+    assert!(DiskCache::chosen(&dir, 1 << 20).put(hash_bytes(b"back"), &gradient(8, 8, 3)));
+    assert!(away.size() > 0, "the thumbnail in the folder that came back is counted");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Deleting the thumbnails of a folder that is gone (an unplugged drive) says it stopped, not that
+/// it deleted them all: they are still on that drive.
+#[test]
+fn deleting_from_a_missing_folder_is_not_a_clean_finish() {
+    let root = temp_dir("remove-missing");
+    let (gone, in_use) = (root.join("gone"), root.join("in-use"));
+    std::fs::create_dir_all(&in_use).unwrap();
+    let h = super::disk::remove_all(&gone, super::disk::Place::Chosen, &in_use, &super::disk::Control::none());
+    assert!(h.stopped.as_deref().is_some_and(|w| w.contains("not available")), "{h:?}");
+    let _ = std::fs::remove_dir_all(&root);
+}

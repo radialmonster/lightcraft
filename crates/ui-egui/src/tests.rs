@@ -164,6 +164,8 @@ mod temp_slider;
 mod text_field_saves;
 mod text_prompt;
 mod thumb;
+#[cfg(not(target_arch = "wasm32"))]
+mod thumbs_folder;
 mod titlebar;
 mod toast_live;
 mod tool_overlay;

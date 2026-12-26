@@ -611,9 +611,13 @@ impl DiskCache {
         *self.total.lock().unwrap_or_else(|e| e.into_inner()) = Some(total);
     }
 
-    /// Bytes on disk (scans if not yet known).
+    /// Bytes on disk (scans if not yet known). A folder that is not there now (a chosen one on an
+    /// unplugged drive) counts as empty without being remembered so: it is counted once it is back.
     pub fn size(&self) -> u64 {
         let mut t = self.total.lock().unwrap_or_else(|e| e.into_inner());
+        if t.is_none() && !self.dir.is_dir() {
+            return 0;
+        }
         *t.get_or_insert_with(|| self.scan().iter().map(|f| f.1).sum())
     }
 
@@ -891,6 +895,11 @@ pub fn remove_all(from: &Path, place: Place, in_use: &Path, ctl: &Control) -> Ha
         h.stopped = Some("stopped".into());
         return h;
     };
+    // (a folder that is gone lists as empty: its thumbnails were not deleted)
+    if !from.is_dir() {
+        h.stopped = Some(format!("{} is not available any more", from.display()));
+        return h;
+    }
     h.total = listed.iter().filter(|f| is_thumbnail(&f.0)).count();
     (ctl.progress)(0, h.total);
     for (path, _, _) in listed {

@@ -122,6 +122,15 @@ impl DiskAlertState {
         let stale = probe.is_some();
         *self = DiskAlertState { reader: self.reader.take(), fail_spawn: self.fail_spawn, probe, stale, ..Default::default() };
     }
+
+    /// The thumbnail cache moved to another folder (issue #903): a read still running is for the
+    /// old folder's drive, so its answer is dropped, and the new folder's drive is read at the next
+    /// check. Whether the alert was handed out (or waits for the UI) is kept: once per library open.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn folder_changed(&mut self) {
+        self.stale = self.probe.is_some();
+        self.checked_at = None;
+    }
 }
 
 impl crate::Session {

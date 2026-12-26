@@ -259,10 +259,10 @@ fn smart_previews(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens) {
             &path,
             egui::TextStyle::Body.resolve(ui.style()),
             if available { t.text } else { t.error },
-            if custom { 0.0 } else { label_width(ui, "(library default)", egui::TextStyle::Body) },
+            if custom { 0.0 } else { label_width(ui, crate::i18n::tr("(library default)"), egui::TextStyle::Body) },
         );
         if !custom {
-            let r = ui.label(RichText::new("(library default)").color(t.text));
+            let r = ui.label(RichText::new(crate::i18n::tr("(library default)")).color(t.text));
             register(ui, "text:settingsSmartDefault", r.rect);
         }
     });
@@ -418,6 +418,38 @@ mod tests {
             Some(true)
         );
     }
+
+    /// A thumbnail folder probe slower than 2 s is not started again on the frame its answer lands:
+    /// the 2 s between two probes count from the answer, so a slow share is not probed back to back.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_slow_thumbnail_folder_probe_is_not_asked_again_at_once() {
+        let ctx = egui::Context::default();
+        let state = super::ThumbsProbe::default();
+        let (release, hold) = std::sync::mpsc::channel::<()>();
+        let slow = move || {
+            let _ = hold.recv();
+            serde_json::json!({"available": true, "thumbnails": false})
+        };
+        assert_eq!(super::refresh_thumbs_probe(&state, "share", 0.0, &ctx, slow), None);
+        drop(release);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while state.lock().unwrap().get("share").is_some_and(|p| p.running) {
+            assert!(std::time::Instant::now() < until, "the probe never ended");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        // it answered 5 s after it was asked
+        let found = super::refresh_thumbs_probe(&state, "share", 5.0, &ctx, || serde_json::Value::Null);
+        assert_eq!(found.and_then(|f| f["available"].as_bool()), Some(true));
+        assert!(!state.lock().unwrap().get("share").is_some_and(|p| p.running), "probed again on the frame the answer landed");
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        let later = move || {
+            let _ = tx.send(());
+            serde_json::Value::Null
+        };
+        super::refresh_thumbs_probe(&state, "share", 7.5, &ctx, later);
+        rx.recv_timeout(std::time::Duration::from_secs(20)).expect("probed again 2 s after the answer");
+    }
 }
 
 /// Only the Clear Cache action: the surrounding usage label/settings retain their owners.
@@ -468,12 +500,19 @@ fn preview_cache_section(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens)
             "Grid thumbnails and loupe previews stay on disk so photos open faster next time. Automatic estimates the space needed from the number of photos in this library and the size of the previews.",
         ),
     );
-    let used = app.session.media.rendered.disk().map(|d| d.size());
+    // (natively the folder is counted on the worker of the thumbnail folder's probe, never by the
+    // frame: it may be on a sleeping share, and after a move it is counted again)
+    #[cfg(not(target_arch = "wasm32"))]
+    let used = app.session.media.rendered.disk().map(lightcraft_preview::DiskCache::known_size);
+    #[cfg(target_arch = "wasm32")]
+    let used = app.session.media.rendered.disk().map(|d| Some(d.size()));
+    let used = match used {
+        None => crate::i18n::tr("memory only").to_string(),
+        Some(None) => crate::i18n::tr("Counting…").to_string(),
+        Some(Some(b)) => format!("{:.1} MB", b as f64 / 1048576.0),
+    };
     row(ui, t, crate::i18n::tr("In use"), |ui| {
-        ui.label(
-            RichText::new(used.map(|b| format!("{:.1} MB", b as f64 / 1048576.0)).unwrap_or_else(|| crate::i18n::tr("memory only").to_string()))
-                .color(t.text),
-        );
+        ui.label(RichText::new(used).color(t.text));
         clear_preview_cache_button(app, ui);
     });
     #[cfg(not(target_arch = "wasm32"))]
@@ -493,6 +532,17 @@ fn thumb_cache_folder(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens) {
     // the status without file system work; whether the folder is there and holds thumbnails is
     // looked at on a worker (a sleeping network share must not hold the frame), at most every 2 s
     let (mut loc, probe) = lightcraft_engine::cmd::previews::thumbs_status_job(&app.session);
+    // the probe also counts the cache in use when it has not yet (once: it keeps count), for "In use"
+    let cache = app.session.media.rendered.clone();
+    let probe = move || {
+        let found = probe();
+        if found["available"].as_bool() == Some(true)
+            && let Some(d) = cache.disk()
+        {
+            d.size();
+        }
+        found
+    };
     let probe_id = egui::Id::unique(("thumbs-probe", library));
     let probed: ThumbsProbe = ui.data_mut(|d| d.get_temp_mut_or_default::<ThumbsProbe>(probe_id).clone());
     let now = ui.input(|i| i.time);
@@ -511,10 +561,10 @@ fn thumb_cache_folder(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens) {
             &path,
             egui::TextStyle::Body.resolve(ui.style()),
             if available { t.text } else { t.error },
-            if custom { 0.0 } else { label_width(ui, "(library default)", egui::TextStyle::Body) },
+            if custom { 0.0 } else { label_width(ui, crate::i18n::tr("(library default)"), egui::TextStyle::Body) },
         );
         if !custom {
-            let r = ui.label(RichText::new("(library default)").color(t.text));
+            let r = ui.label(RichText::new(crate::i18n::tr("(library default)")).color(t.text));
             register(ui, "text:settingsThumbsDefault", r.rect);
         }
     });
@@ -528,7 +578,9 @@ fn thumb_cache_folder(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens) {
         );
     }
     let job = &loc["job"];
-    let busy = job["running"].as_bool().unwrap_or(false);
+    // (a change being checked counts as busy: the folders are looked at on a worker)
+    let checking = crate::thumbs_folder::checking(app);
+    let busy = job["running"].as_bool().unwrap_or(false) || checking;
     if !busy && (job["failedCount"].as_u64().is_some_and(|n| n > 0) || job["stopped"].is_string()) {
         let folder = job["from"].as_str().unwrap_or_default();
         // (stopped before the old folder was listed: nothing was counted, and every thumbnail is
@@ -563,29 +615,38 @@ fn thumb_cache_folder(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens) {
         }
         p
     };
-    let mut result = None;
+    let mut asked = None;
     ui.horizontal(|ui| {
         ui.add_space(LABEL_W);
         if app.services.pick_folder.is_some()
             && super::controls::button(ui, "settingsThumbsChoose", "Choose Folder…", !busy)
             && let Some(dir) = app.services.pick_folder.as_mut().and_then(|f| f())
         {
-            result = Some(app.run("library.thumbnailCacheLocation", ask(json!({"path": dir}))));
+            asked = Some(ask(json!({"path": dir})));
         }
         if super::controls::button(ui, "settingsThumbsReset", "Use Library Folder", custom && !busy) {
-            result = Some(app.run("library.thumbnailCacheLocation", ask(json!({"reset": true}))));
+            asked = Some(ask(json!({"reset": true})));
         }
     });
-    if let Some(r) = result {
-        // the folder changed (or not): looked at again at once
-        probed.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|_, p| p.running);
-        match r {
-            Ok(v) => {
-                let msg = thumbs_moved(&v["job"], v["same"].as_bool().unwrap_or(false));
-                app.toast(ui.ctx(), msg);
+    if let Some(p) = asked {
+        // the folders are looked at on a worker; the change is made, or its refusal shown, when that ends
+        let started = crate::thumbs_folder::change(app, &p, move |app, ctx, r| {
+            // the folder changed (or not): looked at again at once
+            probed.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|_, p| p.running);
+            match r {
+                Ok(v) => {
+                    let msg = thumbs_moved(&v["job"], v["same"].as_bool().unwrap_or(false));
+                    app.toast(ctx, msg);
+                }
+                Err(e) => app.toast(ctx, e),
             }
-            Err(e) => app.toast(ui.ctx(), e),
+        });
+        if let Err(e) = started {
+            app.toast(ui.ctx(), e);
         }
+    }
+    if checking {
+        hint(ui, t, crate::i18n::tr("Checking the folders…"));
     }
     hint(
         ui,
@@ -606,13 +667,15 @@ type ThumbsProbe = std::sync::Arc<std::sync::Mutex<std::collections::HashMap<Str
 struct ThumbsProbeState {
     /// The last answer of the probe (`{available, thumbnails}`), `None` before the first.
     found: Option<Value>,
-    /// When (UI time) the probe running or last run was asked for; `None`: ask at once.
+    /// When (UI time) the probe running was asked for, or the last one answered; `None`: ask at once.
     asked_at: Option<f64>,
     running: bool,
+    /// An answer landed since the last frame: the 2 s to the next probe start from that frame.
+    landed: bool,
 }
 
 /// The last answer of the thumbnail folder probe for the folder `key` names, without waiting for
-/// it: when that is older than 2 s (or was never asked for) and no probe of that folder runs,
+/// it: when 2 s have passed since that answer landed (or none was ever asked for) and no probe of that folder runs,
 /// `probe` is started on a worker, which repaints when its answer lands. A probe of another folder
 /// that still runs (a sleeping share chosen before) neither holds this one back nor answers for it;
 /// the answers of other folders are dropped once their probes end. (Where no thread can be
@@ -628,6 +691,10 @@ fn refresh_thumbs_probe(
     let mut all = state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     all.retain(|k, p| k == key || p.running);
     let st = all.entry(key.to_string()).or_default();
+    // (a slow probe is not asked again on the frame its answer lands)
+    if std::mem::take(&mut st.landed) {
+        st.asked_at = Some(now);
+    }
     if !st.running && st.asked_at.is_none_or(|at| now - at >= 2.0) {
         st.asked_at = Some(now);
         let (out, ctx, key) = (state.clone(), ctx.clone(), key.to_string());
@@ -637,6 +704,7 @@ fn refresh_thumbs_probe(
             if let Some(st) = all.get_mut(&key) {
                 st.found = Some(found);
                 st.running = false;
+                st.landed = true;
             }
             drop(all);
             ctx.request_repaint();

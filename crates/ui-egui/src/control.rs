@@ -551,6 +551,15 @@ fn on_worker(app: &mut LightcraftApp, ctx: &egui::Context, id: &str, params: &Va
             }
         }
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    if id == "library.thumbnailCacheLocation"
+        && let Some(started) = crate::thumbs_folder::ask(app, params, req.reply.clone())
+    {
+        // looks at the old and new folders (a sleeping share, say) on a worker: answered when the
+        // change is made or refused
+        ctx.request_repaint();
+        return Some(started);
+    }
     if id == "library.findSimilar" {
         // reads every photo: on a worker thread, answered when it is done
         let started = crate::find_similar::ask(app, params, req.reply.clone());

@@ -61,6 +61,8 @@ pub mod sync;
 pub mod tasks;
 pub mod theme;
 mod thumb;
+#[cfg(not(target_arch = "wasm32"))]
+mod thumbs_folder;
 mod title_bar;
 pub mod trash_run;
 pub mod widgets;

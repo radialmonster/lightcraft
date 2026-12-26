@@ -150,6 +150,14 @@ impl MediaCache {
         self.rendered = Arc::new(PreviewCache::with_disk_cache(rendered_budget(self.budget), disk));
     }
 
+    /// Take the rendered-thumbnail cache in use off this one without retiring it (a memory-only one
+    /// that nothing holds takes its place, so attaching the next one does not wait): for the
+    /// caller to retire off the UI thread, since that waits for its writes in flight (issue #903).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn unhook_rendered(&mut self) -> Arc<PreviewCache> {
+        std::mem::replace(&mut self.rendered, Arc::new(PreviewCache::memory(0)))
+    }
+
     /// Keep rendered thumbnails in memory only (the cache this replaces is retired, as in
     /// [`Self::attach_disk_cache`]): for a chosen folder that can't be used at all.
     pub fn detach_disk_cache(&mut self) {

@@ -3827,6 +3827,9 @@ fn thumbnail_cache_refusals(s: &mut Session, lib: &std::path::Path, other: &std:
     let to = away.join("thumbs");
     let err = s.execute(C, &json!({"path": to.to_string_lossy()})).unwrap_err().to_string();
     assert!(err.contains("existing"), "{err}");
+    let err = s.execute(C, &json!({"path": to.to_string_lossy(), "existing": "copy"})).unwrap_err().to_string();
+    assert!(err.contains("existing"), "{err}");
+    assert!(!to.exists(), "a refused change makes no folder");
     assert_eq!(s.execute(C, &json!({})).unwrap()["custom"], false);
 }
 
@@ -4108,6 +4111,12 @@ fn a_thumbnail_folder_change_that_cannot_be_saved_changes_nothing() {
     assert!(s.execute(C, &ask).is_err());
     assert_eq!(s.execute(C, &json!({})).unwrap()["custom"], false);
     assert_eq!(s.media.rendered.disk().map(|d| d.dir().to_path_buf()), Some(lib.join("thumbs")), "the folder in use stays");
+    // the folder made for the change is taken away again (off the caller's thread)
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while away.join("thumbs").exists() && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(!away.join("thumbs").exists(), "the folder made for a change that was not saved is gone");
     std::fs::remove_dir(&blocked).unwrap();
     let r = s.execute(C, &ask).unwrap();
     assert_eq!((r["custom"].clone(), r["handled"].clone()), (json!(true), json!(1)), "{r}");
@@ -9848,4 +9857,92 @@ fn convert_to_dng_replaces_source_facts_without_reusing_old_sensor_proxies() {
         assert_eq!(after.source, Source::File { path: output.into() });
         assert_eq!(std::fs::read(&raw).unwrap(), input);
     }
+}
+
+/// Changing the thumbnail cache folder waits for no write to the old folder in flight (issue #903:
+/// a thumbnail written to a sleeping share held the change, and the window with it): the cache
+/// used before is retired off the caller's thread, by the move itself before it touches a file,
+/// so that write still lands before the move and is carried with the rest. A Leave does not wait
+/// either. Both keep the low-space alert handed out this session.
+#[test]
+fn a_thumbnail_folder_change_waits_for_no_write_in_flight() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    const C: &str = "library.thumbnailCacheLocation";
+    let lib = temp_dir("thumbheld-lib");
+    let away = temp_dir("thumbheld-away");
+    std::fs::create_dir_all(&away).unwrap();
+    let (mut s, _) = thumbs_session(&lib);
+    let (a, b, c) = (away.join("a"), away.join("b"), away.join("c"));
+    let r = s.execute(C, &json!({"path": a.to_string_lossy(), "existing": "move", "wait": true})).unwrap();
+    assert_eq!(r["handled"], 1, "{r}");
+    s.disk_alert.raised = true;
+    let count = |d: &std::path::Path| lightcraft_preview::disk::stats(d, lightcraft_preview::disk::Place::Chosen).0;
+    // a write into the folder in use that does not end until it is let go (or 20 s pass)
+    let hold_write = |s: &Session, what: &'static [u8]| {
+        let open = Arc::new(AtomicBool::new(false));
+        let (entered, inside) = std::sync::mpsc::channel();
+        let entered = std::sync::Mutex::new(entered);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let gate_open = open.clone();
+        s.media.rendered.disk().unwrap().set_gate(Arc::new(move || {
+            let _ = entered.lock().unwrap().send(());
+            while !gate_open.load(Ordering::SeqCst) && std::time::Instant::now() < until {
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            true
+        }));
+        let cache = s.media.rendered.clone();
+        let generation = cache.generation();
+        let img = std::sync::Arc::new(lightcraft_raster::Rgba8 { width: 4, height: 4, data: vec![[1, 2, 3, 255]; 16] });
+        let writer = std::thread::spawn(move || cache.put_at(generation, lightcraft_preview::hash_bytes(what), img));
+        inside.recv().unwrap();
+        (open, writer)
+    };
+
+    let (open, writer) = hold_write(&s, b"in flight");
+    let r = s.execute(C, &json!({"path": b.to_string_lossy(), "existing": "move"})).unwrap();
+    assert!(!writer.is_finished(), "the change waited for the write in flight: {r}");
+    assert_eq!(r["job"]["running"], true, "{r}");
+    open.store(true, Ordering::SeqCst);
+    assert!(writer.join().unwrap(), "the write in flight lands");
+    let job = thumbs_job_end(&mut s);
+    assert_eq!((job["handled"].clone(), job["stopped"].clone()), (json!(2), Value::Null), "{job}");
+    assert_eq!((count(&a), count(&b)), (0, 2), "the write in flight was carried with the rest");
+
+    let (open, writer) = hold_write(&s, b"left");
+    let r = s.execute(C, &json!({"path": c.to_string_lossy(), "existing": "leave"})).unwrap();
+    assert!(!writer.is_finished(), "the change waited for the write in flight: {r}");
+    open.store(true, Ordering::SeqCst);
+    assert!(writer.join().unwrap());
+    assert_eq!(count(&b), 3, "left where it was");
+    assert!(s.disk_alert.raised, "the low-space alert of this session is not handed out again");
+    drop(s);
+    let _ = std::fs::remove_dir_all(&lib);
+    let _ = std::fs::remove_dir_all(&away);
+}
+
+/// A relative thumbnail cache folder written into prefs.json by hand would be found from where the
+/// app was started: an explicit Move or Delete of its thumbnails is refused (and so nothing there is
+/// touched), a Leave is not.
+#[test]
+fn thumbnails_of_a_relative_folder_are_never_moved_or_deleted() {
+    const C: &str = "library.thumbnailCacheLocation";
+    let lib = temp_dir("thumbrel-lib");
+    let away = temp_dir("thumbrel-away");
+    std::fs::create_dir_all(&away).unwrap();
+    let (mut s, _) = thumbs_session(&lib);
+    s.thumbs_dir = Some(std::path::PathBuf::from("relative-thumbs"));
+    s.attach_thumb_cache();
+    let to = away.join("thumbs");
+    for existing in ["move", "discard"] {
+        let err = s.execute(C, &json!({"path": to.to_string_lossy(), "existing": existing, "wait": true})).unwrap_err().to_string();
+        assert!(err.contains("absolute"), "{existing}: {err}");
+        assert!(s.thumbs_job.is_none(), "{existing}: nothing was started");
+    }
+    let r = s.execute(C, &json!({"path": to.to_string_lossy(), "existing": "leave"})).unwrap();
+    assert_eq!(r["custom"], true, "{r}");
+    drop(s);
+    let _ = std::fs::remove_dir_all(&lib);
+    let _ = std::fs::remove_dir_all(&away);
 }
