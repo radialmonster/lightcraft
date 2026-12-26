@@ -1015,6 +1015,107 @@ fn older_catalogs_already_carrying_mask_effects_require_an_upgrade() {
     }
 }
 
+/// One develop edit per field format 35 added to masks: an Invert between components, a brush a stroke started and
+/// an erase whose coverage adds up.
+fn mask_boundary_settings() -> [Arc<DevelopSettings>; 3] {
+    use lightcraft_develop::{BrushStroke, MaskComponent, MaskOp, MaskShape};
+    let brush = |from_stroke, accumulate| MaskComponent {
+        from_stroke,
+        name: None,
+        op: MaskOp::Subtract,
+        invert: false,
+        shape: MaskShape::Brush { strokes: vec![BrushStroke { accumulate, ..BrushStroke::default() }] },
+    };
+    let with = |mask: Mask| Arc::new(DevelopSettings { masks: vec![mask], ..DevelopSettings::default() });
+    [
+        with(Mask { inverted_prefixes: [0].into(), ..Mask::default() }),
+        with(Mask { components: vec![brush(true, false)], ..Mask::default() }),
+        with(Mask { components: vec![brush(false, true)], ..Mask::default() }),
+    ]
+}
+
+/// Review of #5582: a reader from before format 35 would drop where Invert sits between a mask's components and
+/// render another selection, so such an edit waits for the upgrade and is never appended to the older log.
+#[test]
+fn mask_boundaries_wait_for_a_durable_upgrade() {
+    let (base, log, _) = legacy_parts();
+    let files = MemStore::new();
+    files.set(SNAPSHOT, snap_at(34, &base, ""));
+    files.set(LOG, log.into_bytes());
+    let blocked = Refusing { files: files.clone(), refuse: |name| name == SNAPSHOT };
+    let (mut journal, _, report) = Journal::open(Box::new(blocked)).unwrap();
+    assert_eq!(report.upgraded_from, None);
+    let id = base.photos().next().unwrap().id;
+    let before = files.get(LOG);
+    for settings in mask_boundary_settings() {
+        let step = HistoryStep { label: "Mask".into(), settings: settings.clone(), start: false };
+        for op in [
+            Op::SetDevelop { id, settings: settings.clone(), label: "Mask".into(), edited: None },
+            Op::PushHistory { id, step: step.clone() },
+            Op::Batch { ops: vec![Op::PushHistory { id, step }] },
+        ] {
+            assert!(journal.needs_snapshot_for(std::slice::from_ref(&op)), "{op:?}");
+            assert!(journal.append(std::slice::from_ref(&op)).is_err());
+        }
+    }
+    assert_eq!(files.get(LOG), before);
+    // a mask without any of them is nothing new
+    let plain = Arc::new(DevelopSettings { masks: vec![Mask { invert: true, ..Mask::default() }], ..DevelopSettings::default() });
+    assert!(!journal.needs_snapshot_for(&[Op::SetDevelop { id, settings: plain, label: "Mask".into(), edited: None }]));
+}
+
+#[test]
+fn older_catalogs_already_carrying_mask_boundaries_require_an_upgrade() {
+    let (base, _, _) = legacy_parts();
+    let id = base.photos().next().unwrap().id;
+    for settings in mask_boundary_settings() {
+        let op = Op::Batch { ops: vec![Op::PushHistory { id, step: HistoryStep { label: "Mask".into(), settings, start: false } }] };
+        let mut edited = base.clone();
+        edited.apply(op.clone()).unwrap();
+        for version in [33, 34] {
+            for (snapshot, log) in
+                [(snap_at(version, &base, ""), format!("{}\n", encode_record(3, &op)).into_bytes()), (snap_at(version, &edited, ""), vec![])]
+            {
+                let files = MemStore::new();
+                files.set(SNAPSHOT, snapshot.clone());
+                files.set(LOG, log.clone());
+                let blocked = Refusing { files: files.clone(), refuse: |name| name == SNAPSHOT };
+                let error = Journal::open(Box::new(blocked)).err().expect("inverted mask selections require the upgrade");
+                assert!(matches!(error, CatalogError::Io(message) if message.contains("can't be upgraded")));
+                assert_eq!((files.get(SNAPSHOT), files.get(LOG)), (Some(snapshot), Some(log)));
+
+                let (_, catalog, report) = Journal::open(Box::new(files.clone())).unwrap();
+                assert_eq!(report.upgraded_from, Some(version));
+                assert!(!catalog.photo(id).unwrap().history.last().unwrap().settings.masks.is_empty());
+            }
+        }
+    }
+}
+
+/// Once the upgrade is written, the edit is appended and reads back whole after reopening.
+#[test]
+fn mask_boundaries_survive_reopen_after_the_upgrade() {
+    let (base, log, _) = legacy_parts();
+    let files = MemStore::new();
+    files.set(SNAPSHOT, snap_at(34, &base, ""));
+    files.set(LOG, log.into_bytes());
+    let (mut journal, mut catalog, report) = Journal::open(Box::new(files.clone())).unwrap();
+    assert_eq!(report.upgraded_from, Some(34));
+    assert_eq!(snapshot_version(&files), u64::from(VERSION));
+    let id = base.photos().next().unwrap().id;
+    let all = mask_boundary_settings();
+    let masks: Vec<Mask> = all.iter().flat_map(|s| s.masks.clone()).collect();
+    let settings = Arc::new(DevelopSettings { masks, ..DevelopSettings::default() });
+    let op = Op::SetDevelop { id, settings: settings.clone(), label: "Mask".into(), edited: None };
+    assert!(!journal.needs_snapshot_for(std::slice::from_ref(&op)));
+    catalog.apply(op.clone()).unwrap();
+    journal.append(&[op]).unwrap();
+    drop(journal);
+    let (_, reopened, report) = Journal::open(Box::new(files)).unwrap();
+    assert_eq!(report.upgraded_from, None);
+    assert_eq!(reopened.photo(id).unwrap().develop.masks, settings.masks, "every boundary, stroke brush and adding erase is kept");
+}
+
 #[test]
 fn sensor_promotion_waits_for_a_durable_upgrade_and_survives_reopen() {
     let mut base = Catalog::new();

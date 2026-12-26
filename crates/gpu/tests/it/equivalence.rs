@@ -983,6 +983,12 @@ fn cases() -> Vec<(&'static str, Edit)> {
                 ..Default::default()
             }];
         }),
+        ("masks (radial, then a soft erase and a tapered ⇧-click erase whose pieces count once)", |s| {
+            tapered_erase(s, false);
+        }),
+        ("masks (radial, then a soft erase and a tapered ⇧-click erase whose pieces count once, as Auto Mask strokes)", |s| {
+            tapered_erase(s, true);
+        }),
         ("masks (brush, process V16: an Auto Mask stroke keeps V15 accumulation)", |s| {
             s.process = lightcraft_develop::Process::V16.version();
             let stroke = BrushStroke {
@@ -3343,4 +3349,41 @@ fn local_moire_weighting_starts_at_the_same_size_as_on_the_cpu() {
         let gpu = |p: Process| lightcraft_gpu::render(&src, &raw, &at(p), &req, None).expect("gpu render").image.data;
         assert_eq!(gpu(Process::V31) == gpu(Process::V37), w == edge, "{w} px: V37 against V31 on the GPU");
     }
+}
+
+/// A radial with a stroke-started Subtract brush: a soft erase, then a ⇧-click erase cut into overlapping pieces
+/// whose size, feather and flow step from the first's (`BrushStroke::joins_previous`, as `mask.brushStroke` stores
+/// them), then one more erase of its own. `auto_mask`: the strokes are Auto Mask strokes, refined one by one.
+fn tapered_erase(s: &mut DevelopSettings, auto_mask: bool) {
+    let base = BrushStroke { accumulate: true, auto_mask, ..Default::default() };
+    let first = BrushStroke { points: vec![Point::new(0.3, 0.5)], size: 0.03, feather: 20.0, flow: 30.0, ..base.clone() };
+    let steps = 12;
+    let pieces = (0..steps).map(|i| {
+        let t = |i: usize| i as f64 / steps as f64;
+        let x = |t: f64| 0.3 + 0.4 * t;
+        BrushStroke {
+            points: vec![Point::new(x(t(i)), 0.5), Point::new(x(t(i + 1)), 0.5)],
+            size: 0.03 + 0.06 * t(i + 1),
+            feather: 20.0 + 40.0 * t(i + 1),
+            flow: 30.0 + 20.0 * t(i + 1),
+            joins_previous: i > 0,
+            ..base.clone()
+        }
+    });
+    let later = BrushStroke { points: vec![Point::new(0.5, 0.48), Point::new(0.55, 0.52)], size: 0.08, flow: 50.0, ..base.clone() };
+    let strokes = std::iter::once(first).chain(pieces).chain([later]).collect();
+    s.masks = vec![Mask {
+        components: vec![
+            MaskComponent {
+                from_stroke: false,
+                name: None,
+                op: MaskOp::Add,
+                invert: false,
+                shape: MaskShape::Radial { center: Point::new(0.5, 0.5), rx: 0.4, ry: 0.35, angle: 0.0, feather: 30.0, invert: false },
+            },
+            MaskComponent { from_stroke: true, name: None, op: MaskOp::Subtract, invert: false, shape: MaskShape::Brush { strokes } },
+        ],
+        adjust: lightcraft_develop::LocalAdjustments { exposure: -1.0, ..Default::default() },
+        ..Default::default()
+    }];
 }

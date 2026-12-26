@@ -343,12 +343,12 @@ fn hash_shape(shape: &MaskShape, h: &mut impl std::hash::Hasher) {
         MaskShape::Brush { strokes } => {
             strokes.len().hash(h);
             for s in strokes {
-                let BrushStroke { points, size, feather, flow, density, erase, auto_mask, pressure, accumulate } = s;
+                let BrushStroke { points, size, feather, flow, density, erase, auto_mask, pressure, accumulate, joins_previous } = s;
                 hash_points(points, h);
                 for v in [size, feather, flow, density] {
                     hash_f64(*v, h);
                 }
-                (erase, auto_mask, accumulate).hash(h);
+                (erase, auto_mask, accumulate, joins_previous).hash(h);
                 pressure.len().hash(h);
                 for p in pressure {
                     p.to_bits().hash(h);
@@ -937,6 +937,9 @@ pub struct BrushDabs {
     /// Paint that adds its coverage to what is there (`o + a - o·a`) instead of combining by `max`
     /// ([`BrushStroke::accumulate`]).
     pub accumulate: bool,
+    /// Accumulating paint that is a piece of the same ⇧-click line as the stroke before it
+    /// ([`BrushStroke::joins_previous`]): the line's pieces combine by `max`, and the line adds its coverage once.
+    pub joins: bool,
     /// Auto Mask: paint only pixels like the one under each dab, then snap to edges.
     pub auto: bool,
     /// Pen pressure (0..1) of each dab, parallel to `dabs`; empty when the stroke has no pressure data (full pressure).
@@ -1125,6 +1128,7 @@ pub fn brush_dabs_within(s: &BrushStroke, frame: &Frame, w: usize, h: usize, max
         density: (s.density / 100.0).clamp(0.0, 1.0) as f32,
         erase: s.erase,
         accumulate: s.accumulate && !s.erase,
+        joins: s.accumulate && !s.erase && s.joins_previous,
         auto: s.auto_mask,
         pressure,
         flows: Vec::new(),
@@ -1462,7 +1466,7 @@ fn stamp_stroke(bd: &BrushDabs, bounds: (usize, usize, usize, usize), origin: (u
 }
 
 /// Stamp brush strokes into `out` (max-combine; erase strokes subtract; accumulating paint adds
-/// its coverage, [`BrushDabs::accumulate`]). Auto Mask strokes weight
+/// its coverage, [`BrushDabs::accumulate`], once for the pieces of one ⇧-click line, [`BrushDabs::joins`]). Auto Mask strokes weight
 /// each dab by [`auto_similarity`] to the pixel under its centre and are refined with
 /// [`guided_cross`] on log luminance.
 pub(crate) fn rasterize_brush(strokes: &[BrushStroke], frame: &Frame, guide: Option<(&Rgb32f, &Plane)>, out: &mut Plane) -> Option<()> {
@@ -1473,12 +1477,17 @@ pub(crate) fn rasterize_brush(strokes: &[BrushStroke], frame: &Frame, guide: Opt
     // one dab budget for the whole mask, as the GPU path keeps: a stroke's own cap alone let a
     // thousand far-flung two-point strokes build and stamp a billion dabs
     let mut room = MAX_STROKE_DABS;
+    let mut line = LineCoverage::default();
     for s in strokes {
         if room == 0 {
             break;
         }
         let bd = brush_dabs_within(s, frame, w, h, room);
         room = room.saturating_sub(bd.dabs.len());
+        if !bd.joins {
+            // a stroke that is no further piece of the open ⇧-click line ends it
+            line.add_to(out);
+        }
         let bounds @ (x0, y0, x1, y1) = stroke_bounds(&bd, w, h);
         if x0 == x1 || y0 == y1 {
             continue;
@@ -1499,19 +1508,63 @@ pub(crate) fn rasterize_brush(strokes: &[BrushStroke], frame: &Frame, guide: Opt
                 *v = v.max(refined);
             }
         }
+        if bd.accumulate {
+            line.take_max(&alpha, (left, top), (w, h));
+            continue;
+        }
         for (y, row) in alpha.data.chunks_exact(alpha.width).enumerate() {
             for (o, &a) in out.row_mut(top + y)[left..right].iter_mut().zip(row) {
-                *o = if bd.erase {
-                    *o * (1.0 - a)
-                } else if bd.accumulate {
-                    *o + a - *o * a
-                } else {
-                    o.max(a)
-                };
+                *o = if bd.erase { *o * (1.0 - a) } else { o.max(a) };
             }
         }
     }
+    line.add_to(out);
     Some(())
+}
+
+/// The coverage of the accumulating strokes of one ⇧-click line not yet added to the brush ([`BrushDabs::joins`]):
+/// its pieces by `max`, in a plane the size of the brush's, and the pixels they reached.
+#[derive(Default)]
+struct LineCoverage {
+    plane: Option<Plane>,
+    /// `(x0, y0, x1, y1)`, end exclusive; empty while nothing is open.
+    bounds: (usize, usize, usize, usize),
+}
+
+impl LineCoverage {
+    /// Take a piece's coverage `alpha`, placed at `origin`, by `max` (a `w` × `h` brush).
+    fn take_max(&mut self, alpha: &Plane, origin: (usize, usize), (w, h): (usize, usize)) {
+        let plane = self.plane.get_or_insert_with(|| Plane::new(w, h));
+        let (left, top) = origin;
+        let right = (left + alpha.width).min(plane.width);
+        for (y, row) in alpha.data.chunks_exact(alpha.width.max(1)).enumerate() {
+            if top + y >= plane.height {
+                break;
+            }
+            for (o, &a) in plane.row_mut(top + y)[left.min(right)..right].iter_mut().zip(row) {
+                *o = o.max(a);
+            }
+        }
+        let (x0, y0, x1, y1) = self.bounds;
+        let bottom = (top + alpha.height).min(plane.height);
+        self.bounds = if x0 >= x1 || y0 >= y1 { (left, top, right, bottom) } else { (x0.min(left), y0.min(top), x1.max(right), y1.max(bottom)) };
+    }
+
+    /// Add the open line's coverage to `out` once (`o + a - o·a`), and start over with nothing open.
+    fn add_to(&mut self, out: &mut Plane) {
+        let (x0, y0, x1, y1) = std::mem::take(&mut self.bounds);
+        let Some(plane) = self.plane.as_mut() else { return };
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+        for y in y0..y1.min(out.height) {
+            let line = &mut plane.row_mut(y)[x0..x1];
+            for (o, a) in out.row_mut(y)[x0..x1].iter_mut().zip(line.iter_mut()) {
+                *o = *o + *a - *o * *a;
+                *a = 0.0;
+            }
+        }
+    }
 }
 
 #[cfg(test)]

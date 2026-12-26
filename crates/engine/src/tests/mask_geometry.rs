@@ -1576,6 +1576,49 @@ fn separate_soft_erases_on_a_shape_mask_accumulate() {
     assert_eq!(active_dev(&s).masks[0].components.len(), comps, "and all of them share the one Subtract brush");
 }
 
+/// Review of #5582: a soft ⇧-click erase on a shape mask whose size, feather and flow changed since the last stroke is
+/// cut into overlapping pieces so it tapers; the pieces are one erase, so where they overlap it takes what one piece
+/// takes (their maximum), not each piece's share in turn. Before, two pieces of 0.4 there erased 0.64.
+#[test]
+fn a_tapered_soft_erase_counts_once_where_its_pieces_overlap() {
+    use lightcraft_develop::BrushStroke;
+    use lightcraft_pipeline::{geometry::Frame, masks::evaluate_one};
+    use lightcraft_raster::{Plane, Rgb32f};
+    const N: usize = 40;
+    let frame = Frame::new(N, N, &Default::default(), true);
+    let alpha = |mask: &Mask| evaluate_one(mask, &frame, N, N, &Rgb32f::new(N, N), &Plane::new(N, N), 0.0, None).data;
+    let mut s = big_radial(false);
+    s.execute("mask.brushStroke", &json!({"points": [[0.3, 0.5]], "size": 0.04, "feather": 20, "flow": 30, "erase": true})).unwrap();
+    let before = active_dev(&s).masks.remove(0);
+    let line = json!({"points": [[0.7, 0.5]], "size": 0.12, "feather": 60, "flow": 50, "erase": true, "connect": true});
+    let r = s.execute("mask.brushStroke", &line).unwrap();
+    assert_eq!(r["connected"], json!(true));
+    let after = active_dev(&s).masks.remove(0);
+    let MaskShape::Brush { strokes } = &after.components[1].shape else { panic!("{after:?}") };
+    let pieces = &strokes[1..];
+    assert!(pieces.len() > 4 && pieces.iter().all(|p| p.accumulate), "the line is cut into adding pieces: {}", pieces.len());
+    assert!(!pieces[0].joins_previous && pieces[1..].iter().all(|p| p.joins_previous), "{pieces:?}");
+    // each piece's coverage alone, as plain paint, and their maximum per pixel
+    let alone = |p: &BrushStroke| {
+        let shape = MaskShape::Brush { strokes: vec![BrushStroke { accumulate: false, joins_previous: false, ..p.clone() }] };
+        alpha(&Mask { components: vec![MaskComponent { from_stroke: false, name: None, op: MaskOp::Add, invert: false, shape }], ..Mask::default() })
+    };
+    let covers: Vec<Vec<f32>> = pieces.iter().map(alone).collect();
+    let most: Vec<f32> = (0..N * N).map(|i| covers.iter().map(|c| c[i]).fold(0.0, f32::max)).collect();
+    let overlapped = (0..N * N).filter(|&i| covers.iter().filter(|c| c[i] > 0.05 && c[i] < 0.95).count() > 1).count();
+    assert!(overlapped > 0, "some pixels lie under two soft pieces");
+    let (before, after) = (alpha(&before), alpha(&after));
+    for i in 0..N * N {
+        let once = before[i] * (1.0 - most[i]);
+        assert!((after[i] - once).abs() < 1e-4, "pixel ({}, {}): the line erased {} → {}, once is {once}", i % N, i / N, before[i], after[i]);
+    }
+    // a later erase is a stroke of its own and still takes more
+    s.execute("mask.brushStroke", &json!({"points": [[0.5, 0.5]], "size": 0.12, "feather": 60, "flow": 50, "erase": true})).unwrap();
+    let later = alpha(&active_dev(&s).masks.remove(0));
+    let centre = (N / 2) * N + N / 2;
+    assert!(later[centre] < after[centre] - 0.05, "{} after {}", later[centre], after[centre]);
+}
+
 /// The coverage of an erase stored as paint in a stroke-started Subtract brush adds up (`BrushStroke::accumulate`),
 /// on the CPU as erase strokes in a brush multiply down; plain paint still combines by `max`, so a saved brush renders
 /// as before.

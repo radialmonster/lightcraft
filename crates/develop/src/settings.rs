@@ -1607,6 +1607,12 @@ pub struct BrushStroke {
     /// before. Ignored on an erase stroke.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub accumulate: bool,
+    /// An [`accumulate`](Self::accumulate) stroke that is a piece of the same tapered ⇧-click line as the stroke
+    /// before it: the line's pieces overlap, so their coverage is taken by `max` and only that adds to what the
+    /// brush had before the line, which counts once however many pieces cross a pixel. Off (absent) on the first
+    /// piece and everywhere else; ignored on a stroke that does not accumulate.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub joins_previous: bool,
 }
 
 impl BrushStroke {
@@ -1629,6 +1635,7 @@ impl Default for BrushStroke {
             auto_mask: false,
             pressure: Vec::new(),
             accumulate: false,
+            joins_previous: false,
         }
     }
 }

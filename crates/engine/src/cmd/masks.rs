@@ -295,7 +295,8 @@ const MAX_TAPER_STEPS: usize = 64;
 /// The strokes a ⇧-click adds: `to` drawn on from point `from`, the last point of stroke `last` (a straight segment
 /// to `to`'s first point, then the rest of `to`). When the brush's size, feather or flow changed since `last`, the
 /// segment is cut into pieces whose values step from `last`'s to `to`'s, so the line tapers; strokes combine by their
-/// maximum, so the pieces join without building up.
+/// maximum, so the pieces join without building up. Strokes whose coverage adds up ([`BrushStroke::accumulate`]) mark
+/// every piece after the first [`BrushStroke::joins_previous`], so the line still counts once where its pieces overlap.
 fn connected_strokes(from: Point, last: &BrushStroke, to: BrushStroke) -> Vec<BrushStroke> {
     let Some(&first) = to.points.first() else { return vec![to] };
     let same = |a: f64, b: f64| (a - b).abs() <= 1e-9;
@@ -318,6 +319,7 @@ fn connected_strokes(from: Point, last: &BrushStroke, to: BrushStroke) -> Vec<Br
     let steps = (needed.ceil() as usize).clamp(1, MAX_TAPER_STEPS);
     let lerp = |a: f64, b: f64, t: f64| a + (b - a) * t;
     let at = |t: f64| Point::new(lerp(from.x, first.x, t), lerp(from.y, first.y, t));
+    let joins = to.accumulate;
     let mut out: Vec<BrushStroke> = (0..steps)
         .map(|i| {
             let (t0, t1) = (i as f64 / steps as f64, (i + 1) as f64 / steps as f64);
@@ -328,12 +330,13 @@ fn connected_strokes(from: Point, last: &BrushStroke, to: BrushStroke) -> Vec<Br
                 feather: lerp(last.feather, to.feather, t1),
                 flow: lerp(last.flow, to.flow, t1),
                 pressure: if pressured { vec![p(t0), p(t1)] } else { Vec::new() },
+                joins_previous: joins && i > 0,
                 ..to.clone()
             }
         })
         .collect();
     if to.points.len() > 1 {
-        out.push(to);
+        out.push(BrushStroke { joins_previous: joins, ..to });
     }
     out
 }
@@ -475,6 +478,7 @@ pub fn specs() -> Vec<CommandSpec> {
                     auto_mask: bool_or(p, "autoMask", false),
                     pressure: pressure_list(p.get("pressure"), pts_len)?,
                     accumulate: false,
+                    joins_previous: false,
                 };
                 let connect = bool_or(p, "connect", false);
                 let again = bool_or(p, "continue", false);

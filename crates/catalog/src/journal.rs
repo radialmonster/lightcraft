@@ -69,8 +69,8 @@
 //! source facts before v18, measured lens shading before v20, missing-metadata smart album
 //! filters before v21, film fields (film notes, film rules and film search tokens) before v25,
 //! DNG origins before v27, Fujifilm recipes before v28, JPEG-only filters before v29, enabled
-//! infrared settings before v30, sensor promotion history before v31, country codes before v32 and mask effects (Grain,
-//! section eyes, Point Color) before v33.)
+//! infrared settings before v30, sensor promotion history before v31, country codes before v32, mask effects (Grain,
+//! section eyes, Point Color) before v33 and inverted selections inside masks before v35.)
 //!
 //! | Version | Written by | Adds |
 //! |---|---|---|
@@ -109,6 +109,7 @@
 //! | 32 | ISO country code of a photo | `Meta.country_code`, `Op::SetCountryCode` |
 //! | 33 | local effects on masks: Grain, section eyes, Point Color | `LocalAdjustments.grain`, `Mask.disabled_sections`, `Mask.point_colors` (develop settings) |
 //! | 34 | a library states what its missing develop settings read as (#800) | `catalog.snap` `defaults` |
+//! | 35 | Invert between a mask's components, and the brushes and erases strokes add after it (#2677) | `Mask.inverted_prefixes`, `MaskComponent.from_stroke`, `BrushStroke.accumulate`, `BrushStroke.joins_previous` (develop settings) |
 //!
 //! Rules:
 //! - **Bump [`VERSION`]** (and add a row above) in the change that adds an [`Op`] variant or a
@@ -155,7 +156,7 @@
 //!   album with a Custom Order (`Op::AddAlbum`, alone or in a batch) uses a tag that every build
 //!   before format 26 refuses. Otherwise they would accept the op and silently drop the new field.
 //!   If an older snapshot or a replayed log record already carries enabled infrared settings,
-//!   sensor promotion history or mask effects, the upgrade must succeed before the library opens.
+//!   sensor promotion history, mask effects or inverted mask selections, the upgrade must succeed before the library opens.
 //! - **A newer format is refused, untouched**: a snapshot whose `version` is above [`VERSION`],
 //!   or a log record whose CRC matches (so it is exactly what was written) but whose op doesn't
 //!   parse, fails [`Journal::open`] with [`CatalogError::Newer`] before any file is modified — it
@@ -209,9 +210,13 @@ const MASK_EFFECTS_FORMAT_VERSION: u32 = 33;
 /// waits for it: a record states what it holds whatever the library's format is.
 #[cfg(test)]
 pub(crate) const STATED_DEFAULTS_FORMAT_VERSION: u32 = 34;
+/// The format that preserves where Invert sits between a mask's components, the brushes strokes started and the
+/// erases whose coverage adds up ([`settings_have_mask_boundaries`]): an older reader drops them and renders another
+/// selection.
+const MASK_BOUNDARY_FORMAT_VERSION: u32 = 35;
 /// The catalog format this build writes (and the newest it reads). See the module docs →
 /// *Format versions*; bump it whenever an [`Op`] variant or a serialized field is added.
-pub const VERSION: u32 = 34;
+pub const VERSION: u32 = 35;
 
 /// When [`Journal::wants_snapshot`] says it's time to compact the log.
 ///
@@ -523,6 +528,22 @@ fn settings_have_mask_effects(s: &lightcraft_develop::DevelopSettings) -> bool {
 
 fn has_mask_effects(op: &Op) -> bool {
     any_settings(op, settings_have_mask_effects)
+}
+
+/// A mask with an inversion boundary between its components (`Mask.inverted_prefixes`), a brush a stroke started
+/// (`MaskComponent.from_stroke`) or paint whose coverage adds up (`BrushStroke.accumulate`, and the pieces of one
+/// ⇧-click line of it, `BrushStroke.joins_previous`).
+fn settings_have_mask_boundaries(s: &lightcraft_develop::DevelopSettings) -> bool {
+    s.masks.iter().any(|m| {
+        !m.inverted_prefixes.is_empty() || m.components.iter().any(|c| {
+            c.from_stroke
+                || matches!(&c.shape, lightcraft_develop::MaskShape::Brush { strokes } if strokes.iter().any(|st| st.accumulate || st.joins_previous))
+        })
+    })
+}
+
+fn has_mask_boundaries(op: &Op) -> bool {
+    any_settings(op, settings_have_mask_boundaries)
 }
 
 fn has_sensor_promotion(op: &Op) -> bool {
@@ -1060,9 +1081,11 @@ impl Journal {
         let predates_infrared = snapshot_version.unwrap_or(0) < INFRARED_FORMAT_VERSION;
         let predates_sensor_promotion = snapshot_version.unwrap_or(0) < SENSOR_PROMOTION_FORMAT_VERSION;
         let predates_mask_effects = snapshot_version.unwrap_or(0) < MASK_EFFECTS_FORMAT_VERSION;
+        let predates_mask_boundaries = snapshot_version.unwrap_or(0) < MASK_BOUNDARY_FORMAT_VERSION;
         let mut requires_upgrade = (predates_infrared && catalog.photos().any(|photo| photo.settings_holders().any(|s| s.infrared)))
             || (predates_sensor_promotion && catalog.photos().any(|photo| photo.sensor_promoted))
-            || (predates_mask_effects && catalog.photos().any(|photo| photo.settings_holders().any(|s| settings_have_mask_effects(s))));
+            || (predates_mask_effects && catalog.photos().any(|photo| photo.settings_holders().any(|s| settings_have_mask_effects(s))))
+            || (predates_mask_boundaries && catalog.photos().any(|photo| photo.settings_holders().any(|s| settings_have_mask_boundaries(s))));
 
         // Scan records; `good_end` is the byte offset just past the last good record.
         let mut pos = 0usize;
@@ -1107,7 +1130,8 @@ impl Journal {
                     requires_upgrade = requires_upgrade
                         || (predates_infrared && has_infrared(&op))
                         || (predates_sensor_promotion && has_sensor_promotion(&op))
-                        || (predates_mask_effects && has_mask_effects(&op));
+                        || (predates_mask_effects && has_mask_effects(&op))
+                        || (predates_mask_boundaries && has_mask_boundaries(&op));
                     // (a batch that was only partly taken back when it was applied is logged as it was: replaying it is
                     // not damage, see `Catalog::replay_op`)
                     if catalog.replay_op(op).is_err() {
@@ -1493,8 +1517,8 @@ impl Journal {
     /// must upgrade it first: source facts before v18, measured lens shading before v20, smart album
     /// filters on missing metadata before v21, film notes and film rules before v25, DNG origins before v27,
     /// Fujifilm recipes before v28, enabled infrared settings before v30, sensor promotion history before v31,
-    /// country codes before v32, and mask effects (Grain, section eyes, Point Color) before v33. Check each change
-    /// against its own minimum version. In this build's format, this always returns false. Other format changes can
+    /// country codes before v32, mask effects (Grain, section eyes, Point Color) before v33, and inverted selections
+    /// inside masks before v35. Check each change against its own minimum version. In this build's format, this always returns false. Other format changes can
     /// still be written when an upgrade is deferred.
     pub fn needs_snapshot_for(&self, ops: &[Op]) -> bool {
         let Some(behind) = self.behind else { return false };
@@ -1507,6 +1531,7 @@ impl Journal {
         let code = self.needs_snapshot_for_country_code();
         let sensor_promotion = behind < SENSOR_PROMOTION_FORMAT_VERSION;
         let mask_effects = behind < MASK_EFFECTS_FORMAT_VERSION;
+        let mask_boundaries = behind < MASK_BOUNDARY_FORMAT_VERSION;
         let mut pending: Vec<_> = ops.iter().collect();
         while let Some(op) = pending.pop() {
             match op {
@@ -1529,6 +1554,7 @@ impl Journal {
                 _ if infrared && has_infrared(op) => return true,
                 _ if sensor_promotion && has_sensor_promotion(op) => return true,
                 _ if mask_effects && has_mask_effects(op) => return true,
+                _ if mask_boundaries && has_mask_boundaries(op) => return true,
                 _ => {}
             }
         }
@@ -1542,7 +1568,7 @@ impl Journal {
         }
         if self.needs_snapshot_for(ops) {
             return Err(CatalogError::Io(format!(
-                "save a format v{VERSION} snapshot before journaling source facts, lens shading, newer filter conditions, film fields, DNG origins, Fujifilm recipes, infrared settings, sensor promotion history, country codes or mask effects"
+                "save a format v{VERSION} snapshot before journaling source facts, lens shading, newer filter conditions, film fields, DNG origins, Fujifilm recipes, infrared settings, sensor promotion history, country codes, mask effects or inverted mask selections"
             )));
         }
         let t0 = web_time::Instant::now();
