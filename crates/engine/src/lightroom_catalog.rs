@@ -1809,7 +1809,7 @@ pub(crate) fn apply_prepared(s: &mut crate::Session, mut data: CatalogImport, co
             stored_edited = id.edited.is_some() && !made_by_import && !id.untouched_local();
             // (when an earlier row of this import staged it, this row composes onto what that row gave it: still the
             // file's alone when no earlier row brought settings)
-            file_only = if planned.contains_key(&id.id) { still_file_only.contains(&id.id) } else { made_by_import || id.untouched_local() };
+            file_only = FileOnly::of(&still_file_only, planned.contains_key(&id.id), id.id, made_by_import || id.untouched_local());
             // an earlier row of this import that resolved to the same photo staged it: this row starts from what that
             // row gave it (profile, settings, metadata, keywords…), so the rows compose in order instead of this one
             // putting the stored photo back over the earlier row's ops
@@ -2034,11 +2034,7 @@ pub(crate) fn apply_prepared(s: &mut crate::Session, mut data: CatalogImport, co
         let earlier = if copy_masters.contains(&src.source_id) || repeated { planned.insert(photo_id, p.clone()) } else { None };
         // (what the next row of the photo starts from: still only its file's settings unless this row gave it some or
         // keeps the library's)
-        if repeated && file_only && !keep_develop && !gave_settings {
-            still_file_only.insert(photo_id);
-        } else {
-            still_file_only.remove(&photo_id);
-        }
+        FileOnly::stays(&mut still_file_only, photo_id, repeated && file_only && !keep_develop && !gave_settings);
         if let Some(stored) = s.catalog.photo(p.id).cloned() {
             // The photo as the batch has it before this row's ops: what an earlier row of this import staged for it
             // (its ops come before this row's), else the stored record. Every before/after comparison below goes
@@ -2102,6 +2098,26 @@ fn keep_copy_master(states: &mut HashMap<i64, Photo>, copy_masters: &HashSet<i64
 /// its path): where in the import's ops each is added, whether it was made from the catalog's row alone (offline), and
 /// the develop state it was made with ([`StartState`]). The later row composes onto the record as staged and replaces
 /// that op, as a library photo's rows compose, instead of adding another record for the file.
+/// Which photos staged for a later row of the same file still have only what their own file gave them (#3434).
+struct FileOnly;
+
+impl FileOnly {
+    /// Whether the library photo `id` has only its own file's settings before this row: as the earlier rows left it
+    /// when one staged it (`staged`), else as the library holds it (`stored`).
+    fn of(still: &HashSet<PhotoId>, staged: bool, id: PhotoId, stored: bool) -> bool {
+        if staged { still.contains(&id) } else { stored }
+    }
+
+    /// Records whether `id` still has only its own file's settings after this row.
+    fn stays(still: &mut HashSet<PhotoId>, id: PhotoId, file_only: bool) {
+        if file_only {
+            still.insert(id);
+        } else {
+            still.remove(&id);
+        }
+    }
+}
+
 #[derive(Default)]
 struct AddedRecords(HashMap<PhotoId, Added>);
 
