@@ -753,6 +753,21 @@ fn export_preset_names_are_translated_in_every_catalog() {
     }
 }
 
+/// The About dialog fills the font credit's group name into its translated "Fonts: {} (OFL)" sentence, so a
+/// language that translates the sentence must translate the name too, or the line mixes two languages (#6208).
+#[test]
+fn the_font_group_name_is_translated_wherever_the_font_credit_is() {
+    let sentence = "MIT OR Apache-2.0. Fonts: {} (OFL). Icons: original.";
+    let group = crate::theme::CRAFT_FONTS_GROUP;
+    for language in Locale::ALL.iter().filter(|language| **language != Locale::En) {
+        if !formats_catalog(language.code()).get(sentence).is_some_and(|text| !text.is_empty() && text != sentence) {
+            continue;
+        }
+        let name = language.tr(group);
+        assert!(!name.is_empty() && name != group, "{}: the font credit names {name:?} in English", language.code());
+    }
+}
+
 /// Smart-album choice values read as words in every language (English "Public Domain", German
 /// "Gemeinfrei"), never as rule ids like `publicDomain`; an id the field doesn't know shows as
 /// written. Unlike other labels these must be translated: an untranslated one would be English
