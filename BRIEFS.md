@@ -563,3 +563,9 @@ PR #7005 has four new threads by wanikhawar (threads/7005.md, see "PR round"). c
 
 ## review-6935-c1
 Review claude/6935-c1 at c6776caa5 (one commit on PR #6935's head 27642f4c7); claude/report-6935-c1, threads/6935.md. Above all: no thumbnail or other file is ever lost or deleted from a folder not chosen, a gate or probe never hangs the app or the quit, cost of decoding copies in a large move. Report claude/report-6935-c1-review, done by 11:20 UTC.
+
+## review-5558-c1
+Review claude/5558-c1 at 1c26beb9b: the merge e45d260fa (were main's and the PR's changes both kept in the smart-preview code) and the fix commit, on PR #5558's head 6ea1d0d72; claude/report-5558-c1, threads/5558.md. Above all: version numbers and which proxies get rebuilt, no original read twice or whole without need, normal photos with little colour not taken for monochrome previews. Report claude/report-5558-c1-review, done by 11:25 UTC.
+
+## review-6933-c1
+Review claude/6933-c1 at 983c8d601 (one commit on PR #6933's head d7d399eb4); claude/report-6933-c1, threads/6933.md. Above all: variant memory still bounded (a window hidden or minimised for long, no frames drawn), no asked face starved, no file deleted that isn't the journal's. Report claude/report-6933-c1-review, done by 11:15 UTC.
