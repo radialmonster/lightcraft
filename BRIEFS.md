@@ -54,3 +54,18 @@ claude/2556-r2 (eb96b8b0c) got a review: REPORT.md on claude/report-2556-r2-revi
 
 ## 2683-r2
 claude/2683-lock (b13760b8a) got a review: REPORT.md on claude/report-2683-review. New branch claude/2683-r2, ONE commit on current upstream/main, much smaller: keep the set of tokens this process holds, the InThisProcess refusal and its message (naming the program, promising nothing about a restart); drop the registry's backtraces; one backtrace at the refusal, taken outside the mutex; no token in the log; the unknown case logged only as what is known; the test helper reused. Of the review's follow-ups take only the leftover note when the holder can't write its own, and only if it is a few lines. Correct What's New and the PR text (Part of #2683, no cause found). Report to claude/report-2683-r2.
+
+## 6866-b
+REPORT.md on claude/report-6866 found the cause of #6866 and #6276 and lists three ways. Do option B: undo entries carry the waiting Subject requests of the state they restore, a result or a failure settles every entry that holds the request (fill or remove, the rule drop_waiting follows for the current settings), and undo and redo reconnect a request that still runs. No change to the saved format. Keep it small; put the settling in one place used for the current settings and for the entries. Take the message in segment/paste.rs:261 with it only if it is a few lines. Say in the PR what stays open (restart, virtual copy, Lens Blur's Find Subject unless it falls out of the same code). Branch claude/6866-fix, report claude/report-6866-b, `Fixes #6866` and `Fixes #6276` if both are.
+
+## 6699
+Hair and scratch detection: the parallel-family filter also counts pieces of the same line, so a scratch broken into five or more strokes loses its middle pieces (crates/pipeline/src/film_dust.rs, about lines 1176-1190). A neighbour must lie beside the stroke, not along it. Choose the limit from what the detector's own evaluation set and tests say, not by guess, and show that real parallel structures (blinds, fences, fabric) are still dropped.
+
+## 6188
+A stated 35 mm-family format on a strip without visible holes forces the 35 mm scale on a 120 strip, so a confident wrong crop comes out instead of a refusal (crates/film/src/strip.rs, about line 553). Read what 7e3780759 (#5786) did for the neighbouring case. Made-up strips only for tests; a 35 mm strip with hidden holes and the right hint must still crop. Leave #6104's other cases alone.
+
+## 6262
+Smoothing a pooled join with no pairs moves the photo's own knots, learned from its embedded JPEG (crates/engine/src/camera_preview/colour.rs about 230, tone.rs about 259, proxy.rs about 725). The own knots must stay within the tolerance the code promises. Say how much a render changes at worst and whether a cache version must go up under AGENTS.md.
+
+## 6117
+Erase goes to the last brush of a mask, not to where it lands (crates/engine/src/cmd/masks.rs about 491, crates/pipeline/src/masks.rs about 1485). Our open PR #5582 changes the same routing for inverted masks: read its diff first, build this on current main so that both can land, and name the overlap in the PR body. A person who erases over a gradient or an object expects the mask to be gone there. Decide between the brush selected in the panel and a new Subtract brush at the end, look at how the panel, undo, drawing one stroke after another, and saved edits behave, and don't change how existing masks render.
