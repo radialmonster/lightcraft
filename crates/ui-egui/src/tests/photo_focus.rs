@@ -235,7 +235,8 @@ fn rating(h: &Headless, id: lightcraft_catalog::PhotoId) -> u8 {
 }
 
 /// With the active photo filtered out of the grid, Tab enters on a photo that is shown, and that photo becomes the
-/// active one: the photo keys act on the photo the focus is on, never on a hidden one.
+/// active one: the photo keys act on the photo the focus is on, never on a hidden one, even a rating typed right after
+/// the Tab, in the same pass (the focus moves at the start of the pass, before the shortcuts read the rating).
 #[test]
 fn tab_into_a_grid_that_hides_the_active_photo_makes_the_focused_photo_the_active_one() {
     let mut h = demo("view.photoGrid");
@@ -247,19 +248,29 @@ fn tab_into_a_grid_that_hides_the_active_photo_makes_the_focused_photo_the_activ
     key(&mut h, "1", false);
     let hidden = order[2];
     assert_eq!(rating(&h, hidden), 1);
+    // the focus on the control just before the grid's photos, so the next Tab lands on them
+    assert!(tab_until(&mut h, false, on_a_thumbnail), "Tab never reached a photo of the grid");
+    key(&mut h, "Tab", true);
+    assert!(!on_a_thumbnail(&h) && h.view.ctx.memory(|m| m.focused()).is_some(), "Shift+Tab moved the focus to the control before");
     assert!(h.app.run("library.filter", json!({"rating": 5})).is_ok());
     h.settle(SETTLE);
     let shown = visible(&mut h);
     assert!(!shown.contains(&hidden) && !shown.is_empty(), "the filter hides the active photo and shows others");
     assert_eq!(h.app.session.active(), Some(hidden), "the hidden photo is still the active one");
-    assert!(tab_until(&mut h, false, on_a_thumbnail), "Tab never reached a photo of the grid");
+    let ratings = |h: &Headless| shown.iter().map(|id| rating(h, *id)).collect::<Vec<_>>();
+    let before = ratings(&h);
+    // a rating no shown photo has: the filter shows five-star photos only
+    let key = |key, pressed| egui::Event::Key { key, physical_key: Some(key), pressed, repeat: false, modifiers: egui::Modifiers::NONE };
+    h.events.extend([key(egui::Key::Tab, true), key(egui::Key::Tab, false), key(egui::Key::Num2, true)]);
+    h.events.extend([egui::Event::Text("2".to_owned()), key(egui::Key::Num2, false)]);
+    for _ in 0..3 {
+        h.step();
+    }
     let focused = focused_name(&h);
-    let on = shown.iter().copied().find(|id| thumb(*id) == focused).expect("the focus is on a photo the grid shows");
-    assert_eq!(h.app.session.active(), Some(on), "the focused photo is the active one");
-    let before = rating(&h, on);
-    let stars = if before == 2 { "3" } else { "2" };
-    key(&mut h, stars, false);
-    assert_ne!(rating(&h, on), before, "the rating key rates the focused photo");
+    let on = shown.iter().position(|id| thumb(*id) == focused).expect("the Tab put the focus on a photo the grid shows");
+    assert_eq!(h.app.session.active(), shown.get(on).copied(), "the focused photo is the active one");
+    let rated = ratings(&h).iter().zip(&before).enumerate().filter(|(_, (now, was))| now != was).map(|(at, _)| at).collect::<Vec<_>>();
+    assert_eq!(rated, vec![on], "the rating typed with the Tab rates the focused photo, and only it: {before:?} -> {:?}", ratings(&h));
     assert_eq!(rating(&h, hidden), 1, "the hidden photo keeps its rating");
 }
 

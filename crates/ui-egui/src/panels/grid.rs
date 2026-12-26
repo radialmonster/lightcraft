@@ -1141,13 +1141,11 @@ fn cell(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId, r: Rect, view: 
     if let Some(resp) = &resp {
         crate::widgets::register_response(format!("thumb:{}", id.0), r, resp);
         super::second::thumbnail(app, id, resp);
-        // the stop gained the focus from the keyboard (Tab, Shift+Tab), not a click
-        let by_key = resp.gained_focus() && !ui.ctx().input(|i| i.pointer.any_pressed() || i.pointer.any_released());
-        if by_key && app.session.active() != Some(id) {
-            // the stop fell back to the first photo because the active one is filtered out of the grid: the selection
-            // follows the focus, so the photo keys act on the photo that is announced, not on a hidden one
-            let _ = app.run("library.select", serde_json::json!({"ids": [id.0], "active": id.0}));
+        if stop {
+            ui.ctx().data_mut(|d| d.insert_temp(grid_stop_key(), GridStop { widget: resp.id, photo: id }));
         }
+        // (the shortcuts have usually done this already, before the photo keys of the pass: `select_tab_entry`)
+        let by_key = enter_by_key(app, ui.ctx(), resp.id, id);
         if by_key && !ui.clip_rect().contains_rect(r) {
             // Tab came to a photo scrolled out of view: bring it into view, as an arrow move does
             ui.scroll_to_rect(r, None);
@@ -1181,6 +1179,41 @@ fn cell(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId, r: Rect, view: 
     let badge = crate::thumb::overlay(app, ui, &overlay);
     if let Some(resp) = &resp {
         cell_interaction(app, ui, resp, id, &photo, badge);
+    }
+}
+
+/// The grid's one Tab stop as the last pass built it: the cell's widget and its photo.
+#[derive(Clone, Copy)]
+struct GridStop {
+    widget: egui::Id,
+    photo: PhotoId,
+}
+
+fn grid_stop_key() -> egui::Id {
+    egui::Id::unique("lc-grid-tab-stop")
+}
+
+/// Whether the grid's stop `widget`, the cell of `photo`, gained the focus this pass from the keyboard (Tab,
+/// Shift+Tab), not a click. When it did and `photo` is not the active one (the stop fell back to the first photo
+/// because the active one is filtered out of the grid), the selection follows the focus, so the photo keys act on the
+/// photo that is announced, not on a hidden one.
+fn enter_by_key(app: &mut LightcraftApp, ctx: &egui::Context, widget: egui::Id, photo: PhotoId) -> bool {
+    let gained = ctx.memory(|m| m.focused() == Some(widget) && !m.had_focus_last_frame(widget));
+    let by_key = gained && !ctx.input(|i| i.pointer.any_pressed() || i.pointer.any_released());
+    if by_key && app.session.active() != Some(photo) {
+        let _ = app.run("library.select", serde_json::json!({"ids": [photo.0], "active": photo.0}));
+    }
+    by_key
+}
+
+/// Makes the photo the grid's Tab stop is on the active one when Tab has just brought the focus to it, before the
+/// app's shortcuts read this pass's keys: the focus moves at the start of the pass, the cell is drawn after the
+/// shortcuts, and a photo key typed right after the Tab (in the same pass) must act on the photo the focus landed on,
+/// never on the hidden active one (#5713).
+pub(crate) fn select_tab_entry(app: &mut LightcraftApp, ctx: &egui::Context) {
+    // (a stop from a pass the grid was not drawn in is not registered, so the focus cannot land on it)
+    if let Some(stop) = ctx.data(|d| d.get_temp::<GridStop>(grid_stop_key())) {
+        enter_by_key(app, ctx, stop.widget, stop.photo);
     }
 }
 
