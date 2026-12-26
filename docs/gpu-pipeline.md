@@ -243,9 +243,13 @@ wgpu counts an out-of-memory error while it records a frame (`GraphicsCommandLis
 lost device. egui-wgpu does not panic then: it logs "Dropped frame with error: Validation" for every frame.
 LightCraft now watches the window's own device (`window_gpu::WindowWatch`; the app owns the device's lost
 callback and passes the loss on to egui-wgpu and the photo renderer) and closes the window when it is lost,
-saving text being typed, the library and the settings as on any quit. Lost before the first frame was
-painted, that is a failed start: the next start is relaunched at once and tries that renderer last. Lost
-later, it is the GPU loss above. A renderer chosen after such a failed start is remembered like any other,
+saving text being typed (as the close button does: a value the app refuses is named in the log, not kept),
+the library and the settings as on any quit. Lost before the first frame was presented, that is a failed
+start: the next start is relaunched at once and tries that renderer last. A loss heard on another thread
+once the first frame went to the painter is a loss while running. Lost later, it is the GPU loss above.
+One rule decides what follows, on every platform (`window_gpu::after_loss`): a quit asked for (Finder, or
+Quit in the menu bar) ends quietly; a loss within two minutes of a GPU-loss restart starts nothing again,
+not even the next renderer, and shows the message; Finder opens the window had taken go to the retry. A renderer chosen after such a failed start is remembered like any other,
 even when the memory was short only for a moment: `LIGHTCRAFT_GPU_BACKEND=dx12` (or `vulkan`, `gl`) picks
 one by hand.
 

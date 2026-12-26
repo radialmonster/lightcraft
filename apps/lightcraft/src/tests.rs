@@ -1784,13 +1784,16 @@ fn quit_warns_when_an_ordinary_render_outlasts_the_deadline() {
 /// its start marker armed, so `main` tries the next renderer; the marker covers the first painted
 /// frame, not the library open before it, and a window that painted a frame empties it. A loss
 /// after that still closes the window instead of leaving it blank, and text being typed is saved
-/// first. (Not on macOS, whose host window also holds the Apple-event intake.)
+/// first. One frame presented and the device lost while the window waits, before the next pass
+/// (heard on another thread), is a loss while running too. (Not on macOS, whose host window also
+/// holds the Apple-event intake.)
 #[cfg(not(target_os = "macos"))]
 #[test]
 fn a_window_device_lost_on_the_first_frame_closes_the_window_as_a_failed_start() {
     use lightcraft_engine::gpu::backend::WindowRenderer;
-    for lost_on_first_frame in [true, false] {
-        let dir = std::env::temp_dir().join(format!("app-window-watch-{lost_on_first_frame}-{}", std::process::id()));
+    // (lost on the first frame, frames painted before the loss, heard on the UI thread)
+    for (case, lost_on_first_frame, painted, on_ui_thread) in [(0, true, 1, true), (1, false, 2, true), (2, false, 1, false)] {
+        let dir = std::env::temp_dir().join(format!("app-window-watch-{case}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let files = std::sync::Arc::new(window_gpu::Files::new(Some(dir.clone())));
         files.arm(WindowRenderer::Glow);
@@ -1799,14 +1802,7 @@ fn a_window_device_lost_on_the_first_frame_closes_the_window_as_a_failed_start()
         assert!(!files.armed(), "the library open is not covered");
         let watch = window_gpu::WindowWatch::default();
         let ctx = egui::Context::default();
-        let start = WindowStart {
-            watch: watch.clone(),
-            files: files.clone(),
-            renderer: WindowRenderer::Glow,
-            cpu_only: false,
-            log_file: None,
-            started_at: std::time::Instant::now(),
-        };
+        let start = WindowStart { watch: watch.clone(), files: files.clone(), renderer: WindowRenderer::Glow };
         let mut app = App(
             LightcraftApp::new(Session::new(), Services::default()),
             PrefsWriter::default(),
@@ -1837,15 +1833,25 @@ fn a_window_device_lost_on_the_first_frame_closes_the_window_as_a_failed_start()
         };
         assert!(!pass(&mut app));
         assert!(files.armed(), "the first frame is covered, through all its passes");
-        if !lost_on_first_frame {
+        if painted == 2 {
             assert!(!pass(&mut app));
             assert!(!files.armed(), "a painted frame ends the start");
         }
-        // what wgpu does when a frame can't be recorded for want of memory
-        watch.record_loss(eframe::wgpu::DeviceLostReason::Unknown, "out of memory");
+        if on_ui_thread {
+            // what wgpu does when a frame can't be recorded for want of memory
+            watch.record_loss(eframe::wgpu::DeviceLostReason::Unknown, "out of memory");
+        } else {
+            // a driver reset heard by the photo renderer while the first frame is on screen
+            let w = watch.clone();
+            std::thread::spawn(move || w.record_loss(eframe::wgpu::DeviceLostReason::Unknown, "driver reset")).join().unwrap();
+        }
         assert!(pass(&mut app), "the window closes instead of staying blank");
-        assert_eq!(files.armed(), lost_on_first_frame, "only a loss before the first frame is a failed start");
-        assert_eq!(watch.closed_on_loss(), Some(lost_on_first_frame));
+        assert_eq!(watch.closed_on_loss(), Some(lost_on_first_frame), "only a loss before the first frame is a failed start ({case})");
+        if painted == 2 {
+            assert!(!files.armed(), "a loss while running does not blame the renderer");
+        } else {
+            assert!(files.armed(), "armed until `main` decides ({case})");
+        }
         assert!(!pass(&mut app), "asked once");
         drop(app);
         files.disarm();
@@ -1882,14 +1888,7 @@ fn a_window_closed_on_a_lost_device_saves_the_text_being_typed() {
     let ctx = h.view.ctx.clone();
     let watch = window_gpu::WindowWatch::default();
     let files = std::sync::Arc::new(window_gpu::Files::new(None));
-    let start = WindowStart {
-        watch: watch.clone(),
-        files,
-        renderer: lightcraft_engine::gpu::backend::WindowRenderer::Glow,
-        cpu_only: false,
-        log_file: None,
-        started_at: std::time::Instant::now(),
-    };
+    let start = WindowStart { watch: watch.clone(), files, renderer: lightcraft_engine::gpu::backend::WindowRenderer::Glow };
     let inner = std::mem::replace(&mut h.app, LightcraftApp::new(Session::new(), Services::default()));
     let mut app = App(inner, PrefsWriter::default(), Some(HostWindow { ctx: ctx.clone(), textures: None, start: Some(start) }), NightlyExit::none());
     watch.record_loss(eframe::wgpu::DeviceLostReason::Unknown, "out of memory");
@@ -1913,14 +1912,7 @@ fn a_window_device_lost_before_the_first_pass_closes_the_window_as_a_failed_star
     // what `WindowWatch::install` records for a device already lost
     watch.record_loss(eframe::wgpu::DeviceLostReason::Destroyed, "");
     let ctx = egui::Context::default();
-    let start = WindowStart {
-        watch: watch.clone(),
-        files: files.clone(),
-        renderer: WindowRenderer::Glow,
-        cpu_only: false,
-        log_file: None,
-        started_at: std::time::Instant::now(),
-    };
+    let start = WindowStart { watch: watch.clone(), files: files.clone(), renderer: WindowRenderer::Glow };
     let mut app = App(
         LightcraftApp::new(Session::new(), Services::default()),
         PrefsWriter::default(),

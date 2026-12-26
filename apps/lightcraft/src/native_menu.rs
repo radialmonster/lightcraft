@@ -613,6 +613,16 @@ impl NativeMenu {
         app.native_shortcuts.insert(SETTINGS_KEY.to_string());
     }
 
+    /// The window is closing on a lost GPU device and runs no more menu commands (issue #6901):
+    /// empty the queue, and say whether Quit was chosen. The other commands are dropped.
+    pub fn take_quit(&mut self) -> bool {
+        let mut quit = false;
+        while let Ok(key) = self.rx.try_recv() {
+            quit |= key == QUIT;
+        }
+        quit
+    }
+
     /// Per frame: run chosen items, then sync labels / enabled / checked and the text-focus
     /// accelerators with the app state. Returns whether Quit was chosen: the caller saves
     /// everything and exits the process itself (closing the viewport while AppKit terminates the

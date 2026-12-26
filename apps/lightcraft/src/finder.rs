@@ -1,6 +1,7 @@
 //! Finder open-document and quit requests for the desktop host.
 
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -23,7 +24,9 @@ pub(super) struct Finder {
     paths: Vec<String>,
     probe: Option<Probe>,
     files: Vec<String>,
-    quit: bool,
+    /// A quit was asked for and [`Self::update`] has not taken it yet; shared with `main`, which
+    /// still needs to know after the renderer panicked with the window (issue #6901).
+    quit: Arc<AtomicBool>,
 }
 
 struct Probe {
@@ -76,7 +79,7 @@ impl Finder {
                 ctx.request_repaint();
             }
         }));
-        (Self { intake: Arc::new(intake), context, paths: Vec::new(), probe: None, files: Vec::new(), quit: false }, sender)
+        (Self { intake: Arc::new(intake), context, paths: Vec::new(), probe: None, files: Vec::new(), quit: Arc::default() }, sender)
     }
 
     /// The launch event can arrive before egui exists. Drain it before deciding whether to seed demo photos.
@@ -100,11 +103,24 @@ impl Finder {
         (files, notices)
     }
 
-    /// The window is closing before [`Self::update`] took what is waiting (issue #6901): the opens
-    /// not read yet, and whether a quit was asked for, read or not.
+    /// The window is closing before [`Self::update`] handed on what is waiting (issue #6901): the
+    /// opens not read yet, those read or being checked but not handed to the app yet, and whether a
+    /// quit was asked for, read or not.
     pub(super) fn retry_requests(&self) -> (Vec<String>, bool) {
-        let (paths, quit) = collect_retry_paths(&self.intake, Vec::new());
-        (paths, quit || self.quit)
+        let mut taken = self.paths.clone();
+        if let Some(batch) = self.probe.as_ref().and_then(|probe| probe.paths.as_ref()) {
+            taken.extend(batch.iter().cloned());
+        }
+        taken.extend(self.files.iter().cloned());
+        let (paths, quit) = collect_retry_paths(&self.intake, taken);
+        (paths, quit || self.quit.load(Ordering::Relaxed))
+    }
+
+    /// Whether a quit was asked for and not taken yet, as [`Self::retry_requests`] says, for when
+    /// the window is gone.
+    #[cfg(target_os = "macos")]
+    pub(super) fn quit_flag(&self) -> Arc<AtomicBool> {
+        self.quit.clone()
     }
 
     /// Publish pending opens before either native Quit or the viewport close handler can ask.
@@ -118,7 +134,7 @@ impl Finder {
         }
         self.receive();
         self.poll_probe(app, ctx);
-        let quit = std::mem::take(&mut self.quit);
+        let quit = self.quit.swap(false, Ordering::Relaxed);
         if !(quit || menu_quit || app.ui.quit || app.quit_confirmed || ctx.input(|i| i.viewport().close_requested())) {
             self.dispatch(app, ctx);
         }
@@ -129,7 +145,7 @@ impl Finder {
     fn receive(&mut self) {
         for request in self.intake.take() {
             if matches!(request, Intake::Quit) {
-                self.quit = true;
+                self.quit.store(true, Ordering::Relaxed);
             } else if let Some(paths) = open_paths(request) {
                 self.paths.extend(paths);
             }
@@ -280,6 +296,26 @@ mod tests {
         let late = std::env::temp_dir().join("lightcraft-finder-late.dng");
         sender.open(vec![late.clone()]);
         assert_eq!(finder.retry_requests(), (vec![late.to_string_lossy().into_owned()], true));
+    }
+
+    /// #6901: opens the window took from the intake but had not handed to the app yet (being
+    /// checked, or waiting behind a notice) go to a renderer retry too.
+    #[test]
+    fn a_window_closing_keeps_the_opens_it_took() {
+        let (mut finder, sender) = Finder::new();
+        let mut app = LightcraftApp::new(Session::new(), Services::default());
+        let ctx = egui::Context::default();
+        app.notices.push(Notice::new(notices::SETTINGS_FILE_PROBLEM, "Test notice"));
+        let open = std::env::temp_dir().join("lightcraft-finder-taken.dng");
+        let path = open.to_string_lossy().into_owned();
+        sender.open(vec![open]);
+        finder.update(&mut app, &ctx, false);
+        assert!(finder.intake.take().is_empty(), "taken from the intake");
+        assert_eq!(finder.retry_requests(), (vec![path.clone()], false), "being checked");
+        finish_probe(&mut finder, &mut app);
+        finder.update(&mut app, &ctx, false);
+        assert!(finder.has_files(), "waits behind the notice");
+        assert_eq!(finder.retry_requests(), (vec![path], false), "checked, not handed on");
     }
 
     #[test]
