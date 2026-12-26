@@ -624,9 +624,11 @@ fn a_new_library_takes_the_catalog_develop_over_the_files_own_xmp() {
     }
 }
 /// Review of #6885: a catalog row with no usable develop text, only the XMP packet the catalog cached, gives a photo
-/// whose settings came from its own file (a new import, or a browsed record not changed since) the packet's settings
-/// on the photo's import look: a slider the file's sidecar set and the packet leaves out is the file's older edit, not
-/// kept. Before, the packet merged onto the sidecar's settings and the file's Contrast stayed.
+/// whose settings came from its own file the packet's settings on the photo's import look: a slider the file's sidecar
+/// set and the packet leaves out is the file's older edit, not kept. So for a new import, a browsed record not changed
+/// since, a new record of an original whose bytes match another library photo's, and a photo an earlier row of the
+/// same file gave only metadata (a caption). Before, the packet merged onto the sidecar's settings and the file's
+/// Contrast stayed.
 #[test]
 fn a_cached_xmp_only_row_doesnt_keep_the_files_other_sliders() {
     use SqlValue::{Integer as I, Null as N, Text as T};
@@ -637,39 +639,62 @@ fn a_cached_xmp_only_row_doesnt_keep_the_files_other_sliders() {
 </rdf:RDF></x:xmpmeta>"#
         )
     };
-    for browsed in [false, true] {
-        let dir = std::env::temp_dir().join(format!("lightcraft-lrcat-6885-cached-{browsed}-{}", std::process::id()));
+    let caption_only = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:description><rdf:Alt><rdf:li xml:lang="x-default">Harbour</rdf:li></rdf:Alt></dc:description></rdf:Description></rdf:RDF></x:xmpmeta>"#;
+    for case in ["new", "browsed", "same bytes", "after a caption row"] {
+        let dir = std::env::temp_dir().join(format!("lightcraft-lrcat-6885-cached-{}-{}", case.replace(' ', "-"), std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("Photos")).unwrap();
         std::fs::write(dir.join("Photos/test.ARW"), b"original").unwrap();
         std::fs::write(dir.join("Photos/test.xmp"), xmp(r#"crs:Exposure2012="+1.00" crs:Contrast2012="+30""#)).unwrap();
         let mut tables = one_row(photo_tables((dir.to_str().unwrap(), "")));
         // (no develop settings row: the catalog's settings are only in its cached packet)
-        tables.push((
-            "Adobe_AdditionalMetadata",
-            "id_local INTEGER PRIMARY KEY, image, xmp",
-            vec![vec![N, I(1), T(xmp(r#"crs:Exposure2012="-0.50""#))]],
-        ));
+        let mut packets = vec![vec![N, I(1), T(xmp(r#"crs:Exposure2012="-0.50""#))]];
+        if case == "after a caption row" {
+            // two rows for the file: the first's packet has a caption alone, the second's the settings
+            let first = tables[3].2[0].clone();
+            let mut second = first.clone();
+            second[1] = T("fixture-image-2".into());
+            tables[3].2 = vec![first, second];
+            packets = vec![vec![N, I(1), T(caption_only.into())], vec![N, I(2), T(xmp(r#"crs:Exposure2012="-0.50""#))]];
+        }
+        tables.push(("Adobe_AdditionalMetadata", "id_local INTEGER PRIMARY KEY, image, xmp", packets));
         let source = dir.join("source.lrcat");
         std::fs::write(&source, native_catalog_rows(&tables, None)).unwrap();
         let mut s = crate::Session::new();
         s.media.file_probe =
             Some(Arc::new(|_| Ok(crate::media::ProbeInfo { format: "ARW".into(), width: 20, height: 10, file_size: 8, ..Default::default() })));
-        if browsed {
-            let path = read(&source).unwrap().photos[0].path.clone();
-            let mut browse = crate::import::ImportJob::new(&mut s, crate::import::ImportOptions { local: true, ..Default::default() }).unwrap();
-            let files = browse.prepare_files(vec![path], &AtomicBool::new(false));
-            let id = PhotoId(crate::import::commit_prepared(&mut s, &browse.opts, browse.now(), files).unwrap().imported[0]);
-            assert!(s.catalog.photo(id).unwrap().develop.light.contrast > 0.0, "browsing read the sidecar's Contrast");
+        let path = read(&source).unwrap().photos[0].path.clone();
+        let earlier = match case {
+            "browsed" => Some((path.clone(), true)),
+            // another photo of the library with the same bytes, no sidecar of its own
+            "same bytes" => {
+                std::fs::create_dir_all(dir.join("Other")).unwrap();
+                std::fs::write(dir.join("Other/copy.ARW"), b"original").unwrap();
+                Some((dir.join("Other/copy.ARW").to_string_lossy().to_string(), false))
+            }
+            _ => None,
+        };
+        if let Some((file, local)) = earlier {
+            let mut import = crate::import::ImportJob::new(&mut s, crate::import::ImportOptions { local, ..Default::default() }).unwrap();
+            let files = import.prepare_files(vec![file], &AtomicBool::new(false));
+            let id = PhotoId(crate::import::commit_prepared(&mut s, &import.opts, import.now(), files).unwrap().imported[0]);
+            assert_eq!(s.catalog.photo(id).unwrap().develop.light.contrast > 0.0, local, "{case}: only browsing read the sidecar");
         }
         let mut job = crate::lightroom_job::LightroomJob::new(&mut s, source, false).unwrap();
         let prepared = job.prepare(&AtomicBool::new(false)).unwrap();
         let r = crate::lightroom_job::commit_prepared(&mut s, prepared).unwrap().report;
-        let p = s.catalog.photos().next().unwrap();
+        let p = s.catalog.photos().find(|p| matches!(&p.source, Source::File { path: at } if *at == path)).unwrap();
+        if case == "same bytes" {
+            assert_eq!(s.catalog.len(), 2, "{case}: a record of its own: {r}");
+        }
         let look = p.import_defaults();
-        assert!(p.develop.light.exposure < 0.0, "browsed {browsed}: the packet's Exposure: {r}");
-        assert_eq!(p.develop.light.contrast, look.light.contrast, "browsed {browsed}: not the file's Contrast: {r}");
-        assert_eq!(r["preservedExistingEdits"], 0, "browsed {browsed}: {r}");
+        assert!(p.develop.light.exposure < 0.0, "{case}: the packet's Exposure: {r}");
+        assert_eq!(p.develop.light.contrast, look.light.contrast, "{case}: not the file's Contrast: {r}");
+        assert_eq!(r["preservedExistingEdits"], 0, "{case}: {r}");
+        if case == "after a caption row" {
+            assert_eq!(s.catalog.len(), 1, "{case}: one record for the file: {r}");
+            assert_eq!(p.meta.caption, "Harbour", "{case}: the first row's caption stays: {r}");
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
@@ -677,17 +702,54 @@ fn a_cached_xmp_only_row_doesnt_keep_the_files_other_sliders() {
 /// undo step. A save cut short (the log's last record lost) keeps both or neither: a retry then imports the photo again
 /// and gives it the catalogue's settings. Before, the file step's record survived alone, and the retry took the photo's
 /// sidecar settings for edits made in the library and kept them, reporting them as preserved. So too when the import's
-/// metadata preset gives its photos a country code that an older library is upgraded for, with an edit queued before the
-/// import: the upgrade saves that edit, and the import's records are still one (before, they stayed two).
+/// metadata preset gives its photos a country code that an older library needs an upgrade for, on a library that
+/// upgraded at open and on one whose upgrade was put off (its snapshot couldn't be written then), with an edit queued
+/// before the import: the upgrade, done during the import, saves that edit, and the import's records are still one
+/// (before, they stayed two).
 #[test]
 fn a_catalog_import_cut_short_in_the_log_takes_the_catalog_develop_on_retry() {
-    for upgrade in [false, true] {
-        a_catalog_import_cut_short_in_the_log(upgrade);
+    for library in [Older::No, Older::UpgradedAtOpen, Older::Deferred] {
+        a_catalog_import_cut_short_in_the_log(library);
     }
 }
-fn a_catalog_import_cut_short_in_the_log(upgrade: bool) {
+/// The library a catalog import goes into: one of this build's format, or one of format 30 (before country codes)
+/// that upgraded when it opened, or whose upgrade was put off at open.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Older {
+    No,
+    UpgradedAtOpen,
+    Deferred,
+}
+/// A library's files in memory whose snapshots fail while `fail` is set (appends still work): an upgrade at open is
+/// put off.
+#[derive(Clone, Default)]
+struct SnapshotsFail {
+    files: lightcraft_catalog::MemStore,
+    fail: Arc<AtomicBool>,
+}
+impl lightcraft_catalog::Store for SnapshotsFail {
+    fn read(&mut self, name: &str) -> std::io::Result<Option<Vec<u8>>> {
+        self.files.read(name)
+    }
+    fn write_atomic(&mut self, name: &str, data: &[u8]) -> std::io::Result<()> {
+        if self.fail.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(std::io::Error::other("snapshot refused (test)"));
+        }
+        self.files.write_atomic(name, data)
+    }
+    fn append(&mut self, name: &str, data: &[u8]) -> std::io::Result<()> {
+        self.files.append(name, data)
+    }
+    fn truncate(&mut self, name: &str, len: u64) -> std::io::Result<()> {
+        self.files.truncate(name, len)
+    }
+    fn describe(&self) -> String {
+        "snapshots-fail".into()
+    }
+}
+fn a_catalog_import_cut_short_in_the_log(older: Older) {
     use SqlValue::{Integer as I, Null as N, Text as T};
-    let dir = std::env::temp_dir().join(format!("lightcraft-lrcat-6885-torn-{upgrade}-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("lightcraft-lrcat-6885-torn-{older:?}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("Photos")).unwrap();
     std::fs::write(dir.join("Photos/test.ARW"), b"original").unwrap();
@@ -706,18 +768,36 @@ fn a_catalog_import_cut_short_in_the_log(upgrade: bool) {
     ));
     let source = dir.join("source.lrcat");
     std::fs::write(&source, native_catalog_rows(&tables, None)).unwrap();
+    // a library at format 30, before country codes
+    let format_30 =
+        format!(r#"{{"format":"lightcraft-catalog","version":30,"seq":0,"catalog":{}}}"#, lightcraft_catalog::Catalog::new().to_snapshot());
     let library = dir.join("Library");
-    if upgrade {
-        // a library at format 30, before country codes
-        std::fs::create_dir_all(&library).unwrap();
-        let snapshot =
-            format!(r#"{{"format":"lightcraft-catalog","version":30,"seq":0,"catalog":{}}}"#, lightcraft_catalog::Catalog::new().to_snapshot());
-        std::fs::write(library.join(lightcraft_catalog::journal::SNAPSHOT), snapshot).unwrap();
+    let store = SnapshotsFail::default();
+    match older {
+        Older::No => {}
+        Older::UpgradedAtOpen => {
+            std::fs::create_dir_all(&library).unwrap();
+            std::fs::write(library.join(lightcraft_catalog::journal::SNAPSHOT), &format_30).unwrap();
+        }
+        Older::Deferred => {
+            store.files.set(lightcraft_catalog::journal::SNAPSHOT, format_30.into_bytes());
+            store.fail.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
     }
-    let session = || {
+    let session = |store: &SnapshotsFail| {
         let mut s = crate::Session::new();
-        s.open_library(&library, false).unwrap();
-        if upgrade {
+        if older == Older::Deferred {
+            let stores = crate::library::LibraryStores {
+                dir: "in-memory".into(),
+                catalog: Box::new(store.clone()),
+                files: Box::new(lightcraft_catalog::MemStore::new()),
+                on_disk: false,
+            };
+            s.open_library_in(stores, false).unwrap();
+        } else {
+            s.open_library(&library, false).unwrap();
+        }
+        if older != Older::No {
             s.metadata_presets = vec![crate::cmd::metadata::MetadataPreset { name: "Place".into(), fields: json!({"countryCode": "FR"}) }];
             s.import_defaults.metadata_preset = Some("Place".into());
         }
@@ -733,34 +813,52 @@ fn a_catalog_import_cut_short_in_the_log(upgrade: bool) {
         s.flush_log().unwrap();
         r
     };
-    let mut s = session();
-    if upgrade {
+    let mut s = session(&store);
+    let upgrade_waits = |s: &crate::Session| s.library.as_ref().unwrap().journal().needs_snapshot_for_country_code();
+    assert_eq!(upgrade_waits(&s), older == Older::Deferred, "{older:?}: the upgrade is put off only when its snapshot fails");
+    if older != Older::No {
         // an edit queued before the import, which the upgrade saves
         library_photo(&mut s, "/elsewhere/other.ARW", |_| {});
         assert!(!s.pending_log.is_empty());
     }
+    // (the snapshot can be written again: the import's country codes upgrade the library, saving the queued edit first)
+    store.fail.store(false, std::sync::atomic::Ordering::SeqCst);
+    let seq_before = s.library.as_ref().unwrap().journal().seq();
     import(&mut s);
-    // the library's files as the save left them, then its log without its last record
-    let files: Vec<_> = std::fs::read_dir(&library).unwrap().map(|e| e.unwrap().path()).filter(|p| p.is_file()).collect();
-    let saved: Vec<_> = files.iter().map(|p| (p.clone(), std::fs::read(p).unwrap())).collect();
-    drop(s);
-    for (path, bytes) in saved {
-        let bytes = if path.file_name().is_some_and(|n| n == lightcraft_catalog::journal::LOG) {
-            let body = bytes.strip_suffix(b"\n").unwrap_or(&bytes);
-            body[..body.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1)].to_vec()
-        } else {
-            bytes
-        };
-        std::fs::write(&path, bytes).unwrap();
+    assert!(!upgrade_waits(&s), "{older:?}: upgraded");
+    if older == Older::Deferred {
+        assert!(s.library.as_ref().unwrap().journal().seq() > seq_before, "the queued edit was saved during the import");
     }
-    let mut s = session();
+    // the library's files as the save left them, then its log without its last record
+    let cut = |bytes: Vec<u8>| {
+        let body = bytes.strip_suffix(b"\n").unwrap_or(&bytes);
+        body[..body.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1)].to_vec()
+    };
+    let crashed = SnapshotsFail::default();
+    if older == Older::Deferred {
+        let files = store.files.files.lock().unwrap().clone();
+        drop(s);
+        for (name, bytes) in files {
+            let bytes = if name == lightcraft_catalog::journal::LOG { cut(bytes) } else { bytes };
+            crashed.files.set(&name, bytes);
+        }
+    } else {
+        let files: Vec<_> = std::fs::read_dir(&library).unwrap().map(|e| e.unwrap().path()).filter(|p| p.is_file()).collect();
+        let saved: Vec<_> = files.iter().map(|p| (p.clone(), std::fs::read(p).unwrap())).collect();
+        drop(s);
+        for (path, bytes) in saved {
+            let bytes = if path.file_name().is_some_and(|n| n == lightcraft_catalog::journal::LOG) { cut(bytes) } else { bytes };
+            std::fs::write(&path, bytes).unwrap();
+        }
+    }
+    let mut s = session(&crashed);
     let r = import(&mut s);
     let p = s.catalog.photos().find(|p| p.file_name == "test.ARW").unwrap();
-    assert!(p.develop.light.exposure < 0.0, "upgrade {upgrade}: the catalog's Exposure, not the sidecar's: {r}");
-    assert_eq!(r["preservedExistingEdits"], 0, "upgrade {upgrade}: {r}");
-    if upgrade {
+    assert!(p.develop.light.exposure < 0.0, "{older:?}: the catalog's Exposure, not the sidecar's: {r}");
+    assert_eq!(r["preservedExistingEdits"], 0, "{older:?}: {r}");
+    if older != Older::No {
         assert_eq!(p.meta.country_code, "FR", "{r}");
-        assert!(s.catalog.photos().any(|p| p.file_name == "a.ARW"), "the edit queued before the import was saved");
+        assert!(s.catalog.photos().any(|p| p.file_name == "a.ARW"), "{older:?}: the edit queued before the import was saved");
     }
     drop(s);
     std::fs::remove_dir_all(dir).unwrap();

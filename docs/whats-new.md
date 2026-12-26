@@ -14,6 +14,14 @@
   every edit made in the catalog since the file was last saved. A photo you edited in LightCraft before the import
   still keeps your edits unless you choose to update existing photos (#3434).
 
+### Reading a raw's white balance leaves a browsed photo unchanged (catalog format 34)
+- A decode or Reload from Disk that reads a raw's as-shot white balance no longer counts a photo you browsed in Local
+  as changed, so a catalog import replaces its settings as it does for any photo you haven't edited (#3434).
+- **Older versions cannot open a library upgraded to format 34.** LightCraft keeps the old catalog files as for
+  earlier upgrades. If it has to defer the upgrade, the read is saved as a plain write, so the photo counts as changed
+  after the library is reopened.
+  See [how to go back to an older version](catalog-persistence.md#going-back-to-an-older-version).
+
 ### Lightroom catalog crops follow a photo you turned
 - A Lightroom catalog import now turns an edited photo's crop with the Rotate Left or Rotate Right you gave
   the photo in LightCraft, as it already did for its masks and for photos Lightroom marks untouched. This
