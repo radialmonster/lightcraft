@@ -8,7 +8,7 @@
   process 36: photos you already edited keep their look until you choose Photo ▸ Update to Current Process. After
   the update, a Color Range on a grainy photo selects more of its flat areas, mostly at full size; fine lines and
   edges of other colours stay out, and on a clean photo, even textures such as stripes, fabric or foliage included,
-  it selects what it did.
+  the whole frame selects what it did. Black borders (a film rebate, a letterbox) do not switch it off.
 
 ### Move Files to Trash in the app
 - On macOS and other Unix systems, choose **Photo ▸ Move Files to Trash…** or use a photo's grid menu. The app asks

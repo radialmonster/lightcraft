@@ -262,3 +262,20 @@ fn colour_range_keeps_clean_textures_out() {
         );
     }
 }
+
+/// A grainy photo with black across its bottom (a film rebate, a letterbox, the fill of a transform) selects its flat
+/// patch as the same photo without it does: black holds no grain and stays out of the photo's grain level. Counted,
+/// a quarter or more of the frame in black set the level to 0, and the patch came out speckled as under V31.
+#[test]
+fn grainy_colour_range_ignores_black_borders() {
+    let clean = photo(GRAIN);
+    let sample = sample_at(&clean, Point::new(0.5, 0.5));
+    let s = with_range(Process::V36, sample);
+    for black in [0.28, 0.4] {
+        let edge = (H as f64 * (1.0 - black)) as usize;
+        let src = Rgb32f::from_fn(W, H, |x, y| if y >= edge { [0.0; 3] } else { clean.data[y * W + x] });
+        let (full, all) = mask_of(&src, &s, RenderRequest::exact(W, H));
+        let got = share(&full, all, |u, v| inside(u, v) && v < 0.55);
+        assert!(got > 0.98, "bottom {black} black: {got} of the patch selected");
+    }
+}

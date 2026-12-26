@@ -224,8 +224,8 @@ fn grain_free(lab: vec3<f32>, x: u32, y: u32, o: u32, flat: f32) -> vec3<f32> {
 }
 
 // `masks::RangePlanes::level`: the photo's grain level → alpha[0], from the planes in log_l (one workgroup).
-// P: w, h, grid (windows across and down), the windows to reach, lowest bin (`f32` bits >> 21), bins (at most
-// 192), bound (f32).
+// P: w, h, grid (windows across and down), the share to reach (f32), lowest bin (`f32` bits >> 21), bins (at most
+// 192), bound (f32), black (f32: windows whose mean lightness is no more are left out).
 var<workgroup> level_bins: array<atomic<u32>, 192>;
 
 @compute @workgroup_size(256)
@@ -240,16 +240,25 @@ fn range_level(@builtin(local_invocation_index) t: u32) {
     for (var k = t; k < n * n; k += 256u) {
         let x = (2u * (k % n) + 1u) * pu(0u) / (2u * n);
         let y = (2u * (k / n) + 1u) * pu(1u) / (2u * n);
+        let i = y * pu(0u) + x;
+        if (log_l[3u * i] + 0.5 <= pf(7u)) {
+            continue;
+        }
         let b = min(max(bitcast<u32>(window_variance(i32(x), i32(y))) >> 21u, low) - low, last);
         atomicAdd(&level_bins[b], 1u);
     }
     workgroupBarrier();
     if (t == 0u) {
+        var total = 0u;
+        for (var b = 0u; b <= last; b++) {
+            total += atomicLoad(&level_bins[b]);
+        }
+        let want = max(u32(ceil(f32(total) * pf(3u))), 1u);
         var seen = 0u;
         var level = 0.0;
         for (var b = 0u; b <= last; b++) {
             seen += atomicLoad(&level_bins[b]);
-            if (seen >= pu(3u)) {
+            if (seen >= want) {
                 if (b > 0u) {
                     level = pf(6u) * bitcast<f32>((b + low + 1u) << 21u);
                 }

@@ -1029,7 +1029,8 @@ impl RangePlanes {
     }
 
     /// The photo's own grain level: [`COLOR_RANGE_GRAIN_BOUND`] times the variance that a [`COLOR_RANGE_LEVEL`]
-    /// share of the windows on a fixed grid of the frame ([`color_range_level_grid`]) stay below, binned as the GPU's
+    /// share of the windows on a fixed grid of the frame ([`color_range_level_grid`]) stay below, leaving out black
+    /// windows ([`COLOR_RANGE_BLACK`]), binned as the GPU's
     /// `masks` bins it ([`color_range_level_bin`]). Grain covers the whole photo, so the flattest windows hold it and
     /// little else; a clean photo has flat areas (sky, walls, skin, out of focus), so its level is about 0, and an even
     /// texture has a variance well above the grain of a grainy one.
@@ -1038,6 +1039,10 @@ impl RangePlanes {
         let mut bins = [0u32; COLOR_RANGE_LEVEL_BINS];
         for (x, y) in color_range_level_grid(w, h) {
             let ([l, a, b], sq) = self.at(x, y);
+            // (black holds no grain: a border, a film rebate, the fill of a transform stay out of the share)
+            if l + 0.5 <= COLOR_RANGE_BLACK {
+                continue;
+            }
             if let Some(n) = bins.get_mut(color_range_level_bin((sq - (l * l + a * a + b * b)).max(0.0))) {
                 *n += 1;
             }
@@ -1131,16 +1136,16 @@ pub fn color_range_level_of(bins: &[u32]) -> f32 {
 }
 
 /// The parameters of the GPU's `range_level` (after the frame's width and height): [`color_range_level_grid`]'s
-/// windows across, the windows [`color_range_level_of`] reaches, the lowest bin and the bins of
-/// [`color_range_level_bin`], and [`COLOR_RANGE_GRAIN_BOUND`] (`f32` bits).
-pub fn color_range_level_params() -> [u32; 5] {
-    let n = COLOR_RANGE_LEVEL_GRID * COLOR_RANGE_LEVEL_GRID;
+/// windows across, the share [`color_range_level_of`] reaches ([`COLOR_RANGE_LEVEL`]), the lowest bin and the bins
+/// of [`color_range_level_bin`], [`COLOR_RANGE_GRAIN_BOUND`], and [`COLOR_RANGE_BLACK`] (`f32`s as bits).
+pub fn color_range_level_params() -> [u32; 6] {
     [
         COLOR_RANGE_LEVEL_GRID as u32,
-        (n as f32 * COLOR_RANGE_LEVEL).ceil().max(1.0) as u32,
+        COLOR_RANGE_LEVEL.to_bits(),
         COLOR_RANGE_LEVEL_LOW as u32,
         COLOR_RANGE_LEVEL_BINS as u32,
         COLOR_RANGE_GRAIN_BOUND.to_bits(),
+        COLOR_RANGE_BLACK.to_bits(),
     ]
 }
 
@@ -1151,6 +1156,10 @@ const COLOR_RANGE_LEVEL_BINS: usize = 192;
 const COLOR_RANGE_LEVEL_LOW: usize = (127 - 40) << 2;
 /// The share of the windows below the photo's grain level ([`RangePlanes::level`]).
 const COLOR_RANGE_LEVEL: f32 = 0.25;
+/// The selection OkLab lightness of a window's mean at or below which [`RangePlanes::level`] leaves the window out:
+/// black (about 1e-6 of white in linear light) that holds no grain, as a border, a film rebate, a letterbox or the
+/// fill of a transform. Counted, a quarter of the frame in black set the level to 0 and the grain stayed in.
+const COLOR_RANGE_BLACK: f32 = 0.01;
 /// How far a pixel's grain may exceed the photo's grain level ([`RangePlanes::level`]): grain is weaker in the
 /// shadows and the highlights than in the mid-tones, where the flattest windows may not be.
 const COLOR_RANGE_GRAIN_BOUND: f32 = 4.0;

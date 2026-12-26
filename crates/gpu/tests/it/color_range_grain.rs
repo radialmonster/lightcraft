@@ -153,3 +153,31 @@ fn clean_texture_stays_out_on_the_gpu() {
         assert!(gpu <= old + 0.02, "{} px wide: the GPU selects {gpu:.3} of the stripes, V31 {old:.3}", req.max_w);
     }
 }
+
+/// The grainy photo with black across its bottom (a film rebate, a letterbox): the GPU, like the CPU, leaves the black
+/// out of the photo's grain level (`masks::RangePlanes::level`), so the patch is selected at full size as without it.
+#[test]
+fn black_border_keeps_the_grain_out_on_the_gpu() {
+    if !super::equivalence::gpu() {
+        return;
+    }
+    let grainy = photo();
+    let info = SourceInfo::default();
+    let plain = DevelopSettings::default();
+    let sample = lightcraft_pipeline::color_range_sample(&grainy, &info, &plain, &RenderRequest::fit(192, 192), Point::new(0.5, 0.5)).unwrap();
+    let shape = MaskShape::ColorRange { samples: vec![sample], refine: 50.0 };
+    let mask = Mask { id: 1, components: vec![MaskComponent { name: None, op: MaskOp::Add, invert: false, shape }], ..Default::default() };
+    let s = DevelopSettings { process: Process::V36.version(), masks: vec![mask], ..Default::default() };
+    let overlay = Overlay::Mask { id: 1, view: MaskView::WhiteOnBlack, color: [255, 0, 0], opacity: 100 };
+    let edge = H * 3 / 5;
+    let src = Arc::new(Rgb32f::from_fn(W, H, |x, y| if y >= edge { [0.0; 3] } else { grainy.data[y * W + x] }));
+    let req = RenderRequest { overlay, ..RenderRequest::exact(W, H) };
+    let gpu = lightcraft_gpu::try_render(&src, &info, &s, &req, None).expect("GPU render without CPU fallback").image;
+    // (the patch above the black: rows 0.35..0.55 of the photo, columns 0.35..0.65)
+    let px: Vec<f64> = (H * 7 / 20..H * 11 / 20)
+        .flat_map(|y| (W * 7 / 20..W * 13 / 20).map(move |x| (x, y)))
+        .map(|(x, y)| gpu.data[y * W + x][0] as f64 / 255.0)
+        .collect();
+    let g = px.iter().sum::<f64>() / px.len() as f64;
+    assert!(g > 0.98, "the GPU selects {g} of the patch above 40 % black");
+}
