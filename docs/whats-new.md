@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Undo, Redo and History keep up with Subject and Background masks
+- Undoing past a Subject or Background mask whose search failed no longer brings back an empty mask that waits for
+  nothing (#6866). A mask undone while its subject was being found, then redone, still gets its selection, and so
+  do the History steps and a slider drag made while it waited.
+- Filling the mask with the subject found is no longer an undo or History step of its own: Undo takes the mask away.
+
 ### Import from cameras that don't show up as a drive (Windows)
 - Cameras and phones that connect over USB without appearing as a drive (they talk PTP or MTP: a Fujifilm X100T,
   a Leica M11, most phones) are listed in File ▸ Import from Device next to memory cards (issue #1005). Choosing

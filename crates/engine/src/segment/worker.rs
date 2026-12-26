@@ -400,7 +400,9 @@ struct State {
 fn supersedes(later: &Job, job: &Job) -> bool {
     match (&later.tag, &job.tag) {
         (Tag::Prepare, Tag::Prepare) => later.key == job.key,
-        (Tag::Clicks { photo: a, mask: am, comp: ac, .. }, Tag::Clicks { photo: b, mask: bm, comp: bc, .. }) => (a, am, ac) == (b, bm, bc),
+        (Tag::Clicks { photo: a, mask: am, comp: ac, request: ar, .. }, Tag::Clicks { photo: b, mask: bm, comp: bc, request: br, .. }) => {
+            (a, am, ac, ar) == (b, bm, bc, br)
+        }
         (Tag::Detail { photo: a, mask: am, comp: ac, .. }, Tag::Detail { photo: b, mask: bm, comp: bc, .. }) => (a, am, ac) == (b, bm, bc),
         _ => false,
     }
@@ -771,6 +773,7 @@ mod tests {
             comp: 0,
             hint: vec![lightcraft_geom::Point::new(0.5, 0.5); n],
             exclude: vec![],
+            request: None,
         };
         for n in 1..=3 {
             jtx.send(job(clicks(n), &tx)).unwrap();

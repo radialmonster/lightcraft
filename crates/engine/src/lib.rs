@@ -1362,11 +1362,6 @@ impl Session {
             }
         }
         self.depth -= 1;
-        // (a command that removed a waiting Subject / Background mask or component, Reset Edits or a paste
-        // included, must not leave its request to fill a later mask that takes the same id)
-        if self.depth == 0 {
-            self.forget_stale_subject_requests();
-        }
         // an Auto white balance that stayed as it was (its photo's pixels didn't load) is told, not only logged
         if self.depth == 0 && !self.auto_wb_kept.is_empty() {
             let mut kept: Vec<u64> = std::mem::take(&mut self.auto_wb_kept).iter().map(|p| p.0).collect();
@@ -2208,7 +2203,6 @@ impl Session {
         let sort = self.put_back_sort(e.sort);
         self.show_undone(&e.op);
         self.reconcile_view();
-        self.forget_stale_subject_requests();
         // (consumed when the command ends: a call outside one must not hold back a later command's write)
         self.skip_auto_write |= e.leave_sidecars && self.depth > 0;
         self.pending_log.push(e.op);
@@ -2350,7 +2344,6 @@ impl Session {
         self.follow_edit_in_interaction(&e.op);
         self.show_undone(&e.op);
         self.reconcile_view();
-        self.forget_stale_subject_requests();
         // (consumed when the command ends: a call outside one must not hold back a later command's write)
         self.skip_auto_write |= e.leave_sidecars && self.depth > 0;
         self.pending_log.push(e.op);

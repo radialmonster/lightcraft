@@ -380,7 +380,8 @@ fn hash_shape(shape: &MaskShape, h: &mut impl std::hash::Hasher) {
             }
         }
         MaskShape::Subject | MaskShape::Sky | MaskShape::Background => {}
-        MaskShape::Object { hint, exclude, seg, detail, edge } => {
+        // (`subject` is which Find Subject request an empty Object waits for: it draws nothing)
+        MaskShape::Object { hint, exclude, seg, detail, edge, subject: _ } => {
             hash_points(hint, h);
             hash_points(exclude, h);
             hash_segs(seg, detail, h);

@@ -852,16 +852,15 @@ pub fn specs() -> Vec<CommandSpec> {
                     .and_then(|v| u32::try_from(v).ok())
                     .ok_or_else(|| bad(C, "the subject mask was not created"))?;
                 let focus = (from == "camera").then_some(point);
-                if let Err(e) = s.segment_subject_later(id, mask, 0, point, focus, None) {
-                    // nothing half-made: the empty mask goes again
-                    let _ = s.execute("edit.undo", &json!({}));
-                    return Err(crate::EngineError::Other(e));
-                }
-                out["pending"] = json!(s.segmenter.background);
+                // (the Object waits for this request from here on: every copy of it is filled by the result)
+                let request = s.new_subject_request();
                 edit(s, C, "Lens Blur Subject", |d| {
                     // a mask that only says what is in focus: no adjustments of its own
                     if let Some(m) = d.masks.iter_mut().find(|m| m.id == mask) {
                         m.adjust = lightcraft_develop::LocalAdjustments::default();
+                        if let Some(lightcraft_develop::MaskShape::Object { subject, .. }) = m.components.first_mut().map(|c| &mut c.shape) {
+                            *subject = Some(request);
+                        }
                     }
                     let b = &mut d.lens_blur;
                     b.enabled = true;
@@ -872,6 +871,13 @@ pub fn specs() -> Vec<CommandSpec> {
                     d.set_section_enabled("lensBlur", true);
                     Ok(())
                 })?;
+                if let Err(e) = s.segment_subject_later(id, request, point, focus, None) {
+                    // nothing half-made: the empty mask goes again, and Lens Blur with it
+                    let _ = s.execute("edit.undo", &json!({}));
+                    let _ = s.execute("edit.undo", &json!({}));
+                    return Err(crate::EngineError::Other(e));
+                }
+                out["pending"] = json!(s.segmenter.background);
                 if let Some(o) = out.as_object_mut() {
                     o.insert("mask".into(), json!(mask));
                     o.insert("point".into(), json!([point.x, point.y]));

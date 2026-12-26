@@ -28,7 +28,14 @@ fn color() -> MaskShape {
     MaskShape::ColorRange { samples: vec![[0.6, 0.1, -0.2], [0.3, -0.1, 0.1]], refine: 37.0 }
 }
 fn object() -> MaskShape {
-    MaskShape::Object { hint: vec![], exclude: vec![], seg: Some(lightcraft_develop::SegMask::from_logits(1, &[0.7])), detail: vec![], edge: 12.0 }
+    MaskShape::Object {
+        hint: vec![],
+        exclude: vec![],
+        seg: Some(lightcraft_develop::SegMask::from_logits(1, &[0.7])),
+        detail: vec![],
+        edge: 12.0,
+        subject: None,
+    }
 }
 fn prompt() -> MaskShape {
     MaskShape::Prompt {

@@ -62,8 +62,9 @@ pub(crate) enum Tag {
     Wait,
     /// Load the model and encode the photo ahead of the first click.
     Prepare,
-    /// Object clicks on component `comp` of mask `mask`.
-    Clicks { photo: PhotoId, mask: u32, comp: usize, hint: Vec<Point>, exclude: Vec<Point> },
+    /// Object clicks on component `comp` of mask `mask`; with `request`, the object at the point of
+    /// that Find Subject request.
+    Clicks { photo: PhotoId, mask: u32, comp: usize, hint: Vec<Point>, exclude: Vec<Point>, request: Option<u64> },
     /// A Describe selection: a new mask (`mask: None`) or a component combined by `op`.
     NewPrompt { photo: PhotoId, mask: Option<u32>, op: String, name: Option<String>, text: String, invert: bool },
     /// A zoomed-in pass for a component, computed from `shape` (without its detail).
@@ -101,20 +102,105 @@ pub struct PendingClicks {
     /// The component index the request carries: `comp` moves up when an earlier component of the
     /// mask goes (a failed Subject / Background), the request's tag doesn't.
     sent_as: usize,
+    /// The Find Subject request these clicks finish (the object at its point, when no person or
+    /// animal was found): their result fills or removes what waits for it.
+    request: Option<u64>,
 }
 
-/// A Find Subject request a component waits for ([`Session::segment_subject_later`]).
+/// A Find Subject request still running ([`Session::segment_subject_later`]). What waits for it
+/// is an Object without clicks or selection whose `subject` is the request's number, in the
+/// photo's settings and in every copy of them that undo, redo or History brings back.
 #[cfg(feature = "sam")]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct SubjectFill {
-    pub request: u64,
+    pub photo: PhotoId,
     /// For the Subject / Background tiles: the component's inversion once filled (Background's
     /// is set only then, so the waiting, empty component doesn't select the whole photo), and a
     /// failed request removes the waiting component. `None` (Lens Blur's Find Subject): neither.
     pub invert: Option<bool>,
-    /// Set when no person or animal was found and the object at this point was asked for: the
-    /// clicks' result then fills the component as the subject (a Subject / Background tile's).
-    pub at: Option<Point>,
+}
+
+/// What a Find Subject request found for the components waiting for it.
+#[cfg(feature = "sam")]
+enum Found {
+    /// The people / animals (Lens Blur's too), or a Subject / Background tile's object at the point.
+    Subject(SegMask),
+    /// Lens Blur's object at the point: its clicks.
+    Object(Vec<Point>, Vec<Point>, SegMask),
+}
+
+/// Whether `c` waits for the Find Subject `request`.
+#[cfg(feature = "sam")]
+fn waits_for(c: &lightcraft_develop::MaskComponent, request: u64) -> bool {
+    matches!(&c.shape, MaskShape::Object { hint, seg: None, subject: Some(r), .. } if hint.is_empty() && *r == request)
+}
+
+/// Fill what waits for `request` in `d` with `found` (and the request's `invert`), or without it
+/// take it out (with its mask when that was its only component). `None` when nothing in `d`
+/// waits for it; otherwise its mask id and component index, and when it was taken out whether its
+/// mask went too.
+#[cfg(feature = "sam")]
+fn settle_in(
+    d: &mut lightcraft_develop::DevelopSettings,
+    request: u64,
+    found: Option<&Found>,
+    invert: Option<bool>,
+) -> Option<(u32, usize, Option<bool>)> {
+    let (i, comp) = d.masks.iter().enumerate().find_map(|(i, m)| Some((i, m.components.iter().position(|c| waits_for(c, request))?)))?;
+    let m = d.masks.get_mut(i)?;
+    let mask = m.id;
+    match found {
+        Some(found) => {
+            let c = m.components.get_mut(comp)?;
+            let MaskShape::Object { edge, .. } = c.shape else { return None };
+            c.shape = match found {
+                Found::Subject(seg) => MaskShape::Prompt { text: SUBJECT_PROMPT.to_string(), seg: Some(seg.clone()), detail: Vec::new(), edge },
+                Found::Object(hint, exclude, seg) => MaskShape::Object {
+                    hint: hint.clone(),
+                    exclude: exclude.clone(),
+                    seg: Some(seg.clone()),
+                    detail: Vec::new(),
+                    edge,
+                    subject: None,
+                },
+            };
+            c.invert = invert.unwrap_or(c.invert);
+            Some((mask, comp, None))
+        }
+        None => {
+            m.components.remove(comp);
+            let gone = m.components.is_empty();
+            if gone {
+                d.masks.remove(i);
+            }
+            Some((mask, comp, Some(gone)))
+        }
+    }
+}
+
+/// Whether something in `d` waits for the Find Subject `request`.
+#[cfg(feature = "sam")]
+fn holds(d: &lightcraft_develop::DevelopSettings, request: u64) -> bool {
+    d.masks.iter().any(|m| m.components.iter().any(|c| waits_for(c, request)))
+}
+
+/// `f` on every copy of photo `id`'s settings that `op` brings back and that holds the Find Subject
+/// `request`: its settings and its History steps, through nested batches. The others stay shared.
+#[cfg(feature = "sam")]
+fn settle_op(op: &mut lightcraft_catalog::Op, id: PhotoId, request: u64, f: &mut dyn FnMut(&mut lightcraft_develop::DevelopSettings)) {
+    use lightcraft_catalog::Op;
+    let mut settle = |d: &mut std::sync::Arc<lightcraft_develop::DevelopSettings>| {
+        if holds(d, request) {
+            f(std::sync::Arc::make_mut(d));
+        }
+    };
+    match op {
+        Op::SetDevelop { id: p, settings, .. } if *p == id => settle(settings),
+        Op::SetHistory { id: p, history } if *p == id => history.iter_mut().for_each(|h| settle(&mut h.settings)),
+        Op::PushHistory { id: p, step } if *p == id => settle(&mut step.settings),
+        Op::Batch { ops } => ops.iter_mut().for_each(|o| settle_op(o, id, request, f)),
+        _ => {}
+    }
 }
 
 /// What [`Session::segment_poll`] did.
@@ -206,10 +292,10 @@ pub struct Segmenter {
     /// The clicks on their way, the newest for each component (a fallback's clicks for a
     /// waiting Subject / Background component don't replace another component's).
     pending: Vec<PendingClicks>,
-    /// The Find Subject requests waiting, by (photo, mask, component): a result for a request that
-    /// isn't the latest for its component (removed, or replaced after an undo) is dropped.
+    /// The Find Subject requests running, by number: what waits for one holds its number
+    /// (`MaskShape::Object::subject`), so a result finds it wherever it is, and nothing else.
     #[cfg(feature = "sam")]
-    subjects: std::collections::HashMap<(PhotoId, u32, usize), SubjectFill>,
+    subjects: std::collections::HashMap<u64, SubjectFill>,
     #[cfg(feature = "sam")]
     next_request: u64,
     messages: Vec<String>,
@@ -699,6 +785,19 @@ impl Session {
     /// Background mode: queue Object clicks for component `comp` of mask `mask`; the result
     /// (clicks and segmentation, one undo step) is applied by [`Session::segment_poll`].
     pub(crate) fn segment_clicks_later(&mut self, id: PhotoId, mask: u32, comp: usize, hint: Vec<Point>, exclude: Vec<Point>) -> Result<(), String> {
+        self.queue_clicks(id, (mask, comp), hint, exclude, None)
+    }
+
+    /// [`Session::segment_clicks_later`], or with `request` the clicks that finish that Find Subject
+    /// request (the object at its point).
+    fn queue_clicks(
+        &mut self,
+        id: PhotoId,
+        (mask, comp): (u32, usize),
+        hint: Vec<Point>,
+        exclude: Vec<Point>,
+        request: Option<u64>,
+    ) -> Result<(), String> {
         self.segmenter.model_dir()?;
         if hint.is_empty() {
             return Err("click the object to include it first".into());
@@ -706,16 +805,17 @@ impl Session {
         #[cfg(feature = "sam")]
         {
             let clicks = Self::model_clicks(&clicks_of(&hint, &exclude));
-            let tag = Tag::Clicks { photo: id, mask, comp, hint: hint.clone(), exclude: exclude.clone() };
+            let tag = Tag::Clicks { photo: id, mask, comp, hint: hint.clone(), exclude: exclude.clone(), request };
             self.segment_queue(id, worker::Kind::Clicks(clicks), tag, None)?;
-            // (newer clicks for the same component replace these; the worker drops the older request)
-            self.segmenter.pending.retain(|q| (q.photo, q.mask, q.comp) != (id, mask, comp));
-            self.segmenter.pending.push(PendingClicks { photo: id, mask, comp, hint, exclude, sent_as: comp });
+            // (newer clicks for the same component replace these; the worker drops the older request.
+            // A Find Subject's own clicks and the user's are apart: each has its result to give)
+            self.segmenter.pending.retain(|q| (q.photo, q.mask, q.comp, q.request) != (id, mask, comp, request));
+            self.segmenter.pending.push(PendingClicks { photo: id, mask, comp, hint, exclude, sent_as: comp, request });
             Ok(())
         }
         #[cfg(not(feature = "sam"))]
         {
-            let _ = (id, mask, comp, exclude);
+            let _ = (id, mask, comp, exclude, request);
             Err("AI masks are not available in this build".into())
         }
     }
@@ -748,16 +848,28 @@ impl Session {
         }
     }
 
-    /// Find Subject for component `comp` of mask `mask` on photo `id` (an Object without clicks):
-    /// the photo's main people / animals ([`worker::Kind::Subject`]), those the camera's `focus`
-    /// falls on when the file records it; when the subject is neither, the object at `point`. In
-    /// background mode [`Session::segment_poll`] applies the result; otherwise it is applied
-    /// before this returns.
+    /// A new Find Subject request's number, for the Object without clicks or selection that waits
+    /// for it (its `subject`) before [`Session::segment_subject_later`] sends it.
+    pub(crate) fn new_subject_request(&mut self) -> u64 {
+        #[cfg(feature = "sam")]
+        {
+            let request = self.segmenter.next_request;
+            self.segmenter.next_request = request.wrapping_add(1);
+            request
+        }
+        #[cfg(not(feature = "sam"))]
+        0
+    }
+
+    /// Find Subject `request` on photo `id`, for the Object that waits for it
+    /// ([`Session::new_subject_request`]): the photo's main people / animals
+    /// ([`worker::Kind::Subject`]), those the camera's `focus` falls on when the file records it;
+    /// when the subject is neither, the object at `point`. In background mode
+    /// [`Session::segment_poll`] applies the result; otherwise it is applied before this returns.
     pub(crate) fn segment_subject_later(
         &mut self,
         id: PhotoId,
-        mask: u32,
-        comp: usize,
+        request: u64,
         point: Point,
         focus: Option<Point>,
         invert: Option<bool>,
@@ -765,10 +877,9 @@ impl Session {
         self.segmenter.model_dir()?;
         #[cfg(feature = "sam")]
         {
+            let (mask, comp) = self.waiting_place(id, request).ok_or("nothing waits for the subject")?;
             let kind = worker::Kind::Subject { focus: focus.map(|p| (p.x as f32, p.y as f32)) };
-            let request = self.segmenter.next_request;
-            self.segmenter.next_request = request.wrapping_add(1);
-            self.segmenter.subjects.insert((id, mask, comp), SubjectFill { request, invert, at: None });
+            self.segmenter.subjects.insert(request, SubjectFill { photo: id, invert });
             let tag = Tag::Subject { photo: id, mask, comp, point, request };
             if self.segmenter.background {
                 return self.segment_queue(id, kind, tag, None);
@@ -783,7 +894,7 @@ impl Session {
         }
         #[cfg(not(feature = "sam"))]
         {
-            let _ = (id, mask, comp, point, focus, invert);
+            let _ = (id, request, point, focus, invert);
             Err("AI masks are not available in this build".into())
         }
     }
@@ -833,78 +944,75 @@ impl Session {
         }
     }
 
-    /// After an undo, a redo or a command (a masks edit, Reset Edits, a paste): forget the Find Subject requests whose component isn't
-    /// waiting at its place any more (the step removed its mask or component), so their result never fills
-    /// another mask that takes the same id later, a plain Object mask included.
-    pub(crate) fn forget_stale_subject_requests(&mut self) {
-        #[cfg(feature = "sam")]
-        {
-            let waiting_at = |s: &Session, (photo, mask, comp): (PhotoId, u32, usize)| {
-                s.develop_of(photo).is_some_and(|d| {
-                    d.masks
-                        .iter()
-                        .find(|m| m.id == mask)
-                        .and_then(|m| m.components.get(comp))
-                        .is_some_and(|c| matches!(&c.shape, MaskShape::Object { hint, seg: None, .. } if hint.is_empty()))
-                })
-            };
-            let stale: Vec<_> = self.segmenter.subjects.keys().copied().filter(|k| !waiting_at(self, *k)).collect();
-            for k in stale {
-                self.segmenter.subjects.remove(&k);
-            }
-        }
+    /// Where in photo `id`'s settings an Object waits for the Find Subject `request`: (mask id,
+    /// component index).
+    #[cfg(feature = "sam")]
+    fn waiting_place(&self, id: PhotoId, request: u64) -> Option<(u32, usize)> {
+        let d = self.develop_of(id)?;
+        d.masks.iter().find_map(|m| Some((m.id, m.components.iter().position(|c| waits_for(c, request))?)))
     }
 
-    /// A Subject / Background tile's component still waiting for its selection after its request
-    /// failed: removed (with its mask when it was the only component), so nothing half-made stays.
-    /// The other waiting requests of the mask move with their components. Lens Blur's Find Subject
-    /// (`fill.invert` `None`) keeps its waiting mask, as before; and so does a request waited for in
-    /// the foreground, whose caller undoes the whole mask or component itself.
+    /// The Find Subject `request` is over: what waits for it is filled with what it `found`, in
+    /// the photo's settings and in every copy of them that undo, redo, History or a running drag
+    /// brings back. When it found nothing or failed, a Subject / Background tile's component is
+    /// removed (with its mask when it was the only one) so nothing half-made stays; Lens Blur's
+    /// Find Subject (`invert` `None`) keeps its waiting mask, as before, and so does a request waited
+    /// for in the foreground, whose caller undoes the whole mask or component itself. Not an undo
+    /// or History step of its own: the result belongs to the step that asked for it.
     #[cfg(feature = "sam")]
-    fn drop_waiting(&mut self, (photo, mask, comp): (PhotoId, u32, usize), fill: SubjectFill, polled: &mut Polled) {
-        if fill.invert.is_none() || !self.segmenter.background {
+    fn settle_subject(&mut self, request: u64, found: Option<Found>, polled: &mut Polled) {
+        use lightcraft_catalog::Op;
+        use std::sync::Arc;
+        let Some(fill) = self.segmenter.subjects.remove(&request) else { return };
+        if found.is_none() && (fill.invert.is_none() || !self.segmenter.background) {
             return;
         }
-        let Some(d) = self.develop_of(photo) else { return };
-        let mut d = (*d).clone();
-        let Some(i) = d.masks.iter().position(|m| m.id == mask) else { return };
-        let waiting = |c: &lightcraft_develop::MaskComponent| matches!(&c.shape, MaskShape::Object { hint, seg: None, .. } if hint.is_empty());
-        if !d.masks[i].components.get(comp).is_some_and(waiting) {
+        let photo = fill.photo;
+        let mut settle = |d: &mut lightcraft_develop::DevelopSettings| {
+            settle_in(d, request, found.as_ref(), fill.invert);
+        };
+        for e in self.undo.iter_mut().chain(self.redo.iter_mut()) {
+            settle_op(&mut e.op, photo, request, &mut settle);
+        }
+        if let Some(i) = self.interaction.as_mut().filter(|i| i.photo == photo) {
+            for d in std::iter::once(&mut i.original).chain(i.superseded.as_mut().map(|s| &mut s.0)) {
+                if holds(d, request) {
+                    settle(Arc::make_mut(d));
+                }
+            }
+        }
+        let Some(p) = self.catalog.photo(photo) else { return };
+        let mut history = p.history.clone();
+        let mut d = (*p.develop).clone();
+        let edited = p.edited.clone();
+        if history.iter().any(|h| holds(&h.settings, request)) {
+            history.iter_mut().filter(|h| holds(&h.settings, request)).for_each(|h| settle(Arc::make_mut(&mut h.settings)));
+            match self.apply_system(Op::SetHistory { id: photo, history }) {
+                Ok(()) => polled.changed = true,
+                Err(e) => polled.messages.push(e.to_string()),
+            }
+        }
+        let Some((mask, comp, taken)) = settle_in(&mut d, request, found.as_ref(), fill.invert) else { return };
+        let op = Op::SetDevelop { id: photo, settings: Arc::new(d), label: "Find Subject".into(), edited };
+        // (during a drag on the photo, one more of its previews: the drag's end commits it over its
+        // start, settled above)
+        let done = if self.interaction.as_ref().is_some_and(|i| i.photo == photo) { self.apply_silent(op) } else { self.apply_system(op) };
+        if let Err(e) = done {
+            return polled.messages.push(e.to_string());
+        }
+        polled.changed = true;
+        let Some(gone) = taken else {
+            // (a Subject's selection is not refined by a zoomed-in pass, which would ask for people again)
+            if matches!(found, Some(Found::Object(..))) {
+                polled.refine = Some(mask);
+            }
             return;
+        };
+        if gone && self.active_mask == Some(mask) {
+            self.active_mask = None;
         }
-        d.masks[i].components.remove(comp);
-        let gone = d.masks[i].components.is_empty();
-        if gone {
-            d.masks.remove(i);
-            if self.active_mask == Some(mask) {
-                self.active_mask = None;
-            }
-        }
-        // not an undo step of its own (the failed tile leaves nothing to undo or redo): what the
-        // commit sets aside, the redo history and the oldest undo step, goes back
-        let before = self.before_step();
-        let done = self.set_develop(photo, d, "Subject");
-        if self.committed_step(&before).is_some() {
-            self.undo.pop();
-        }
-        if let Some(oldest) = before.oldest {
-            self.undo.insert(0, oldest);
-        }
-        self.restore_redo(before.redo);
-        match done {
-            Ok(()) => polled.changed = true,
-            Err(e) => return polled.messages.push(e.to_string()),
-        }
-        // the mask's later waiting components moved up one; with the mask gone, so did theirs
-        // (all taken out before any goes back: moving 2 to 1 must not overwrite 1's record)
-        let keys: Vec<_> = self.segmenter.subjects.keys().filter(|k| k.0 == photo && k.1 == mask && (gone || k.2 > comp)).copied().collect();
-        let moved: Vec<_> = keys.into_iter().filter_map(|k| self.segmenter.subjects.remove(&k).map(|f| (k, f))).collect();
-        if !gone {
-            for (k, f) in moved {
-                self.segmenter.subjects.insert((k.0, k.1, k.2 - 1), f);
-            }
-        }
-        // (and so do the clicks on their way for them)
+        // the clicks on their way for the mask's later components: those moved up one (with the
+        // mask gone, they have nothing to go to)
         self.segmenter.pending.retain(|q| !(gone && q.photo == photo && q.mask == mask));
         for q in self.segmenter.pending.iter_mut().filter(|q| q.photo == photo && q.mask == mask && q.comp > comp) {
             q.comp -= 1;
@@ -951,53 +1059,71 @@ impl Session {
                     polled.messages.push(e);
                 }
             }
-            Tag::Clicks { photo, mask, comp: sent_as, hint, exclude } => {
-                let same = |q: &PendingClicks| (q.photo, q.mask, q.sent_as) == (photo, mask, sent_as) && q.hint == hint && q.exclude == exclude;
+            Tag::Clicks { photo, mask, comp: sent_as, hint, exclude, request } => {
+                let same = |q: &PendingClicks| {
+                    (q.photo, q.mask, q.sent_as, q.request) == (photo, mask, sent_as, request) && q.hint == hint && q.exclude == exclude
+                };
                 let Some(at) = self.segmenter.pending.iter().position(same) else {
                     return; // newer clicks are on their way
                 };
                 let latest = self.segmenter.pending.remove(at);
+                // Find Subject's object at the point: it settles what waits for the request
+                if let Some(request) = request {
+                    let Some(fill) = self.segmenter.subjects.get(&request).copied() else { return };
+                    let found = match o.result {
+                        // (a Subject / Background tile's object at the point is stored as its subject, so the
+                        // Masks list and the effect memory read it as Subject / Background)
+                        Ok(Some(seg)) if fill.invert.is_some() => Some(Found::Subject(seg)),
+                        Ok(Some(seg)) => Some(Found::Object(latest.hint, latest.exclude, seg)),
+                        Ok(None) => {
+                            if fill.invert.is_some() {
+                                polled.messages.push("Nothing was found to select in this photo.".into());
+                            }
+                            None
+                        }
+                        Err(e) => {
+                            polled.messages.push(e);
+                            None
+                        }
+                    };
+                    return self.settle_subject(request, found, polled);
+                }
                 // (where the component is now: an earlier one may have gone since)
                 let comp = latest.comp;
-                // (Find Subject's object at the point: the waiting Subject / Background's fill)
-                let fill = self.segmenter.subjects.remove(&(photo, mask, comp));
+                let Some(d) = self.develop_of(photo) else { return };
+                // clicks on a component that waits for Find Subject take its place, with its inversion;
+                // the request still settles the steps before them
+                let waits = d.masks.iter().find(|m| m.id == mask).and_then(|m| m.components.get(comp)).and_then(|c| match &c.shape {
+                    MaskShape::Object { hint, seg: None, subject: Some(r), .. } if hint.is_empty() => Some(*r),
+                    _ => None,
+                });
+                let fill = waits.and_then(|r| Some((r, self.segmenter.subjects.get(&r).copied().filter(|f| f.photo == photo)?)));
                 let seg = match o.result {
                     Ok(Some(seg)) => seg,
                     Ok(None) => {
-                        return fill.into_iter().for_each(|f| {
-                            self.drop_waiting((photo, mask, comp), f, polled);
+                        return fill.into_iter().for_each(|(r, f)| {
+                            self.settle_subject(r, None, polled);
                             if f.invert.is_some() {
                                 polled.messages.push("Nothing was found to select in this photo.".into());
                             }
                         });
                     }
                     Err(e) => {
-                        fill.into_iter().for_each(|f| self.drop_waiting((photo, mask, comp), f, polled));
+                        fill.into_iter().for_each(|(r, _)| self.settle_subject(r, None, polled));
                         return polled.messages.push(e);
                     }
                 };
-                let Some(d) = self.develop_of(photo) else { return };
                 let mut d = (*d).clone();
                 let Some(c) = d.masks.iter_mut().find(|m| m.id == mask).and_then(|m| m.components.get_mut(comp)) else { return };
                 let MaskShape::Object { edge, .. } = c.shape else { return };
-                // (a Subject / Background tile's object at the point is stored as its subject, so the
-                // Masks list and the effect memory read it as Subject / Background)
-                let as_subject = fill.is_some_and(|f| {
-                    f.invert.is_some() && f.at == latest.hint.first().copied() && latest.hint.len() == 1 && latest.exclude.is_empty()
-                });
-                c.shape = if as_subject {
-                    MaskShape::Prompt { text: SUBJECT_PROMPT.to_string(), seg: Some(seg), detail: vec![], edge }
-                } else {
-                    MaskShape::Object { hint: latest.hint, exclude: latest.exclude, seg: Some(seg), detail: vec![], edge }
-                };
-                if let Some(invert) = fill.and_then(|f| f.invert) {
+                c.shape = MaskShape::Object { hint: latest.hint, exclude: latest.exclude, seg: Some(seg), detail: vec![], edge, subject: None };
+                if let Some(invert) = fill.and_then(|(_, f)| f.invert) {
                     c.invert = invert;
                 }
                 match self.set_develop(photo, d, "Object Mask") {
                     Ok(()) => {
                         polled.changed = true;
-                        // (a Subject's selection is not refined by a zoomed-in pass, which would ask for people again)
-                        polled.refine = (!as_subject).then_some(mask);
+                        polled.refine = Some(mask);
                     }
                     Err(e) => polled.messages.push(e.to_string()),
                 }
@@ -1039,94 +1165,36 @@ impl Session {
                     Err(e) => polled.messages.push(e.to_string()),
                 }
             }
-            Tag::Subject { photo, point, request, .. } => {
-                // only the latest request for its component: not one for a mask removed or
-                // replaced (an undo, then a new one with the same id) meanwhile. The record, not the
-                // tag, says where the component is now: removing an earlier one moves it up.
-                let Some((slot, fill)) = self.segmenter.subjects.iter().find(|(k, f)| k.0 == photo && f.request == request).map(|(k, f)| (*k, *f))
-                else {
-                    return;
-                };
-                let (_, mask, comp) = slot;
+            Tag::Subject { photo, mask, comp, point, request } => {
+                // only a request still running: what waits for it is found by its number, wherever
+                // it is (an earlier component removed meanwhile, the mask undone or clicked)
+                let Some(fill) = self.segmenter.subjects.get(&request).copied() else { return };
                 let found = match o.result {
-                    Ok(found) => found,
+                    Ok(Some(seg)) => Found::Subject(seg),
+                    // neither a person nor an animal: the object at the point, whose clicks finish
+                    // the request (where it waits now; undone, at the place it was asked for)
+                    Ok(None) if self.segmenter.background => {
+                        let (mask, comp) = self.waiting_place(photo, request).unwrap_or((mask, comp));
+                        if let Err(e) = self.queue_clicks(photo, (mask, comp), vec![point], Vec::new(), Some(request)) {
+                            self.settle_subject(request, None, polled);
+                            polled.messages.push(e);
+                        }
+                        return;
+                    }
+                    Ok(None) => match self.segment_clicks(photo, &clicks_of(&[point], &[])) {
+                        Ok(seg) if fill.invert.is_some() => Found::Subject(seg),
+                        Ok(seg) => Found::Object(vec![point], Vec::new(), seg),
+                        Err(e) => {
+                            self.settle_subject(request, None, polled);
+                            return polled.messages.push(e);
+                        }
+                    },
                     Err(e) => {
-                        self.segmenter.subjects.remove(&slot);
-                        self.drop_waiting(slot, fill, polled);
+                        self.settle_subject(request, None, polled);
                         return polled.messages.push(e);
                     }
                 };
-                // (the request is over whichever way it goes from here: its record goes with it)
-                let Some(d) = self.develop_of(photo) else {
-                    self.segmenter.subjects.remove(&slot);
-                    return;
-                };
-                let mut d = (*d).clone();
-                let Some(c) = d.masks.iter_mut().find(|m| m.id == mask).and_then(|m| m.components.get_mut(comp)) else {
-                    self.segmenter.subjects.remove(&slot);
-                    return;
-                };
-                // still the Object waiting for it (not clicked or replaced meanwhile)
-                let MaskShape::Object { hint, seg: None, edge, .. } = &c.shape else {
-                    self.segmenter.subjects.remove(&slot);
-                    return;
-                };
-                if !hint.is_empty() {
-                    self.segmenter.subjects.remove(&slot);
-                    return;
-                }
-                let edge = *edge;
-                let seg = match found {
-                    Some(seg) => seg,
-                    // neither a person nor an animal: the object at the point (the fill stays
-                    // for the clicks' result, which inverts Background)
-                    None if self.segmenter.background => {
-                        match self.segment_clicks_later(photo, mask, comp, vec![point], Vec::new()) {
-                            Ok(()) => {
-                                if let Some(f) = self.segmenter.subjects.get_mut(&slot) {
-                                    f.at = Some(point);
-                                }
-                            }
-                            Err(e) => {
-                                self.segmenter.subjects.remove(&slot);
-                                self.drop_waiting(slot, fill, polled);
-                                polled.messages.push(e);
-                            }
-                        }
-                        return;
-                    }
-                    None => {
-                        self.segmenter.subjects.remove(&slot);
-                        match self.segment_clicks(photo, &clicks_of(&[point], &[])) {
-                            Ok(seg) => {
-                                c.shape = if fill.invert.is_some() {
-                                    MaskShape::Prompt { text: SUBJECT_PROMPT.to_string(), seg: Some(seg), detail: Vec::new(), edge }
-                                } else {
-                                    MaskShape::Object { hint: vec![point], exclude: Vec::new(), seg: Some(seg), detail: Vec::new(), edge }
-                                };
-                                c.invert = fill.invert.unwrap_or(c.invert);
-                            }
-                            Err(e) => {
-                                self.drop_waiting(slot, fill, polled);
-                                return polled.messages.push(e);
-                            }
-                        }
-                        if let Err(e) = self.set_develop(photo, d, "Find Subject") {
-                            polled.messages.push(e.to_string());
-                        } else {
-                            polled.changed = true;
-                        }
-                        return;
-                    }
-                };
-                self.segmenter.subjects.remove(&slot);
-                let text = SUBJECT_PROMPT.to_string();
-                c.shape = MaskShape::Prompt { text, seg: Some(seg), detail: Vec::new(), edge };
-                c.invert = fill.invert.unwrap_or(c.invert);
-                match self.set_develop(photo, d, "Find Subject") {
-                    Ok(()) => polled.changed = true,
-                    Err(e) => polled.messages.push(e.to_string()),
-                }
+                self.settle_subject(request, Some(found), polled);
             }
             Tag::Detail { photo, mask, comp, shape } => {
                 let patch = match o.result {
@@ -1236,10 +1304,11 @@ mod tests {
             // the people / animals found (the worker's own result, failing on this model, is a message)
             let point = Point::new(0.5, 0.5);
             // a newer request for the component: the worker's own (failing) result is now stale
-            let fill = s.segmenter.subjects.get(&(id, mask, 0)).copied().expect("the request is recorded");
+            let MaskShape::Object { subject: Some(request), .. } = c.shape else { panic!("{kind}: waits for its request") };
+            let fill = s.segmenter.subjects.get(&request).copied().expect("the request is recorded");
             assert_eq!(fill.invert, Some(invert), "{kind}: inverted once filled");
             assert!(!c.invert, "{kind}: not while it waits, so it selects nothing meanwhile");
-            s.segmenter.subjects.insert((id, mask, 0), SubjectFill { request: 999, invert: Some(invert), at: None });
+            renumber(&mut s, id, request, 999);
             let tag = Tag::Subject { photo: id, mask, comp: 0, point, request: 999 };
             let found = seg_box(20, 5, 5, 15, 15);
             s.segmenter.results.0.send(worker::Outcome { tag, result: Ok(Some(found.clone())), superseded: false, notice: None }).unwrap();
@@ -1278,8 +1347,8 @@ mod tests {
         let point = Point::new(0.5, 0.5);
         // (newer requests: the worker's own failing results are stale)
         for (comp, request) in [(0, 998), (1, 999)] {
-            let invert = Some(comp == 1);
-            s.segmenter.subjects.insert((id, mask, comp), SubjectFill { request, invert, at: None });
+            let MaskShape::Object { subject: Some(old), .. } = s.develop_of(id).unwrap().masks[0].components[comp].shape else { panic!() };
+            renumber(&mut s, id, old, request);
         }
         for (comp, request) in [(0, 998), (1, 999)] {
             let tag = Tag::Subject { photo: id, mask, comp, point, request };
@@ -1287,8 +1356,12 @@ mod tests {
         }
         let _ = s.segment_poll();
         for comp in [0, 1] {
-            assert!(s.segmenter.pending_clicks_at(id, mask, comp).is_some(), "component {comp}: its clicks are pending");
-            assert_eq!(s.segmenter.subjects.get(&(id, mask, comp)).map(|f| f.at), Some(Some(point)));
+            let clicks = s.segmenter.pending_clicks_at(id, mask, comp).expect("its clicks are pending");
+            assert_eq!(
+                (clicks.hint.as_slice(), clicks.request),
+                (&[point][..], Some(998 + comp as u64)),
+                "component {comp}: they finish its request"
+            );
         }
         // the model can't run: both fail, each removes its component, and the user is told
         let start = std::time::Instant::now();
@@ -1304,15 +1377,45 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// Reset Edits removes a waiting Subject mask: its request goes with it, so a plain Object mask
-    /// that takes the freed id isn't filled by it.
+    /// Reset Edits removes a waiting Subject mask: a plain Object mask that takes the freed id isn't
+    /// filled by its request.
     #[cfg(feature = "sam")]
     fn reset_forgets_a_waiting_subject(s: &mut Session, id: PhotoId) {
         s.execute("mask.add", &serde_json::json!({"kind": "subject"})).unwrap();
-        assert_eq!(s.segmenter.subjects.len(), 1);
+        let (mask, shape) = s.develop_of(id).map(|d| (d.masks[0].id, d.masks[0].components[0].shape.clone())).unwrap();
+        let MaskShape::Object { subject: Some(request), .. } = shape else { panic!("{shape:?}") };
         s.execute("develop.reset", &serde_json::json!({})).unwrap();
         assert!(s.develop_of(id).unwrap().masks.is_empty(), "the reset removed the mask");
-        assert!(s.segmenter.subjects.is_empty(), "its request is forgotten");
+        s.execute("mask.add", &serde_json::json!({"kind": "object"})).unwrap();
+        let waiting = s.develop_of(id).unwrap().masks[0].clone();
+        assert_eq!(waiting.id, mask, "the same id");
+        let tag = Tag::Subject { photo: id, mask, comp: 0, point: Point::new(0.5, 0.5), request };
+        s.segmenter.results.0.send(worker::Outcome { tag, result: Ok(Some(seg_box(20, 5, 5, 15, 15))), superseded: false, notice: None }).unwrap();
+        let _ = s.segment_poll();
+        assert_eq!(s.develop_of(id).unwrap().masks[0], waiting, "the Object mask is untouched");
+    }
+
+    /// Test only: Find Subject request `old` on photo `id` is now `new` (the worker's own result for
+    /// `old` is then stale).
+    #[cfg(feature = "sam")]
+    fn renumber(s: &mut Session, id: PhotoId, old: u64, new: u64) {
+        let fill = s.segmenter.subjects.remove(&old).unwrap();
+        s.segmenter.subjects.insert(new, fill);
+        let mut d = (*s.develop_of(id).unwrap()).clone();
+        for c in d.masks.iter_mut().flat_map(|m| &mut m.components) {
+            if let MaskShape::Object { subject: Some(r), .. } = &mut c.shape
+                && *r == old
+            {
+                *r = new;
+            }
+        }
+        s.set_develop(id, d, "test").unwrap();
+    }
+
+    /// An Object without clicks or selection waiting for Find Subject `request`.
+    #[cfg(feature = "sam")]
+    fn waiting(request: u64) -> MaskShape {
+        MaskShape::Object { hint: vec![], exclude: vec![], seg: None, detail: vec![], edge: 0.0, subject: Some(request) }
     }
 
     /// A Subject result for a request that isn't the component's latest (its mask undone and a new
@@ -1326,11 +1429,10 @@ mod tests {
         // (the app's background worker: the foreground's caller cleans up itself)
         s.segmenter.background = true;
         let id = s.active().unwrap();
-        let waiting = || MaskShape::Object { hint: vec![], exclude: vec![], seg: None, detail: vec![], edge: 0.0 };
         let mut d = (*s.develop_of(id).unwrap()).clone();
         d.masks.push(Mask {
             id: 5,
-            components: vec![MaskComponent { name: None, op: MaskOp::Add, invert: false, shape: waiting() }],
+            components: vec![MaskComponent { name: None, op: MaskOp::Add, invert: false, shape: waiting(2) }],
             ..Default::default()
         });
         s.set_develop(id, d, "test").unwrap();
@@ -1341,9 +1443,9 @@ mod tests {
             s.segment_poll()
         };
         // the latest request is 2: request 1's result is stale
-        s.segmenter.subjects.insert((id, 5, 0), SubjectFill { request: 2, invert: Some(true), at: None });
+        s.segmenter.subjects.insert(2, SubjectFill { photo: id, invert: Some(true) });
         assert!(!send(&mut s, 1, Ok(Some(seg_box(20, 5, 5, 15, 15)))).changed, "a stale result is dropped");
-        assert_eq!(s.develop_of(id).unwrap().masks[0].components[0].shape, waiting());
+        assert_eq!(s.develop_of(id).unwrap().masks[0].components[0].shape, waiting(2));
         // the latest one fails: the waiting component goes, with its mask, and not as a step of its own
         let (undo, redo) = (s.undo.len(), s.redo.len());
         let polled = send(&mut s, 2, Err("boom".into()));
@@ -1355,13 +1457,13 @@ mod tests {
         let mut d = (*s.develop_of(id).unwrap()).clone();
         d.masks.push(Mask {
             id: 5,
-            components: vec![MaskComponent { name: None, op: MaskOp::Add, invert: false, shape: waiting() }],
+            components: vec![MaskComponent { name: None, op: MaskOp::Add, invert: false, shape: waiting(3) }],
             ..Default::default()
         });
         s.set_develop(id, d, "test").unwrap();
-        s.segmenter.subjects.insert((id, 5, 0), SubjectFill { request: 3, invert: None, at: None });
+        s.segmenter.subjects.insert(3, SubjectFill { photo: id, invert: None });
         send(&mut s, 3, Err("boom".into()));
-        assert_eq!(s.develop_of(id).unwrap().masks[0].components[0].shape, waiting());
+        assert_eq!(s.develop_of(id).unwrap().masks[0].components[0].shape, waiting(3));
     }
 
     /// Two Background components of one mask wait; the first one's request fails and its component
@@ -1373,16 +1475,19 @@ mod tests {
         let mut s = Session::with_demo();
         s.segmenter.background = true;
         let id = s.active().unwrap();
-        let waiting = || MaskShape::Object { hint: vec![], exclude: vec![], seg: None, detail: vec![], edge: 0.0 };
         let comp = |shape| MaskComponent { name: None, op: MaskOp::Add, invert: false, shape };
         let mut d = (*s.develop_of(id).unwrap()).clone();
         let brush = MaskShape::Brush { strokes: vec![] };
-        d.masks.push(Mask { id: 4, components: vec![comp(brush.clone()), comp(waiting()), comp(waiting()), comp(waiting())], ..Default::default() });
+        d.masks.push(Mask {
+            id: 4,
+            components: vec![comp(brush.clone()), comp(waiting(10)), comp(waiting(11)), comp(waiting(12))],
+            ..Default::default()
+        });
         s.set_develop(id, d, "test").unwrap();
-        s.segmenter.subjects.insert((id, 4, 1), SubjectFill { request: 10, invert: Some(true), at: None });
-        s.segmenter.subjects.insert((id, 4, 2), SubjectFill { request: 11, invert: Some(true), at: None });
+        s.segmenter.subjects.insert(10, SubjectFill { photo: id, invert: Some(true) });
+        s.segmenter.subjects.insert(11, SubjectFill { photo: id, invert: Some(true) });
         // (Subject, not inverted: tells the two survivors apart)
-        s.segmenter.subjects.insert((id, 4, 3), SubjectFill { request: 12, invert: Some(false), at: None });
+        s.segmenter.subjects.insert(12, SubjectFill { photo: id, invert: Some(false) });
         let point = Point::new(0.5, 0.5);
         let send = |s: &mut Session, comp, request, result| {
             let tag = Tag::Subject { photo: id, mask: 4, comp, point, request };
@@ -1391,9 +1496,10 @@ mod tests {
         };
         send(&mut s, 1, 10, Err("boom".into()));
         assert_eq!(s.develop_of(id).unwrap().masks[0].components.len(), 3, "the failed one went");
-        // both survivors moved up with their own records (neither overwrote the other)
-        assert_eq!(s.segmenter.subjects.get(&(id, 4, 1)).map(|f| f.request), Some(11));
-        assert_eq!(s.segmenter.subjects.get(&(id, 4, 2)).map(|f| f.request), Some(12));
+        // both survivors moved up with their own requests (neither took the other's place)
+        let comps = s.develop_of(id).unwrap().masks[0].components.clone();
+        assert_eq!((&comps[1].shape, &comps[2].shape), (&waiting(11), &waiting(12)));
+        assert!(s.segmenter.subjects.contains_key(&11) && s.segmenter.subjects.contains_key(&12));
         let (a, b) = (seg_box(20, 5, 5, 15, 15), seg_box(20, 0, 0, 6, 6));
         assert!(send(&mut s, 2, 11, Ok(Some(a.clone()))).changed);
         assert!(send(&mut s, 3, 12, Ok(Some(b.clone()))).changed);
@@ -1407,8 +1513,8 @@ mod tests {
         assert!(s.segmenter.subjects.is_empty());
     }
 
-    /// Undoing a waiting Subject mask forgets its request: a plain Object mask that takes its id
-    /// afterwards never receives the Subject result.
+    /// A waiting Subject mask undone: a plain Object mask that takes its id afterwards never
+    /// receives the Subject result.
     #[cfg(feature = "sam")]
     #[test]
     fn an_undone_subject_request_never_fills_a_later_object_mask() {
@@ -1416,27 +1522,22 @@ mod tests {
         let mut s = Session::with_demo();
         s.segmenter.background = true;
         let id = s.active().unwrap();
-        let waiting = || MaskShape::Object { hint: vec![], exclude: vec![], seg: None, detail: vec![], edge: 0.0 };
-        let with_mask = |s: &mut Session| {
+        let plain = MaskShape::Object { hint: vec![], exclude: vec![], seg: None, detail: vec![], edge: 0.0, subject: None };
+        let with_mask = |s: &mut Session, shape: MaskShape| {
             let mut d = (*s.develop_of(id).unwrap()).clone();
-            d.masks.push(Mask {
-                id: 8,
-                components: vec![MaskComponent { name: None, op: MaskOp::Add, invert: false, shape: waiting() }],
-                ..Default::default()
-            });
+            d.masks.push(Mask { id: 8, components: vec![MaskComponent { name: None, op: MaskOp::Add, invert: false, shape }], ..Default::default() });
             s.set_develop(id, d, "add").unwrap();
         };
-        with_mask(&mut s);
-        s.segmenter.subjects.insert((id, 8, 0), SubjectFill { request: 20, invert: Some(true), at: None });
+        with_mask(&mut s, waiting(20));
+        s.segmenter.subjects.insert(20, SubjectFill { photo: id, invert: Some(true) });
         s.undo_step().unwrap();
-        assert!(s.segmenter.subjects.is_empty(), "the undone mask's request is forgotten");
         // a plain Object mask at the same id and component, waiting for its first click
-        with_mask(&mut s);
+        with_mask(&mut s, plain.clone());
         let tag = Tag::Subject { photo: id, mask: 8, comp: 0, point: Point::new(0.5, 0.5), request: 20 };
         s.segmenter.results.0.send(worker::Outcome { tag, result: Ok(Some(seg_box(20, 5, 5, 15, 15))), superseded: false, notice: None }).unwrap();
         assert!(!s.segment_poll().changed);
         let c = s.develop_of(id).unwrap().masks.last().unwrap().components[0].clone();
-        assert_eq!((c.shape, c.invert), (waiting(), false), "the Object mask is untouched");
+        assert_eq!((c.shape, c.invert), (plain, false), "the Object mask is untouched");
     }
 
     /// A request waited for in the foreground that fails is undone by its caller alone: nothing
@@ -1448,19 +1549,171 @@ mod tests {
         let mut s = Session::with_demo();
         s.segmenter.background = false;
         let id = s.active().unwrap();
-        let waiting = MaskShape::Object { hint: vec![], exclude: vec![], seg: None, detail: vec![], edge: 0.0 };
         let mut d = (*s.develop_of(id).unwrap()).clone();
         d.masks.push(Mask {
             id: 6,
-            components: vec![MaskComponent { name: None, op: MaskOp::Add, invert: false, shape: waiting }],
+            components: vec![MaskComponent { name: None, op: MaskOp::Add, invert: false, shape: waiting(1) }],
             ..Default::default()
         });
         s.set_develop(id, d, "test").unwrap();
         let commits = s.commits();
         let mut polled = Polled::default();
-        s.drop_waiting((id, 6, 0), SubjectFill { request: 1, invert: Some(true), at: None }, &mut polled);
+        s.segmenter.subjects.insert(1, SubjectFill { photo: id, invert: Some(true) });
+        s.settle_subject(1, None, &mut polled);
         assert_eq!(s.commits(), commits, "no removal step of its own");
         assert_eq!(s.develop_of(id).unwrap().masks.len(), 1);
+    }
+
+    /// A demo session in background mode with a Background mask (id 9) added as a step and waiting for
+    /// Find Subject `request`.
+    #[cfg(feature = "sam")]
+    fn waiting_subject_mask(request: u64) -> (Session, PhotoId) {
+        use lightcraft_develop::{Mask, MaskComponent, MaskOp};
+        let mut s = Session::with_demo();
+        s.segmenter.background = true;
+        let id = s.active().unwrap();
+        let mut d = (*s.develop_of(id).unwrap()).clone();
+        d.masks.push(Mask {
+            id: 9,
+            components: vec![MaskComponent { name: None, op: MaskOp::Add, invert: false, shape: waiting(request) }],
+            ..Default::default()
+        });
+        s.set_develop(id, d, "Add Mask").unwrap();
+        s.segmenter.subjects.insert(request, SubjectFill { photo: id, invert: Some(true) });
+        (s, id)
+    }
+
+    /// The result (`Ok(Some)`: found) of Find Subject `request` for photo `id` arrives.
+    #[cfg(feature = "sam")]
+    fn subject_result(s: &mut Session, id: PhotoId, request: u64, result: Result<Option<SegMask>, String>) -> Polled {
+        let tag = Tag::Subject { photo: id, mask: 9, comp: 0, point: Point::new(0.5, 0.5), request };
+        s.segmenter.results.0.send(worker::Outcome { tag, result, superseded: false, notice: None }).unwrap();
+        s.segment_poll()
+    }
+
+    /// Whether every component of photo `id` that waits for Find Subject has a request that still runs.
+    #[cfg(feature = "sam")]
+    fn nothing_waits_in_vain(s: &Session, id: PhotoId) -> bool {
+        let d = s.develop_of(id).unwrap();
+        d.masks.iter().flat_map(|m| &m.components).all(|c| match &c.shape {
+            MaskShape::Object { seg: None, subject: Some(r), .. } => s.segmenter.subjects.contains_key(r),
+            MaskShape::Object { seg: None, hint, .. } => !hint.is_empty(),
+            _ => true,
+        })
+    }
+
+    /// Whether the History step photo `id` is at holds the settings it shows.
+    #[cfg(feature = "sam")]
+    fn history_matches(s: &Session, id: PhotoId) -> bool {
+        let p = s.catalog.photo(id).unwrap();
+        p.history_index().and_then(|at| p.history.get(at)).is_some_and(|h| *h.settings == *p.develop)
+    }
+
+    /// Issue #6866: a Subject mask waits, another step follows, and the request fails. The failure
+    /// settles that step too: undoing it does not bring back a waiting mask nothing fills.
+    #[cfg(feature = "sam")]
+    #[test]
+    fn a_failed_subject_leaves_no_waiting_mask_in_the_history() {
+        let (mut s, id) = waiting_subject_mask(31);
+        let mut d = (*s.develop_of(id).unwrap()).clone();
+        d.masks[0].adjust.exposure = 1.0;
+        s.set_develop(id, d, "Mask Exposure").unwrap();
+        assert!(subject_result(&mut s, id, 31, Err("boom".into())).changed);
+        assert!(s.develop_of(id).unwrap().masks.is_empty());
+        assert!(history_matches(&s, id), "History holds what the photo shows");
+        s.undo_step().unwrap();
+        assert!(s.develop_of(id).unwrap().masks.is_empty(), "the undone step has no waiting mask either");
+        s.redo_step().unwrap();
+        assert!(s.develop_of(id).unwrap().masks.is_empty());
+        assert!(s.segmenter.subjects.is_empty());
+    }
+
+    /// Issue #6276: a waiting Subject mask undone and redone is still filled by its request, whether
+    /// the result comes before the redo or after; and undoing then takes the whole mask away, not
+    /// back to a waiting one.
+    #[cfg(feature = "sam")]
+    #[test]
+    fn a_redone_subject_mask_is_still_filled_by_its_request() {
+        for result_while_undone in [false, true] {
+            let (mut s, id) = waiting_subject_mask(32);
+            s.undo_step().unwrap();
+            let found = || Ok(Some(seg_box(20, 5, 5, 15, 15)));
+            if result_while_undone {
+                subject_result(&mut s, id, 32, found());
+                assert!(s.develop_of(id).unwrap().masks.is_empty(), "nothing comes back before the redo");
+            }
+            s.redo_step().unwrap();
+            if !result_while_undone {
+                assert!(subject_result(&mut s, id, 32, found()).changed);
+            }
+            let c = s.develop_of(id).unwrap().masks[0].components[0].clone();
+            assert!(matches!(c.shape, MaskShape::Prompt { seg: Some(_), .. }) && c.invert, "filled as a Background: {c:?}");
+            s.undo_step().unwrap();
+            assert!(s.develop_of(id).unwrap().masks.is_empty(), "no waiting mask is left to undo to");
+            assert!(s.segmenter.subjects.is_empty());
+        }
+    }
+
+    /// A slider dragged on the photo while its subject is found, the result arriving during the
+    /// drag: undoing the drag brings back the filled mask, not one that waits for nothing.
+    #[cfg(feature = "sam")]
+    #[test]
+    fn a_subject_found_during_a_drag_stays_found_when_the_drag_is_undone() {
+        let (mut s, id) = waiting_subject_mask(41);
+        s.begin_interaction("Exposure").unwrap();
+        let mut d = (*s.develop_of(id).unwrap()).clone();
+        d.light.exposure = 1.0;
+        s.set_develop(id, d, "Exposure").unwrap();
+        assert!(subject_result(&mut s, id, 41, Ok(Some(seg_box(20, 5, 5, 15, 15)))).changed);
+        s.end_interaction().unwrap();
+        s.undo_step().unwrap();
+        let c = s.develop_of(id).unwrap().masks[0].components[0].clone();
+        assert!(matches!(c.shape, MaskShape::Prompt { seg: Some(_), .. }) && c.invert, "{c:?}");
+        assert!(nothing_waits_in_vain(&s, id) && history_matches(&s, id));
+    }
+
+    /// Two Background components wait on one photo; an edit of another photo; the first request
+    /// fails; undoing the other photo's edit leaves the second request able to fill its component.
+    #[cfg(feature = "sam")]
+    #[test]
+    fn an_undo_on_another_photo_keeps_a_moved_request() {
+        use lightcraft_develop::{MaskComponent, MaskOp};
+        let (mut s, id) = waiting_subject_mask(51);
+        let mut d = (*s.develop_of(id).unwrap()).clone();
+        d.masks[0].components.push(MaskComponent { name: None, op: MaskOp::Add, invert: false, shape: waiting(52) });
+        s.set_develop(id, d, "Add to Mask").unwrap();
+        s.segmenter.subjects.insert(52, SubjectFill { photo: id, invert: Some(true) });
+        let other = s.catalog.photos().map(|p| p.id).find(|p| *p != id).unwrap();
+        let mut d2 = (*s.develop_of(other).unwrap()).clone();
+        d2.light.exposure = 1.0;
+        s.set_develop(other, d2, "Exposure").unwrap();
+        assert!(subject_result(&mut s, id, 51, Err("boom".into())).changed);
+        assert_eq!(s.develop_of(id).unwrap().masks[0].components.len(), 1);
+        s.undo_step().unwrap();
+        assert!(subject_result(&mut s, id, 52, Ok(Some(seg_box(20, 5, 5, 15, 15)))).changed, "the moved request still fills its component");
+        let c = s.develop_of(id).unwrap().masks[0].components[0].clone();
+        assert!(matches!(c.shape, MaskShape::Prompt { seg: Some(_), .. }), "{c:?}");
+        assert!(nothing_waits_in_vain(&s, id));
+    }
+
+    /// An edit made while the mask waited, the result, then Undo: the History step the photo is at
+    /// holds the settings it shows, and going back in History brings no waiting mask either.
+    #[cfg(feature = "sam")]
+    #[test]
+    fn the_history_step_holds_what_the_photo_shows_after_an_undo() {
+        let (mut s, id) = waiting_subject_mask(61);
+        let mut d = (*s.develop_of(id).unwrap()).clone();
+        d.masks[0].adjust.exposure = 1.0;
+        s.set_develop(id, d, "Mask Exposure").unwrap();
+        assert!(subject_result(&mut s, id, 61, Ok(Some(seg_box(20, 5, 5, 15, 15)))).changed);
+        s.undo_step().unwrap();
+        let p = s.catalog.photo(id).unwrap();
+        let labels: Vec<_> = p.history.iter().map(|h| h.label.clone()).collect();
+        assert!(history_matches(&s, id), "History is at {:?} of {labels:?}", p.history_index());
+        let waits = |d: &lightcraft_develop::DevelopSettings| {
+            d.masks.iter().flat_map(|m| &m.components).any(|c| matches!(c.shape, MaskShape::Object { seg: None, .. }))
+        };
+        assert!(p.history.iter().all(|h| !waits(&h.settings)), "no History step waits for the finished request");
     }
 
     /// Waiting for the model (no background worker) that then fails leaves no half-made mask.
@@ -1485,7 +1738,7 @@ mod tests {
     }
 
     /// Find Subject's result: people / animals found become a Describe selection of the waiting
-    /// Object (one undo step), not after it was clicked meanwhile; nothing found queues the object
+    /// Object (not an undo step of its own), not after it was clicked meanwhile; nothing found queues the object
     /// at the point (here: no model, so a message, and the mask still waits).
     #[cfg(feature = "sam")]
     #[test]
@@ -1494,17 +1747,16 @@ mod tests {
         let mut s = Session::with_demo();
         s.segmenter.dir = Some(std::env::temp_dir().join(format!("lc-no-sam3-subject-{}", std::process::id())));
         let id = s.active().unwrap();
-        let waiting = || MaskShape::Object { hint: vec![], exclude: vec![], seg: None, detail: vec![], edge: 0.0 };
         let mut d = (*s.develop_of(id).unwrap()).clone();
         d.masks.push(Mask {
             id: 3,
-            components: vec![MaskComponent { name: None, op: MaskOp::Add, invert: false, shape: waiting() }],
+            components: vec![MaskComponent { name: None, op: MaskOp::Add, invert: false, shape: waiting(7) }],
             ..Default::default()
         });
         s.set_develop(id, d, "test").unwrap();
         let point = Point::new(0.4, 0.5);
         let send = |s: &mut Session, result| {
-            s.segmenter.subjects.insert((id, 3, 0), SubjectFill { request: 7, invert: None, at: None });
+            s.segmenter.subjects.insert(7, SubjectFill { photo: id, invert: None });
             let tag = Tag::Subject { photo: id, mask: 3, comp: 0, point, request: 7 };
             s.segmenter.results.0.send(worker::Outcome { tag, result, superseded: false, notice: None }).unwrap();
             s.segment_poll()
@@ -1512,7 +1764,7 @@ mod tests {
         let shape = |s: &Session| s.develop_of(id).unwrap().masks[0].components[0].shape.clone();
         // nothing found, no model to click with: said so, and the mask still waits
         let polled = send(&mut s, Ok(None));
-        assert!(!polled.messages.is_empty() && shape(&s) == waiting(), "{:?}", polled.messages);
+        assert!(!polled.messages.is_empty() && shape(&s) == waiting(7), "{:?}", polled.messages);
         // people found: a Describe selection of them
         let polled = send(&mut s, Ok(Some(seg_box(20, 5, 5, 15, 15))));
         assert!(polled.changed && polled.messages.is_empty());

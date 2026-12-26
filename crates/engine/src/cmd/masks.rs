@@ -60,7 +60,14 @@ fn shape_from(kind: &str, p: &Value, c: &str) -> Result<MaskShape> {
                 .unwrap_or_default();
             MaskShape::ColorRange { samples, refine: f64_or(p, "refine", 50.0) }
         }
-        "object" => MaskShape::Object { hint: points(p, "points"), exclude: points(p, "exclude"), seg: seg_param(p), detail: vec![], edge: 0.0 },
+        "object" => MaskShape::Object {
+            hint: points(p, "points"),
+            exclude: points(p, "exclude"),
+            seg: seg_param(p),
+            detail: vec![],
+            edge: 0.0,
+            subject: None,
+        },
         "prompt" => {
             MaskShape::Prompt { text: str_param(p, "text").unwrap_or_default().trim().to_string(), seg: seg_param(p), detail: vec![], edge: 0.0 }
         }
@@ -122,38 +129,33 @@ fn add_sam_subject(s: &mut Session, kind: &str, p: &Value, into: Option<(u32, Ma
     // (`invert` is a component's: mask.add ignores it for every kind, as it does without SAM 3)
     let invert = (kind == "background") != (into.is_some() && bool_or(p, "invert", false));
     // (not inverted while it waits: an inverted empty component would select the whole photo;
-    // the result sets it)
+    // the result sets it. It holds its request, so every copy of it is filled by the result)
+    let request = s.new_subject_request();
     let waiting = MaskComponent {
         name: None,
         op: into.map_or(MaskOp::Add, |(_, op)| op),
         invert: false,
-        shape: MaskShape::Object { hint: vec![], exclude: vec![], seg: None, detail: vec![], edge: 0.0 },
+        shape: MaskShape::Object { hint: vec![], exclude: vec![], seg: None, detail: vec![], edge: 0.0, subject: Some(request) },
     };
-    let (mask, comp, mut out) = match into {
+    let mut out = match into {
         None => {
             let next = s.develop_of(id).map(|d| d.next_mask_id()).unwrap_or(1);
             let name = str_param(p, "name").map_or_else(|| format!("Mask {next}"), str::to_string);
             let adjust = super::mask_effects::new_mask_adjust(s, kind);
-            let out = masks_edit(s, c, "Add Mask", |masks, active| {
+            masks_edit(s, c, "Add Mask", |masks, active| {
                 masks.push(Mask { id: next, name, components: vec![waiting], adjust, ..Default::default() });
                 *active = Some(next);
                 Ok(())
-            })?;
-            (next, 0, out)
+            })?
         }
-        Some((mid, _)) => {
-            let mut comp = 0;
-            let out = masks_edit(s, c, "Edit Mask", |masks, _| {
-                let i = find(masks, mid, c)?;
-                masks[i].components.push(waiting);
-                comp = masks[i].components.len() - 1;
-                Ok(())
-            })?;
-            (mid, comp, out)
-        }
+        Some((mid, _)) => masks_edit(s, c, "Edit Mask", |masks, _| {
+            let i = find(masks, mid, c)?;
+            masks[i].components.push(waiting);
+            Ok(())
+        })?,
     };
     let focus = (from == "camera").then_some(point);
-    if let Err(e) = s.segment_subject_later(id, mask, comp, point, focus, Some(invert)) {
+    if let Err(e) = s.segment_subject_later(id, request, point, focus, Some(invert)) {
         // nothing half-made: the waiting component goes again
         let _ = s.execute("edit.undo", &json!({}));
         return Err(ai_err(e));
@@ -266,8 +268,6 @@ fn masks_edit(s: &mut Session, c: &str, label: &str, f: impl FnOnce(&mut Vec<Mas
     d.lens_blur.focus_mask = focus.filter(|f| d.masks.iter().any(|m| m.id == *f));
     s.set_develop(id, d, label)?;
     s.active_mask = active;
-    // (a deleted mask's Find Subject request must not fill a later mask that takes its id)
-    s.forget_stale_subject_requests();
     Ok(with_mask_limit(s, id, json!({"activeMask": active})))
 }
 
@@ -707,7 +707,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 masks_edit(s, c, "Object Mask", |masks, _| {
                     let i = find(masks, mid, c)?;
                     if let Some(comp) = masks[i].components.get_mut(k) {
-                        comp.shape = MaskShape::Object { hint, exclude: ex, seg, detail: vec![], edge };
+                        comp.shape = MaskShape::Object { hint, exclude: ex, seg, detail: vec![], edge, subject: None };
                     }
                     Ok(())
                 })?;

@@ -1695,6 +1695,12 @@ pub enum MaskShape {
         /// Edge −100..100: below 0 harder (a steeper transition), above 0 softer (feathered).
         #[serde(default, skip_serializing_if = "is_zero")]
         edge: f64,
+        /// The Find Subject request an Object without clicks or selection waits for (the engine's
+        /// number for it): every copy of the settings that holds it, in undo, redo and History too,
+        /// is filled or removed by that request's result. Kept in memory only: saved and read back,
+        /// the Object waits for a click.
+        #[serde(skip)]
+        subject: Option<u64>,
     },
     /// Everything a description names ("sky", "the red car": SAM 3 concept prompts); `seg` is
     /// the segmentation computed for it.
