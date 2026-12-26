@@ -24,7 +24,7 @@ Revert check: with lib.rs back at c1, both engine tests fail (the delete+add ass
 
 ## Checks
 Ran: cargo fmt --all --check (clean); cargo test -p lightcraft-engine --lib (4172 passed, 0 failed, 12 ignored).
-ui-egui test: build still running when this report was pushed; not yet run.
+cargo test -p lightcraft-ui-egui --lib filtered to tests::masking, red_eye, undo: 295 passed, 0 failed, 2 ignored (includes the new headless test and the PR's an_undo_is_told_a_mask_edit_by_what_made_it_not_by_its_label). The headless test was not run with the fix reverted (no time for a second ui-egui build); the engine tests carry the revert check.
 Not run: clippy -D warnings --all-targets (no time for a clippy build of engine and ui-egui in this container), cargo xtask ci, the full ui-egui suite (runs out of memory here), engine integration tests, wasm check (shared code changed only in engine lib.rs; no new dependencies or platform code).
 
 ## Follow-ups
