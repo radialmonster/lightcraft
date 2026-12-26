@@ -1850,9 +1850,20 @@ fn red_eye_leaves_a_red_at_the_noise_floor() {
     let floor = lightcraft_pipeline::black_noise(&src, &info, &p).unwrap_or(0.0);
     assert!(p.signed_nr && 0.003 < 0.25 * floor, "signed samples, the ring's red under the floor {floor}");
     check("red eye, noise-floor ring", &src, &info, &s, &req);
-    // the ring (10 px out: in the eye's disc) renders as without red eye, on both
+    // a ring pixel the correction reaches at nearly full weight: 6.5 px out, just past the detected
+    // pupil's radius (closer in, colour NR spreads the uncorrected pupil's red into the plain render)
+    let (x, y) = (134, 128);
+    let e = p.eyes[0];
+    let d = (x as f32 + 0.5 - e.cx).hypot(y as f32 + 0.5 - e.cy);
+    assert!(d < 1.1 * e.r, "the ring pixel is {d} px out, the eye's radius {}", e.r);
+    // a witness of the floor: without it red eye replaces the ring's colour, with it the colour is kept
+    let ring = src.data[y * 256 + x];
+    let eye = |floor: f32| lightcraft_pipeline::redeye::eye_pixel(ring, x as f32 + 0.5, y as f32 + 0.5, &p.eyes, floor);
+    assert_eq!(eye(floor), ring, "the floor keeps the ring");
+    assert!(eye(0.0)[0] < 0.0, "without the floor the ring turns black: {:?}", eye(0.0));
+    // and it renders as without red eye, on both
     let plain = DevelopSettings { red_eye: Vec::new(), ..s.clone() };
-    let at = |img: &Rgba8| img.data[128 * 256 + 138];
+    let at = |img: &Rgba8| img.data[y * 256 + x];
     let g = lightcraft_gpu::try_render(&src, &info, &s, &req, None).expect("GPU render without fallback").image;
     let (cpu, gpu_ring, plain) = (at(&render(&src, &info, &s, &req).image), at(&g), at(&render(&src, &info, &plain, &req).image));
     let near = |a: [u8; 4]| a.iter().zip(plain).all(|(a, b)| a.abs_diff(b) <= 2);

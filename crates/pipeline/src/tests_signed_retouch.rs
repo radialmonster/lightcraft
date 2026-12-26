@@ -303,6 +303,34 @@ fn luminance_nr_alone_keeps_the_noise_at_black() {
     let mut tungsten = s.clone();
     tungsten.wb.mode = lightcraft_develop::WbMode::Tungsten;
     assert_ne!(plan(&src, &info, &tungsten, &req).black_key, before.black_key, "the white balance is measured through");
+
+    // it is measured before the retouching: moving a spot keeps it
+    let moved = DevelopSettings { spots: vec![Spot { source_offset: Some(Point::new(-0.1, 0.05)), ..spot(SpotMode::Heal) }], ..s.clone() };
+    let after = plan(&src, &info, &moved, &req);
+    assert_ne!(after.lin_key, before.lin_key, "the moved spot is rendered again");
+    assert_eq!(after.black_key, before.black_key, "the moved spot keeps the noise at black");
+
+    // and a red eye's own controls keep it, while the first red eye takes it (a cached `None` isn't reused)
+    let bare = DevelopSettings { spots: Vec::new(), ..s.clone() };
+    let with_eye = |eye: RedEye| DevelopSettings { red_eye: vec![eye], ..bare.clone() };
+    let one = with_eye(dark_eye());
+    let eye = plan(&src, &info, &one, &req);
+    assert!(crate::black_noise(&src, &info, &eye).is_some(), "measured for the red eye");
+    let none = plan(&src, &info, &bare, &req).black_key;
+    assert_ne!(eye.black_key, none, "the first red eye takes the measurement");
+    let pet = with_eye(RedEye { pet: true, ..dark_eye() });
+    assert_eq!(plan(&src, &info, &pet, &req).black_key, none, "a pet eye takes none");
+    let n = N as f64;
+    for (control, changed) in [
+        ("darken", RedEye { darken: 90.0, ..dark_eye() }),
+        ("pupil_size", RedEye { pupil_size: 80.0, ..dark_eye() }),
+        ("ellipse", RedEye { center: Point::new(176.0 / n, 172.0 / n), rx: 30.0 / n, ..dark_eye() }),
+    ] {
+        let changed = with_eye(changed);
+        let after = plan(&src, &info, &changed, &req);
+        assert_ne!(after.lin_key, eye.lin_key, "{control}: the image is rendered again");
+        assert_eq!(after.black_key, eye.black_key, "{control}: the noise at black is kept");
+    }
 }
 
 /// A dark pupil (red `r` over green and blue at a tenth of it) in noise of deviation `sigma`, in a
@@ -354,17 +382,21 @@ fn a_red_at_the_noise_floor_is_not_red() {
     let (fixed, _) = linear(&src, &s, true);
     let (plain, _) = linear(&src, &settings(), true);
     let info = SourceInfo { raw: true, ..Default::default() };
-    let black = crate::black_noise(&src, &info, &plan(&src, &info, &s, &RenderRequest::fit(N, N))).unwrap_or(0.0);
+    let p = plan(&src, &info, &s, &RenderRequest::fit(N, N));
+    let black = crate::black_noise(&src, &info, &p).unwrap_or(0.0);
     assert!(black > 0.001, "the noise at black is measured: {black}");
-    let (mut low, mut changed) = (0, 0);
-    for (a, b) in fixed.data.iter().zip(&plain.data) {
+    let (mut low, mut witnesses, mut changed) = (0, 0, 0);
+    for (i, (a, b)) in fixed.data.iter().zip(&plain.data).enumerate() {
         if b[0] <= 0.25 * black && b[1].max(b[2]) < b[0] {
             low += 1;
             assert_eq!(a, b, "a red at the noise floor counted as red");
+            // a low red in the eye's reach that red eye corrects without the floor
+            let (x, y) = ((i % N) as f32 + 0.5, (i / N) as f32 + 0.5);
+            witnesses += usize::from(eye_pixel(*b, x, y, &p.eyes, 0.0) != *b);
         }
         changed += usize::from(a != b);
     }
-    assert!(low > 20 && changed > 100, "the eye reaches low reds ({low}) and corrects the pupil ({changed})");
+    assert!(witnesses > 3 && changed > 100, "the eye reaches low reds ({witnesses} of {low}) and corrects the pupil ({changed})");
 }
 
 /// A dark pupil a few noise deviations above black is corrected about as well with the noise floor
