@@ -115,3 +115,21 @@ Review claude/3064-clock at 5cd17716b (one commit, tests only), for #3064; PR te
 
 ## review-6188
 Review claude/6188-fix at 753ea38f9 (one commit), for #6188; PR text in claude/report-6188. Above all: which correct 35 mm strips are now refused that main crops (dense, thin or low-contrast frame edges, slight rotation, noisy scans; try made-up ones), and is refusing right for them. Report claude/report-6188-review.
+
+## 6852-r2
+claude/6852-fix (3b8c4ccc7) got a review: REPORT.md on claude/report-6852-review. New branch claude/6852-r2, ONE commit on current upstream/main, settling its findings: the split must be monotone for looks that brighten too (no flat plateau at SDR white, no step, no hue shift; test Exposure +1, Whites, Contrast and a curve, both directions, at 100 and 50 %), the photo's own vignette must treat the headroom as released code does whatever else the look holds, and an export must prepare once and finish twice, in place, without unused companions. If the right rule turns out simpler than two finishes, take it. Process 38 (32 to 37 are taken by open work; they render as 31). State time and memory in the PR. Report claude/report-6852-r2, `Fixes #6852`.
+
+## review-5352
+Review claude/5352-fix at 7c703ff74 (one commit), for #5352; PR text in claude/report-5352. Above all: can a real new arrival be skipped (coarse timestamps on FAT, a camera that reuses names, a folder on a network share that vanishes and returns, clock changes), the record's size and how often prefs.json is written with 50,000 files in the folder, several libraries, and undo of an auto import. Report claude/report-5352-review.
+
+## review-5353
+Review claude/5353-fix at 6ceeea0f5 (two commits, to be squashed), for #5353; PR text in claude/report-5353. It deletes originals, so read every path to a removal yourself: quit, crash, cancel, a second import of the same files while the worker runs, the library switched or closed, the drive ejected, undo. Report claude/report-5353-review.
+
+## review-5638
+Review claude/5638-fix at 10d3ff96c (one commit), for #5638; PR text in claude/report-5638. Report claude/report-5638-review.
+
+## review-5771
+Review claude/5771-fix at 6b22293b0 (one commit), for #5771; PR text in claude/report-5771. Above all: saved libraries and presets read by an older version, equality and hashing of settings (caches, "edited" marks, undo steps) with the new field, an import that resolves many photos at once, a UUID-less reference, two profiles with one name, and what an exported file reveals. Report claude/report-5771-review.
+
+## review-6693
+Review claude/6693-color-range at 54c39f87c (one commit), for #6693; PR text in claude/report-6693. Above all: fine detail and edges on real-looking textures (foliage, hair, fabric) that the blur now selects or drops, small and large photos, crops and 1:1 windows against the export, cost at 60 MP on the CPU and GPU buffers, and everything a new process needs. Report claude/report-6693-review.
