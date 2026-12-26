@@ -319,3 +319,6 @@ Our open draft PR #6988 (`git fetch https://github.com/storytold/lightcraft pull
 > **Compare the recorded paths, not only their count, in the multi-photo test.**
 > `RecordingEditor` records duplicates, so these assertions pass if one file opens repeatedly while another is skipped. The Open Original assertions likewise check counts without verifying which originals opened.
 > For Edit In, compare the recorded paths with the paths returned in `copies`, checking that each appears exactly once. Retain the two original paths when creating them, then compare those with the newly recorded Open Original paths, again checking multiplicity. Keep the lookup-count assertions.
+
+## 2556-r4
+claude/2556-r3 (e0692b307) got a short review: REPORT.md on claude/report-2556-r3-review, one low finding and nits. New branch claude/2556-r4: the same commit with only these settled: Find Dust Spots says in the app how many spots it did not add; the plan, the export and the loupe check cost nothing on a photo without spots. ONE commit on current upstream/main. Small job. Report claude/report-2556-r4: the PR title and body (from claude/report-2556-r3, `Part of #2556`, no line about a force-push), and the exact diff against e0692b307.
