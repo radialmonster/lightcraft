@@ -106,3 +106,12 @@ An HDR render folds colours into the output gamut before the profile's Clip colo
 
 ## 6954
 Whether a history step edits masks in place is decided by its label text, and develop.merge lets the caller choose the label (crates/ui-egui/src/panels/masking.rs about 2404-2422, crates/engine/src/cmd/develop.rs about 2237, UndoEntry in crates/engine/src/lib.rs about 733). Decide it from what the step is, not what it is called. Note the open branch claude/6866-fix also touches undo entries (waiting Subject requests); keep this small so both can land.
+
+## 2866-r2
+claude/2866-local-chroma (ccaf2be0e) got a review: REPORT.md on claude/report-2866-review. New branch claude/2866-r2, ONE commit on current upstream/main: the same change with finding 1 (CPU and GPU memory) fixed as proposed, process 37 instead of 32 (32 to 36 are taken by open work; say in the PR that they render as 31), a test that a fit-size render and the full size of a noisy dark patch get the same mean colour, and one GPU parity case that reaches the real weighting. Measure time and peak memory again and state them in the PR text, with the small preview/export difference at strong edges. Report claude/report-2866-r2 with the draft PR title and body, `Fixes #2866`.
+
+## review-3064
+Review claude/3064-clock at 5cd17716b (one commit, tests only), for #3064; PR text in claude/report-3064. Above all: does each changed test still fail when the behaviour it guards breaks (try the reverts yourself), can one now hang for a minute on a failure, leaked threads or sockets, and did any test lose what it proved. Report claude/report-3064-review.
+
+## review-6188
+Review claude/6188-fix at 753ea38f9 (one commit), for #6188; PR text in claude/report-6188. Above all: which correct 35 mm strips are now refused that main crops (dense, thin or low-contrast frame edges, slight rotation, noisy scans; try made-up ones), and is refusing right for them. Report claude/report-6188-review.
