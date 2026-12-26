@@ -32,6 +32,7 @@ Ran:
 - ui-egui lib tests filtered to dialogs::import: 41 passed.
 - cargo xtask wasm: passed.
 - cargo xtask layers: passed.
+- cargo xtask parity: passed.
 
 Not run: the full ui-egui suite (runs out of memory here), cargo xtask ci, the Windows CI leg, and anything on macOS or Windows. The Windows lower-case path handling goes through compare_key, which is unchanged.
 
