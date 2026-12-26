@@ -569,3 +569,12 @@ Review claude/5558-c1 at 1c26beb9b: the merge e45d260fa (were main's and the PR'
 
 ## review-6933-c1
 Review claude/6933-c1 at 983c8d601 (one commit on PR #6933's head d7d399eb4); claude/report-6933-c1, threads/6933.md. Above all: variant memory still bounded (a window hidden or minimised for long, no frames drawn), no asked face starved, no file deleted that isn't the journal's. Report claude/report-6933-c1-review, done by 11:15 UTC.
+
+## 1425-r2
+PR #1425 round (threads/1425.md). claude/1425-r1 (954a7bb98; report-1425-r1) got a review: REPORT.md on claude/report-1425-r1-review, two findings and nits. New branch claude/1425-r2: 954a7bb98 plus ONE commit settling them: a Move never removes a file any record uses, links included, and the check runs off the UI thread with a bounded number of file system calls. Report claude/report-1425-r2 with one reply line per thread and the full PR body. Push by 11:45 UTC.
+
+## review-6941-6961
+Two reviews in one lane, each with its own verdict, both by 11:25 UTC. (a) claude/6941-c1 at 6af9d32a4 (one commit on PR #6941's head 5e0aef288); claude/report-6941-c1, threads/6941.md. (b) claude/6961-c1 at 753c61364 (one commit on PR #6961's head c978e9a69); claude/report-6961-c1, threads/6961.md: is null in a headless session the best answer for an agent, or does a caller lose what it had? Report claude/report-6941-6961-review.
+
+## 6965-6993-c2
+Two small rounds in one lane, separate branches, one report claude/report-6965-6993-c2, by 11:25 UTC. The remarks are in threads/6965.md and threads/6993.md (review bodies, no threads to answer). claude/6965-c2: the PR head 97aa074da plus ONE commit so the tests hold also where Metal set-up fails on an approved Mac. claude/6993-c2: the PR head 492c5c380 plus ONE commit: the serialised map states its length as before (test: a serialiser that needs it), and the edit bound.
