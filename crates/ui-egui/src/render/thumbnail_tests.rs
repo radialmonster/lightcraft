@@ -2989,9 +2989,12 @@ fn leaving_the_loupe_keeps_its_finished_stand_ins() {
     let (mut app, ctx) = raw_loupe(9);
     app.ui.view = crate::state::ViewMode::Detail;
     crate::panels::detail::update_look_ahead(&mut app, PhotoId(2), 64, true, ALL, 384 << 20);
-    assert!(app.renderer.pool.run_inline(1) >= 1, "one job of the look-ahead ran");
-    app.renderer.poll(&ctx, &mut app.session);
     let finished = |r: &Renderer| r.textures.iter().filter(|(s, _)| matches!(s, Slot::QuickAhead(_))).map(|(s, t)| (*s, t.key)).collect::<Vec<_>>();
+    // (run the queue one job at a time until the first stand-in is made; the rest stays queued)
+    while finished(&app.renderer).is_empty() && app.renderer.pool.run_inline(1) == 1 {
+        app.renderer.poll(&ctx, &mut app.session);
+    }
+    assert!(app.renderer.pool.queued() > 0, "some of the look-ahead is still queued");
     let before = finished(&app.renderer);
     assert!(!before.is_empty(), "a stand-in is finished");
     app.ui.view = crate::state::ViewMode::PhotoGrid;
