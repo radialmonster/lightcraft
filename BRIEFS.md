@@ -647,3 +647,9 @@ PR #6941, two threads (threads/6941.md): claude/6941-c2 on the PR head 6af9d32a4
 
 ## review-5352-r2
 Review claude/5352-r2 at 846826ea8 (one commit on upstream/main) for #5352; claude/report-5352-r2 (PR text), the review before is claude/report-5352-review. Each earlier finding settled, nothing new: no photo is ever skipped that was never imported, no deleted photo comes back, prefs.json stays small and is never lost. By reading plus the auto_import tests only. Exception to the header: report claude/report-5352-r2-review, verdict by 12:28 UTC.
+
+## 6792-r2
+claude/6792-fix (93528fe16) got a review: REPORT.md on claude/report-6792-review, NOT CLEAN, three findings with their fixes. New branch claude/6792-r2: 93528fe16 plus ONE commit doing exactly that (keep finished pictures: Before, Hover, QuickFull, finished look-ahead stand-ins; free stage caches and drop queued and pending work), its tests, and what is then still freed, measured or stated. Exception to the header: report claude/report-6792-r2 with the corrected PR title and body, push by 12:35 UTC at the latest; if it is not finished then, say in the report what is missing.
+
+## review-6077-r2
+Review claude/6077-r2 at 6501a7207 (one commit on upstream/main, process 39) for #6077; claude/report-6077-r2 (PR text), the review before is claude/report-6077-review. The two findings settled; processes before 39 and SDR identical; CPU against GPU on llvmpipe (LIGHTCRAFT_GPU_ALLOW_SOFTWARE=1, the one filtered test only). Exception to the header: report claude/report-6077-r2-review, verdict by 12:32 UTC.
