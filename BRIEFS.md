@@ -602,3 +602,12 @@ Push both by 11:50 UTC.
 
 ## review-7012-c1
 Two reviews, one REPORT.md on claude/report-7012-6852-review, a verdict each. (a) claude/7012-c1 at b0f34eb9b on PR #7012's head eec6242d8; claude/report-7012-c1, threads/7012.md: the lock's critical section (no deadlock, no slow work while holding it, Drop, a failed unlock), file identity on Windows by reading. (b) the section review-6852-r3 above. Push the (a) verdict first as soon as you have it. Done by 12:00 UTC.
+
+## 6935-c2
+Two PR rounds, two branches, two reports.
+(1) claude/6935-c1 (c6776caa5, PR #6935) got a review: REPORT.md on claude/report-6935-c1-review, three minor findings and nits. New branch claude/6935-c2: c6776caa5 plus ONE commit settling them. Report claude/report-6935-c2 with final reply lines for all six threads ("PRRT_x: text", see claude/report-6935-c1) and the PR body changes.
+(2) claude/5558-c1 (1c26beb9b, PR #5558) got a review: REPORT.md on claude/report-5558-c1-review, one minor finding (a slightly toned or partly coloured grey preview). New branch claude/5558-c2: 1c26beb9b plus ONE commit; a rule that cannot make a real colour preview of a grey scene lose its neutral references. Report claude/report-5558-c2 with final reply lines for the four threads and body changes.
+Push both by 12:00 UTC; push (1) as soon as it is ready.
+
+## review-6997-c2
+Review the one commit of claude/6997-c2 (ddf0ab73e) on claude/6997-c1 (af753e404, already reviewed clean); claude/report-6997-c2, threads/6997.md. Above all: the render plan and the catalog count the same spots in every case, and no edit without Upright renders differently. Report claude/report-6997-c2-review, verdict by 11:50 UTC.
