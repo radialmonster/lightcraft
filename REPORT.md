@@ -25,7 +25,7 @@ Add to the job status fields: "`unlistedCount`: failures that are folders or ent
 
 ## Checks (RUST_TEST_THREADS=2)
 Ran: cargo fmt on the three crates (clean); cargo test -p lightcraft-preview --lib: 52 passed; cargo test -p lightcraft-engine --lib thumb: 55 passed (new test included); revert runs as stated above.
-clippy -p lightcraft-preview -p lightcraft-engine --all-targets -D warnings: still running when this report was pushed; result added below if it finishes.
+cargo clippy -p lightcraft-preview -p lightcraft-engine --all-targets -- -D warnings: clean.
 Not run: lightcraft-ui-egui build, clippy and tests (the new probe test has not been compiled or run: the build did not fit the time here), the wasm check, the full engine lib suite, xtask ci, Windows and macOS.
 
 ## Follow-ups
