@@ -2390,6 +2390,20 @@ fn look_ahead_backs_off_and_recovers_around_the_same_photo() {
     assert_eq!(app.renderer.wanted(Slot::Preview), Some(foreground_key));
 }
 
+// Given the loupe's stand-ins and prepared decodes still queued, when another view is shown, then
+// they leave the queue at once: that view's own work doesn't wait behind photos nobody steps to (#6792)
+#[test]
+fn leaving_the_loupe_drops_its_queued_look_ahead() {
+    let (mut app, _ctx) = raw_loupe(9);
+    app.ui.view = crate::state::ViewMode::Detail;
+    crate::panels::detail::update_look_ahead(&mut app, PhotoId(2), 64, true, ALL, 384 << 20);
+    let ahead = |r: &Renderer| r.pending.keys().filter(|s| matches!(s, Slot::QuickAhead(_) | Slot::Prefetch(_))).count();
+    assert!(ahead(&app.renderer) > 0 && app.renderer.pool.queued() > 0, "the look-ahead queued work");
+    app.ui.view = crate::state::ViewMode::PhotoGrid;
+    crate::panels::compare::prepare(&mut app);
+    assert_eq!((ahead(&app.renderer), app.renderer.pool.queued()), (0, 0), "nothing of it is left to run");
+}
+
 #[test]
 fn shrinking_look_ahead_drops_only_neighbour_owned_requests() {
     let (mut app, _) = raw_loupe(3);

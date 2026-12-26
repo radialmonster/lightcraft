@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Leaving Detail frees its memory at once
+- Going from Detail to the grid (or Compare, Survey, Map, People) now frees the working images Detail keeps for
+  quick slider changes, often over 100 MB, at once instead of after a minute without renders, and stops preparing
+  the photos next to the open one, so the grid's own thumbnails no longer wait behind them. The photo stays ready:
+  going back to Detail shows it at once, and only the first edit there takes the time of a fresh render (#6792).
+
 ### Move Files to Trash in the app
 - On macOS and other Unix systems, choose **Photo ▸ Move Files to Trash…** or use a photo's grid menu. The app asks
   first, then moves the files and their unshared XMP sidecars in the background. ✕ on the activity row stops after

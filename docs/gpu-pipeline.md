@@ -648,6 +648,11 @@ A view's stages keep an uploaded source only up to 96 MB (a Preview-level source
   caches and frees any buffers they return to the pool. The displayed textures stay on screen.
   The next edit rebuilds the stages. Pending work or a zoom window (including Before and
   Compare) prevents both idle trims so the next pan can reuse the uploaded original.
+- Leaving the Detail view (for the grid, Compare, Survey, Map, People) lets go at once of the
+  loupe's stage cache, its Before and Hover renders, its full-size camera preview and its
+  look-ahead (queued stand-ins, prepared decodes and thumbnails are dropped; running ones finish
+  and are thrown away). The loupe's picture stays: going back shows the photo with no new render,
+  and only the first edit there rebuilds the stages (issue #6792).
 - Decodes free the file's bytes and the raw samples as soon as they are consumed and colour /
   crop / orient in place. macOS keeps freed large blocks resident ("reusable") until the system
   is short of memory, so the resident size climbed with every photo decoded; the apps install

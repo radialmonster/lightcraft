@@ -1311,6 +1311,27 @@ impl Renderer {
         self.free_native(slot);
     }
 
+    /// The Detail view is no longer shown: let go of what only it uses. The loupe's stage cache goes
+    /// (a slider drag's intermediate images, often over 100 MB) but its picture stays, so going back
+    /// shows the photo at once and only the first edit there redoes every stage. Before, Hover and the
+    /// full-size camera preview go with their pending jobs. A job still queued or running keeps the
+    /// cache it was given and drops it when done: its result never brings the cache back. Cheap when
+    /// there is nothing to let go of (it runs every frame outside Detail).
+    pub fn leave_detail(&mut self) {
+        self.stages.remove(&Slot::Main);
+        for slot in [Slot::Before, Slot::Hover, Slot::QuickFull] {
+            if self.textures.contains_key(&slot)
+                || self.stages.contains_key(&slot)
+                || self.pending.contains_key(&slot)
+                || self.requests.contains_key(&slot)
+                || self.quick_tried.contains_key(&slot)
+                || self.natives.contains_key(&slot)
+            {
+                self.forget(slot);
+            }
+        }
+    }
+
     /// Let go of `slot`'s GPU-resident texture: its registration with the window, and the frame
     /// kept for headless screenshots.
     fn free_native(&mut self, slot: Slot) {
