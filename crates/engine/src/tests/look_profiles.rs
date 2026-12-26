@@ -535,6 +535,79 @@ fn a_copy_two_profiles_name_stays_while_one_still_names_it() {
 /// A profile imported again by its UUID from a file that changes it (a new version) is reported as `updated`, not
 /// only as `existing` (which the toast says as \"already imported\"); the same file again is `existing` alone. Before,
 /// both were `existing`, and a new version was announced as already imported. A dry run says the same.
+/// Issue #5769: a profile may name its copy under another spelling (`Profiles/../Profiles/x.xmp`, another letter case
+/// on a folder that ignores it, a link): the copy is still that profile's. A reimport that replaces the copy of another
+/// profile naming the same file, and the deletion of a profile naming it as it is spelled, keep it for the other. Before, only the
+/// same path counted, and the copy was removed from under the profile that names it otherwise.
+#[test]
+fn a_copy_another_profile_names_under_another_spelling_stays() {
+    let src = temp_dir("spelledcopy");
+    let lib = temp_dir("spelledcopylib");
+    let group = "Spelled Copy Batch";
+    let a = |settings: &str| look_xmp("sp a", Some(group), UUID, settings, Some(&bw_table()));
+    let other = |name: &str, uuid: &str| look_xmp(name, Some(group), uuid, SETTINGS, None);
+    let mut s = Session::new().with_fs();
+    s.open_library(&lib, true).unwrap();
+    let paths = [
+        write(&src, "a.xmp", &a(SETTINGS)),
+        write(&src, "b.xmp", &other("sp b", "B1B2C3D4E5F60718293A4B5C6D7E8F90")),
+        write(&src, "c.xmp", &other("sp c", "C1B2C3D4E5F60718293A4B5C6D7E8F90")),
+    ];
+    s.execute("profile.import", &json!({"paths": paths})).unwrap();
+    let id = |s: &Session, name: &str| s.lut_profiles.iter().find(|p| p.name == name).unwrap().id.clone();
+    let file = |s: &Session, name: &str| s.lut_profiles.iter().find(|p| p.name == name).unwrap().file.clone();
+    let shared = PathBuf::from(file(&s, "sp a"));
+    let folder = shared.parent().unwrap();
+    // b names a's copy through the folder's parent: one file, another path
+    let spelled = folder.join("..").join(folder.file_name().unwrap()).join(shared.file_name().unwrap());
+    assert_ne!(spelled, shared);
+    let set_file = |s: &mut Session, name: &str, f: &Path| {
+        s.lut_profiles.iter_mut().find(|p| p.name == name).unwrap().file = f.to_string_lossy().to_string();
+        s.save_prefs().unwrap();
+    };
+    set_file(&mut s, "sp b", &spelled);
+    // a reimported with new settings gets a copy of its own, and the save that names it lands
+    let r = s.execute("profile.import", &json!({"paths": [write(&src, "a2.xmp", &a(r#"crs:Contrast2012="+70""#))]})).unwrap();
+    assert!(r["notSaved"].is_null(), "{r}");
+    assert_ne!(PathBuf::from(file(&s, "sp a")), shared);
+    assert!(shared.exists(), "a copy another profile names under another spelling isn't removed with the one replaced");
+    // c names the copy as it is spelled, b otherwise: deleting c leaves it to b
+    set_file(&mut s, "sp c", &shared);
+    s.execute("profile.deleteImported", &json!({"id": id(&s, "sp c")})).unwrap();
+    assert!(shared.exists(), "nor when a profile naming it is deleted");
+    assert_eq!(PathBuf::from(file(&s, "sp b")), spelled);
+    let _ = std::fs::remove_dir_all(&src);
+    let _ = std::fs::remove_dir_all(&lib);
+}
+
+/// Issue #5769: a library whose `prefs.json` couldn't be read when it opened (here a folder stands at its name) never
+/// writes it, and that file may name any copy in the Profiles folder. So a copy this session wrote is not one "no save
+/// ever named": a newer version replacing it keeps it. Before, it was removed at once, as if no prefs could name it.
+#[test]
+fn a_copy_is_kept_when_the_prefs_could_not_be_read_at_open() {
+    let src = temp_dir("unreadprefs");
+    let lib = temp_dir("unreadprefslib");
+    let version =
+        |contrast: u32| look_xmp("ur profile", Some("Unread Prefs"), UUID, &format!(r#"crs:Contrast2012="+{contrast}""#), Some(&bw_table()));
+    let mut s = Session::new().with_fs();
+    s.open_library(&lib, true).unwrap();
+    drop(s);
+    let prefs = lib.join("prefs.json");
+    let _ = std::fs::remove_file(&prefs);
+    std::fs::create_dir_all(prefs.join("in-the-way")).unwrap();
+    let mut s = Session::new().with_fs();
+    s.open_library(&lib, false).unwrap();
+    assert!(s.library.as_ref().unwrap().lock.as_ref().is_some_and(|k| k.held()), "the lock is held: only the prefs keep the copy");
+    let r = s.execute("profile.import", &json!({"paths": [write(&src, "a.xmp", &version(10))]})).unwrap();
+    assert!(r["notSaved"].is_string(), "{r}");
+    let a = the_profile(&s).file;
+    s.execute("profile.import", &json!({"paths": [write(&src, "b.xmp", &version(40))]})).unwrap();
+    assert_ne!(the_profile(&s).file, a);
+    assert!(Path::new(&a).exists(), "kept: the prefs.json that couldn't be read may name it");
+    let _ = std::fs::remove_dir_all(&src);
+    let _ = std::fs::remove_dir_all(&lib);
+}
+
 #[test]
 fn a_new_version_of_a_profile_is_reported_as_updated() {
     let src = temp_dir("updatedrow");

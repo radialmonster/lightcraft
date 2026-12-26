@@ -782,9 +782,13 @@ fn library_file(s: &Session, p: &LutProfile) -> Option<PathBuf> {
 }
 
 /// Whether one of the session's imported profiles names `f` as its file (the prefs file is anyone's to edit, so two
-/// may name the same copy).
+/// may name the same copy, also under another spelling: `Profiles/../Profiles/x.xmp`, another letter case, a link).
+/// The same path first; then the file's identity on disk. When that can't be told (a folder that can't be read, a file
+/// system without file ids), `f` counts as named: a copy is kept rather than taken from a profile that reads it.
 fn named_by_a_profile(s: &Session, f: &Path) -> bool {
-    s.lut_profiles.iter().map(|p| &p.file).chain(s.dcp_profiles.iter().map(|p| &p.file)).any(|named| Path::new(named) == f)
+    let named: Vec<&Path> = s.lut_profiles.iter().map(|p| Path::new(&p.file)).chain(s.dcp_profiles.iter().map(|p| Path::new(&p.file))).collect();
+    named.contains(&f)
+        || named.iter().filter(|n| !n.as_os_str().is_empty()).any(|n| lightcraft_catalog::safe_file::same_file_strict(n, f).unwrap_or(true))
 }
 
 /// Remove the library copies `files` that new copies replaced, called once the prefs naming the new ones are saved
@@ -833,7 +837,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Import Profiles",
             [],
             None,
-            "{paths: [.cube / .xmp / .dcp file, folder or .zip]} — 3D LUTs become creative profiles (Amount 0–200 %; rendered on the CPU) in the profile browser's groups (folder / zip name, else Imported); profiles written as XMP (crs:PresetType=\"Look\") become creative profiles in their own group whose develop settings apply at the Amount and whose colour table, when they have one, applies too (a row has colorTable: supported | notSupported | missing, and a note when it can't be used); DNG camera profiles (.dcp, the user's own) become camera profiles (dcp: ids, group Camera Profiles) that replace a raw file's colour model when it is decoded → {imported: [{id, name, group | cameraModel, existing?, colorTable?, note?}], failed, skipped: [[file, \"replaced by <file>\" | \"not imported: …\"]]} (existing: true when that profile was already imported and nothing was added; updated: true beside it when the file is a new version of a profile read from XMP that changes what it is or renders with; skipped: profile XMP files a later file of the batch stands in for, the same profile, the last one read wins; or one without a UUID that two profiles with different UUIDs share a name and group with; or one whose profile's versions replace different profiles of the library, none with its UUID)",
+            "{paths: [.cube / .xmp / .dcp file, folder or .zip]} — 3D LUTs become creative profiles (Amount 0–200 %; rendered on the CPU) in the profile browser's groups (folder / zip name, else Imported); profiles written as XMP (crs:PresetType=\"Look\") become creative profiles in their own group whose develop settings apply at the Amount and whose colour table, when they have one, applies too (a row has colorTable: supported | notSupported | missing, and a note when it can't be used); DNG camera profiles (.dcp, the user's own) become camera profiles (dcp: ids, group Camera Profiles) that replace a raw file's colour model when it is decoded → {imported: [{id, name, group | cameraModel, existing?, colorTable?, note?}], failed, skipped: [[file, \"replaced by <file>\" | \"not imported: …\"]], notSaved?} (notSaved: why the library's preferences couldn't be saved; the batch is imported in this session and the save is retried, and a runner of several commands counts the step as failed; existing: true when that profile was already imported and nothing was added; updated: true beside it when the file is a new version of a profile read from XMP that changes what it is or renders with; skipped: profile XMP files a later file of the batch stands in for, the same profile, the last one read wins; or one without a UUID that two profiles with different UUIDs share a name and group with; or one whose profile's versions replace different profiles of the library, none with its UUID)",
             always,
             import
         ),

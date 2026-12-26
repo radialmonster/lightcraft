@@ -1405,3 +1405,51 @@ fn an_import_whose_preferences_were_not_saved_is_a_failed_step() {
     unsaved["notSaved"] = json!("prefs: disk full");
     assert!(crate::result_failed(&unsaved), "{unsaved}");
 }
+
+/// #5769: through a real session whose library can't save its preferences, `command_batch` sees `notSaved` from both
+/// import commands as the failure it is (the step keeps `ok` and its rows, and the batch stops there), while the
+/// import itself stays applied: the profile is the session's, and the same command run on its own still answers
+/// with its rows rather than an error.
+#[test]
+fn a_batch_counts_an_import_whose_preferences_were_not_saved_as_failed() {
+    let base = std::env::temp_dir().join(format!("lc-mcp-import-unsaved-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let (lib, src) = (base.join("lib"), base.join("src"));
+    std::fs::create_dir_all(&src).unwrap();
+    let mut cube = String::from("LUT_3D_SIZE 2\n");
+    for i in 0..8 {
+        cube.push_str(&format!("{} {} {}\n", i & 1, (i >> 1) & 1, (i >> 2) & 1));
+    }
+    let mut session = lightcraft_engine::Session::new().with_fs();
+    session.open_library(&lib, true).unwrap();
+    let mut b = Headless::new(session);
+    // the preferences can't be written: a folder in the way
+    let prefs = lib.join("prefs.json");
+    let _ = std::fs::remove_file(&prefs);
+    std::fs::create_dir_all(prefs.join("in-the-way")).unwrap();
+    for (n, id) in ["profile.import", "preset.import"].into_iter().enumerate() {
+        let file = src.join(format!("unsaved{n}.cube"));
+        let look = src.join(format!("unsaved{n}.xmp"));
+        std::fs::write(&file, &cube).unwrap();
+        std::fs::write(&look, format!(
+            r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" crs:PresetType="Look" crs:Name="Unsaved {n}" crs:UUID="0A1B2C3D4E5F60718293A4B5C6D7E8F{n}" crs:Contrast2012="+20"/></rdf:RDF></x:xmpmeta>"#
+        )).unwrap();
+        let path = if id == "profile.import" { &file } else { &look };
+        let steps = json!([{"id": id, "params": {"paths": [path.to_string_lossy()]}}, {"id": "catalog.stats"}]);
+        let r = call_tool(&mut b, "command_batch", &json!({"steps": steps}));
+        let v = r.structured.clone().expect("counts");
+        assert!(r.is_error, "{id}: {v}");
+        assert_eq!(v["failed"], 1, "{id}: {v}");
+        assert_eq!(v["results"].as_array().map(Vec::len), Some(1), "{id}: stopped at the unsaved import: {v}");
+        assert_eq!(v["results"][0]["ok"], true, "{id}: {v}");
+        assert!(v["results"][0]["result"]["notSaved"].is_string(), "{id}: {v}");
+    }
+    assert_eq!(b.session.lut_profiles.len(), 2, "both imports are the session's: {:?}", b.session.lut_profiles);
+    // a single command run is not a batch: the import answers with its rows and the save's error, not an error
+    let file = src.join("alone.cube");
+    std::fs::write(&file, &cube).unwrap();
+    let r = call_tool(&mut b, "command_run", &json!({"id": "profile.import", "params": {"paths": [file.to_string_lossy()]}}));
+    let v = r.structured.clone().unwrap_or_default();
+    assert!(!r.is_error && v["imported"].as_array().is_some_and(|rows| rows.len() == 1) && v["notSaved"].is_string(), "{v}");
+    let _ = std::fs::remove_dir_all(&base);
+}

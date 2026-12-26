@@ -315,6 +315,10 @@ pub struct Library {
     /// name them, so one a newer copy replaces goes at once ([`Session::remove_copies_after_prefs_save`]) rather than
     /// waiting with [`Self::replaced_copies`], and a run of failed saves doesn't use up the copy's names.
     unsaved_copies: Vec<std::path::PathBuf>,
+    /// `prefs.json` was there when the library opened but couldn't be read (unreadable, or damaged and set aside): the
+    /// file on disk, or the copy kept of it, may name any copy in the Profiles folder, so none counts as unsaved
+    /// ([`Self::unsaved_copies`]) until a save of this session's prefs lands.
+    prefs_unread: bool,
     /// A `locations.json` write that failed: retried like `prefs_error`, reported by
     /// [`Session::unsaved`], and closing the library refuses while it stands.
     locations_error: Option<String>,
@@ -1262,7 +1266,11 @@ impl Session {
         }
         let mut settings = SettingsLoad::default();
         // preferences
-        let prefs = settings.read::<PrefsFile>(files.as_mut(), "prefs.json").unwrap_or_default();
+        let warned = settings.warnings.len();
+        let prefs = settings.read::<PrefsFile>(files.as_mut(), "prefs.json");
+        // (a missing file reads as `None` without a warning: no prefs name any copy)
+        let prefs_unread = prefs.is_none() && settings.warnings.len() > warned;
+        let prefs = prefs.unwrap_or_default();
         self.xmp = prefs.xmp;
         self.last_export = prefs.last_export;
         self.last_merge = prefs.last_merge;
@@ -1423,6 +1431,7 @@ impl Session {
             warnings_reported: 0,
             carried_prep_stop_warning,
             blocked: settings.blocked,
+            prefs_unread,
             folder,
             lock: lock.take(),
         });
@@ -2035,6 +2044,7 @@ impl Session {
             lib.settings_warnings.extract_if(lib.warnings_reported.., |w| w.kind == LibraryWarningKind::SettingsNotSaved).for_each(drop);
             let replaced = std::mem::take(&mut lib.replaced_copies);
             lib.unsaved_copies.clear();
+            lib.prefs_unread = false;
             // the saved prefs name the new copies now: the ones they replaced can go, unless a profile still names one.
             // Only while this library holds its lock: one opened unlocked (a file system that can't lock) may be open
             // in another process too, whose next save of its prefs names the old copies again. Those are kept, as a
@@ -2052,9 +2062,15 @@ impl Session {
     /// landed was never named by them, so it goes now (a second change while saves fail doesn't leave the first's
     /// copy behind, taking up one of the names the profile's copies may have). Only while this library holds its lock,
     /// as in [`Session::save_prefs`]: one opened unlocked may be open in another process too, whose saved prefs can
-    /// name the same copy (it wrote the same bytes to the same free name), so there it is kept.
+    /// name the same copy (it wrote the same bytes to the same free name), so there it is kept. Nor while the prefs
+    /// on disk are ones this library couldn't read when it opened (`prefs_unread`): they may name any copy, so every
+    /// replaced one waits for a save that lands.
     pub(crate) fn remove_copies_after_prefs_save(&mut self, written: Vec<std::path::PathBuf>, replaced: Vec<std::path::PathBuf>) {
         let Some(lib) = self.library.as_mut() else { return };
+        if lib.prefs_unread {
+            lib.replaced_copies.extend(replaced);
+            return;
+        }
         let (never_saved, saved): (Vec<_>, Vec<_>) = replaced.into_iter().partition(|f| lib.unsaved_copies.contains(f));
         lib.unsaved_copies.retain(|f| !never_saved.contains(f));
         for f in written {
