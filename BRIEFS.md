@@ -170,3 +170,9 @@ Short review of claude/2556-r3 at e0692b307 (one commit, "Part of #2556"); the r
 
 ## review-6866
 Review claude/6866-fix at 2cba846ee (one commit), for #6866 and #6276; PR text in claude/report-6866-b. Above all: histories with several waiting masks on one and on two photos, edits made between the request and its result (the fill rewrites those steps: can a step's label or its diff become wrong), component indices after a removal or a reorder, undo limits, the catalog's saved history, memory kept by large selections in many steps, and the sam-less and web builds. Report claude/report-6866-review.
+
+## review-6188-6699
+Two separate film changes. (a) Short review of claude/6188-r2 at 7b9d8e00d, for #6188; the review before is claude/report-6188-review, PR text in claude/report-6188-r2: findings settled, nothing new. (b) Full review of claude/6699-fix at 82faab2f3, for #6699; PR text in claude/report-6699: real parallel structures (blinds, fences, weaves, text, hatching, rain) against broken scratches, several scratches side by side, cost with thousands of strokes. One report with a verdict for each: claude/report-6699-review.
+
+## review-6262
+Review claude/6262-fix at ea846b3d3 (one commit), for #6262; PR text in claude/report-6262. Above all: photos that rendered fine before stay byte-identical, the search for the fade always ends in a sane curve (monotone, no plateau), very dark or very short embedded-JPEG curves, the version bumps under AGENTS.md. Report claude/report-6262-review.
