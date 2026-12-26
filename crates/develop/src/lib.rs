@@ -149,6 +149,17 @@ impl DevelopSettings {
         {
             enhance.insert("denoise_model".into(), model.clone());
         }
+        // A profile reference is one imported profile's, never a mix of two (issue #5771): a partial that names a profile
+        // (its id or its reference) brings its own reference whole, or none, and the photo's own goes.
+        if let Some(p) = partial.get("profile").and_then(Value::as_object)
+            && (p.contains_key("id") || p.contains_key("reference"))
+            && let Some(profile) = v.get_mut("profile").and_then(Value::as_object_mut)
+        {
+            match p.get("reference") {
+                Some(r) => profile.insert("reference".into(), r.clone()),
+                None => profile.remove("reference"),
+            };
+        }
         // A measurement is one scan's, never a mix of two: a partial one replaces the photo's whole.
         if let Some(m) = partial.get("negative").and_then(|n| n.get("measured"))
             && let Some(negative) = v.get_mut("negative").and_then(Value::as_object_mut)
@@ -806,6 +817,41 @@ mod tests {
             assert_eq!(other, plain);
             assert_eq!(other.hash64(), plain.hash64());
             assert!(!other.to_json().to_string().contains("Their Pack"), "nothing written names it");
+        }
+    }
+
+    /// Issue #5771: a profile reference is one profile's. Settings that each name their own reference take the
+    /// incoming one whole when a partial (paste, sync, a preset at any amount) names a profile, and keep their own when it
+    /// doesn't. Before, the two were merged key by key: a reference with only a name kept the target's group and UUID,
+    /// naming neither profile (and with a UUID, standing for nothing, so the photo named no profile at all).
+    #[test]
+    fn a_profile_reference_is_carried_whole() {
+        let soft = ProfileReference { name: "Soft".into(), group: None, uuid: None };
+        let mut source = DevelopSettings::default();
+        source.profile.set_unresolved(soft.clone());
+        let partial = serde_json::json!({"profile": source.to_json()["profile"]});
+        let theirs = [
+            ProfileReference { name: "Warm".into(), group: Some("Pack T".into()), uuid: Some("aa11".into()) },
+            ProfileReference { name: "Warm".into(), group: Some("Pack T".into()), uuid: None },
+        ];
+        for own in theirs {
+            let mut target = DevelopSettings::default();
+            target.profile.set_unresolved(own.clone());
+            let pasted = target.merged(&partial).unwrap();
+            assert_eq!(pasted.profile.unresolved(), Some(&soft), "paste / sync: the source's reference, whole");
+            assert_eq!(pasted.profile.id, source.profile.id);
+            for amount in [1.0, 0.7] {
+                let applied = presets::apply_partial(&target, &partial, amount);
+                assert_eq!(applied.profile.unresolved(), Some(&soft), "a preset at {amount}: its reference, whole");
+            }
+            let below = presets::apply_partial(&target, &partial, 0.3);
+            assert_eq!(below.profile.unresolved(), Some(&own), "below half: the photo's own, whole");
+            assert_eq!(below.profile.id, target.profile.id);
+            // a partial naming a profile of the library leaves no reference; one naming no profile keeps the photo's
+            let chosen = target.merged(&serde_json::json!({"profile": {"id": "lc.vivid"}})).unwrap();
+            assert_eq!((chosen.profile.id.as_str(), chosen.profile.unresolved()), ("lc.vivid", None));
+            let amount_only = target.merged(&serde_json::json!({"profile": {"amount": 50.0}})).unwrap();
+            assert_eq!(amount_only.profile.unresolved(), Some(&own), "an amount alone keeps the photo's reference");
         }
     }
 

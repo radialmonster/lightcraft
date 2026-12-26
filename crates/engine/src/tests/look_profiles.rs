@@ -1838,6 +1838,50 @@ fn an_unresolved_profile_reference_is_written_everywhere_and_found_when_imported
     let _ = std::fs::remove_dir_all(&lib);
 }
 
+/// Issue #5771: syncing between two photos that each name a profile this library doesn't have gives the target the
+/// source's reference whole. Before, the two were merged key by key: the source's name kept the target's group and
+/// UUID, a reference to neither profile, so the target named no profile in any packet written after.
+#[test]
+fn a_synced_photo_takes_the_whole_reference_over_its_own() {
+    let src = temp_dir("syncref");
+    let lib = temp_dir("syncref-lib");
+    super::xmp::write_jpeg(&src.join("photo.jpg"), None);
+    super::xmp::write_jpeg(&src.join("other.jpg"), Some("2020-05-06T07:08:09"));
+    let mut s = Session::new().with_fs();
+    s.open_library(&lib, false).unwrap();
+    let paths = [src.join("photo.jpg").to_string_lossy().to_string(), src.join("other.jpg").to_string_lossy().to_string()];
+    s.execute("library.import", &json!({"paths": paths})).unwrap();
+    let source_of = |s: &Session, id: lightcraft_catalog::PhotoId| {
+        let lightcraft_catalog::Source::File { path } = &s.catalog.photo(id).unwrap().source else { panic!("not a file") };
+        path.clone()
+    };
+    let photo = s.catalog.photos().find(|p| source_of(&s, p.id).ends_with("photo.jpg")).unwrap().id;
+    let other = s.catalog.photos().find(|p| p.id != photo).unwrap().id;
+    // each photo's sidecar names a profile of another library: one by name alone, one by name, group and UUID
+    for (id, look) in [
+        (photo, json!({"name": "Soft", "amount": 100.0})),
+        (other, json!({"name": "Warm", "group": "Pack T", "uuid": "aa11aa11aa11aa11aa11aa11aa11aa11", "amount": 100.0})),
+    ] {
+        let mut p = (**s.catalog.photo(id).unwrap()).clone();
+        let mut d = (*p.develop).clone();
+        d.profile.id = "lut:their-pack-their-profile".into();
+        p.develop = std::sync::Arc::new(d);
+        let packet = crate::sidecar::with_look(crate::sidecar::sidecar_packet(&p, &s.catalog), Some(&look));
+        std::fs::write(crate::sidecar::sidecar_path(&source_of(&s, id), crate::sidecar::SidecarNaming::Stem), packet).unwrap();
+        s.execute("photo.readMetadataFromFile", &json!({"ids": [id.0]})).unwrap();
+    }
+    let look = |s: &Session, id| crate::profile_refs::sidecar_look(&s.develop_of(id).unwrap(), &s.lut_profiles);
+    assert_eq!(look(&s, other).unwrap()["group"], "Pack T", "the target names its own first");
+    s.execute("library.select", &json!({"ids": [photo.0, other.0], "active": photo.0})).unwrap();
+    s.execute("develop.sync", &json!({})).unwrap();
+    let synced = look(&s, other).expect("the synced photo still names a profile");
+    assert_eq!(synced["name"], "Soft");
+    assert!(synced.get("group").is_none_or(Value::is_null) && synced.get("uuid").is_none_or(Value::is_null), "none of its own: {synced}");
+    assert_eq!(s.develop_of(other).unwrap().profile, s.develop_of(photo).unwrap().profile);
+    let _ = std::fs::remove_dir_all(&src);
+    let _ = std::fs::remove_dir_all(&lib);
+}
+
 /// A profile whose file states its vignette style keeps it, the default one too: a look with Highlight Priority
 /// (`PostCropVignetteStyle="1"`) on a photo with Paint Overlay renders its vignette in Highlight Priority.
 #[test]
