@@ -513,6 +513,9 @@ struct Layout {
     trust: f32,
     /// 120 film assumed from two strip edges and no holes, with no format asked for.
     guess: bool,
+    /// 35 mm film taken from the format asked for, with no holes to show it: only the frame's long
+    /// edges at the 35 mm band can confirm the scale.
+    stated: bool,
 }
 
 fn holes_fit(b: &HoleBand, lo: Option<Step>, hi: Option<Step>, w_cells: Option<f32>) -> bool {
@@ -558,6 +561,7 @@ fn decide(lo: Option<Step>, hi: Option<Step>, bands: &[HoleBand], hint: Option<F
             is_120,
             trust: if is_120 { 0.85 } else { 1.0 },
             guess: is_120 && hint.is_none(),
+            stated: !is_120 && fit.is_empty(),
         });
     }
     // one edge or none: the scale comes from the holes
@@ -573,19 +577,19 @@ fn decide(lo: Option<Step>, hi: Option<Step>, bands: &[HoleBand], hint: Option<F
     });
     if let Some((a, b)) = pair {
         let s = (a.pitch + b.pitch) / 2.0 / HOLE_PITCH;
-        return Ok(Layout { s, centres: vec![(a.centre + b.centre) / 2.0], is_120: false, trust: 0.9, guess: false });
+        return Ok(Layout { s, centres: vec![(a.centre + b.centre) / 2.0], is_120: false, trust: 0.9, guess: false, stated: false });
     }
     let [one] = fit[..] else { return Err(Outcome::NotFilm) };
     let s = one.pitch / HOLE_PITCH;
     let half = WIDTH_35 / 2.0 * s;
     if let Some(e) = lo {
-        return Ok(Layout { s, centres: vec![e.pos + half], is_120: false, trust: 0.85, guess: false });
+        return Ok(Layout { s, centres: vec![e.pos + half], is_120: false, trust: 0.85, guess: false, stated: false });
     }
     if let Some(e) = hi {
-        return Ok(Layout { s, centres: vec![e.pos - half], is_120: false, trust: 0.85, guess: false });
+        return Ok(Layout { s, centres: vec![e.pos - half], is_120: false, trust: 0.85, guess: false, stated: false });
     }
     let off = (WIDTH_35 / 2.0 - HOLE_ROW) * s;
-    Ok(Layout { s, centres: vec![one.centre + off, one.centre - off], is_120: false, trust: 0.65, guess: false })
+    Ok(Layout { s, centres: vec![one.centre + off, one.centre - off], is_120: false, trust: 0.65, guess: false, stated: false })
 }
 
 // ---- the frame's long edges --------------------------------------------------------------------
@@ -1008,7 +1012,13 @@ fn analyze(r: &Raster, lay: &Layout, c: f32, hint: Option<Format>, fallback: [f3
     let top = refine_edge(r, &us, vt0, s, true);
     let bot = refine_edge(r, &us, vb0, s, false);
     // the band is about the right height: otherwise the edges found are not the frame's
-    let (vt, vb) = if ((bot.pos - top.pos) / (2.0 * half) - 1.0).abs() < 0.06 { (top.pos, bot.pos) } else { (vt0, vb0) };
+    let band_fits = ((bot.pos - top.pos) / (2.0 * half) - 1.0).abs() < 0.06;
+    // a 35 mm scale that only the format asked for gives (no holes in view) must be borne out by the frame's
+    // long edges, or a wider film such as 120 is cropped at the wrong scale
+    if lay.stated && !(band_fits && top.share > 0.0 && bot.share > 0.0) {
+        return Err(Outcome::Declined(NoFrame::FormatMismatch));
+    }
+    let (vt, vb) = if band_fits { (top.pos, bot.pos) } else { (vt0, vb0) };
     let pr = profile(r, vt, vb, s, fallback).ok_or(Outcome::Declined(NoFrame::Uncertain))?;
     let formats: Vec<Format> = match hint {
         Some(f) if f.is_120() != lay.is_120 => return Err(Outcome::Declined(NoFrame::FormatMismatch)),
@@ -1413,6 +1423,28 @@ mod tests {
         // sprocket holes on the film: not a 120 format; a half frame lattice does not fit the frames
         assert_eq!(f(Some(Format::F66)), Err(NoFrame::FormatMismatch));
         assert!(f(Some(Format::Half)).is_err());
+    }
+
+    #[test]
+    fn a_stated_35mm_format_on_a_strip_with_no_holes_needs_the_frame_to_fit_35mm() {
+        let find_as = |s: &Strip, f| find(s, Method::Holder, Some(f));
+        // 120 strips: two film edges and no holes, so the width alone cannot tell the film apart
+        for len in [41.5f32, 56.0, 69.0, 84.0] {
+            let s = Strip { angle: 1.5, start: (240.0 - len * 3.8 / 2.0).max(40.0), ..Strip::mm120(len) };
+            for f in [Format::Mm35, Format::Half, Format::Pano] {
+                let got = find_as(&s, f);
+                assert!(got.is_err(), "120 {len} stated as {f:?}: {got:?}");
+            }
+        }
+        // a 35 mm strip whose holes are out of view (masked by the holder) is still cropped when stated
+        for (len, f, k, start, angle) in
+            [(36.0f32, Format::Mm35, 6.5f32, 130.0f32, 2.0f32), (18.0, Format::Half, 6.5, 130.0, -1.0), (65.0, Format::Pano, 5.0, 78.0, 1.5)]
+        {
+            let s = Strip { holes: false, angle, k, start, centre: 160.0, ..Strip::mm35(len) };
+            let found = find_as(&s, f).unwrap_or_else(|e| panic!("hidden holes, {f:?}: {e:?}"));
+            assert!(miss(&found, s.truth()) < 0.02, "hidden holes, {f:?}: {found:?} against {:?}", s.truth());
+            assert_eq!(found.format, Some(f));
+        }
     }
 
     #[test]
