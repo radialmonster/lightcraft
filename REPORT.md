@@ -116,3 +116,38 @@ Checks run (RUST_TEST_THREADS=2)
 - The scratch sweep above.
 Not run: cargo xtask ci, the wasm check (the author ran it; the change adds no platform code), engine
 integration tests, real raw files, version numbers against open PRs.
+
+--------------------------------------------------------------------------
+Addendum: a second independent run of this lane (same brief, started before this report was pushed).
+It agrees: (a) CLEAN; in (b), old-path byte-identity (0 of 1,063 differ), photo knots (at most 0.17 codes), no
+reversal, no new shelf. It found one more low finding in (b), so (b) stays NOT CLEAN with two low findings:
+
+(b) Finding 2 (low): past the pooled curve's last knot, the extension bakes in the legacy shoulder, not the one
+the render uses. proxy.rs extend_tone `faded` (pooled.apply(x)), used for knots out to held_span.
+CameraTone::apply past its last knot is the exponential shoulder that closes on white within about a stop. Every
+current process (V5 and later: pipeline finish.rs camera_rolloff_hdr) renders a camera curve past its last knot
+with apply_rolloff (the stop-based shoulder, #1632). On main the join ended at the pooled curve's last knot, so the
+render's rolloff carried on from there. Now, when held_span runs past that knot, knots up to 1 EV past the meeting
+point follow the legacy shoulder.
+Scenario, smoothed_tone of the result against pooled.apply_rolloff, 8-bit gamma codes, between the pooled curve's
+last knot and the joined curve's last knot:
+- Bundled NIKON D780 pooled curve (last knot 0.231), photo ending at 0.08 at 0.03x of it: 7.9 codes brighter than
+  the pooled curve at x=0.45. Main: 0.0.
+- D780 at 0.05x: 6.6. D90 (last knot 0.468), photo ending at 0.15 at 0.03x: 4.7. D750 ending at 0.08: 3.4.
+- At least 11 such cases on the bundled curves are 3.4-7.9 codes brighter, where main was 0. These are near-white
+  tones of pushed dark photos, so they clip sooner than the camera's curve would. The PR's reach figures were
+  measured against pooled.apply, which hides this.
+Root-cause fix: past the pooled curve's last knot, take the extension (in `faded` and in the `meets` search)
+from pooled.apply_rolloff. Or stop the knots at the pooled curve's last knot once the line has met it, and let
+the render's rolloff continue. Add a test case that compares 2 EV past the end against pooled.apply_rolloff. The
+docs' and PR body's "follows the pooled curve's shoulder" should then name the shoulder.
+(The large shortfalls right at the pooled curve's last knot for photos 20-33x darker are the disclosed
+slope-bound shortfall, not part of this finding.)
+
+Checks in this run (RUST_TEST_THREADS=2):
+- (a) on 385e3e884: fmt ok; clippy catalog and engine --all-targets ok; catalog lib 601 passed; engine lib
+  "library opened_folder" 262 passed; ui-egui lib "library_problem launch_library switch_library" 79 passed.
+  Revert to r2's lock.rs: the two new lock tests fail, the other 14 pass.
+- (b) on ed4cfa9d8: fmt ok; clippy engine --all-targets ok; engine lib 4163 passed, 12 ignored. Revert to
+  main's proxy.rs: the new test fails (0.1338 vs 0.1125). Scratch probe of 1,350 cases (not committed).
+- Not run: wasm check, cargo xtask ci, integration tests, Windows and macOS, real raw files, the app.
