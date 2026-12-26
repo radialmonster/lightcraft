@@ -485,3 +485,12 @@ Do sections review-5638-r2, review-6751 and review-6792, one after the other, ea
 
 ## pr-7005
 Two steps. (1) Short independent review of claude/6996-c1 (db272d4e1, one commit on PR #6996's head 128815eb1; claude/report-6996-c1): report claude/report-6996-c1-review with a verdict. Push that first. (2) See "PR round" above; PR #7005, two threads: provenance per photo in an Auto Sync batch, and the remaining mask-only producers (also claude/report-6954-review, nit 1).
+
+## review-5582-6117
+Two reviews in one lane, each with its own verdict; both are about mask brushes, so also say how they merge. (a) claude/5582-r1 at c685e6148, one commit on PR #5582's head f4a27c256; claude/report-5582-r1, threads in threads/5582.md: old files render as before, the new whole-frame form survives save, sidecar, undo, copy and older versions, erases accumulate. (b) claude/6117-r2 at c9477db5e, one commit, for #6117; the review before is claude/report-6117-review, PR text in claude/report-6117-r2. Report claude/report-5582-6117-review.
+
+## review-6931-6934
+Two reviews in one lane, each with its own verdict. (a) claude/6931-c1 at 42ef4e76b, one commit on PR #6931's head 1cefe84ba; claude/report-6931-c1. (b) claude/6934-r1 at d2430cbed, one commit on PR #6934's head 7de094187; claude/report-6934-r1. Threads in threads/6931.md and threads/6934.md. No name or preview is lost on any path, nothing new. Report claude/report-6931-6934-review.
+
+## pr-6963-6941
+Do section pr-6963, push and report; then section pr-6941, push and report. Separate branches and reports.
