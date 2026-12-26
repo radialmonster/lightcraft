@@ -1168,7 +1168,7 @@ fn finish_pixels<const GLOBAL_ONLY: bool, T: Copy + Default + Send>(
                 let grain_scale = if *grain_local { (*grain_base + local.values[17]).clamp(0.0, 1.0) } else { 1.0 };
                 e = add_grain(fp, &crystal_row, (x, y), e, grain_scale, hdr);
             }
-            let e = fit_into_table(lut_fit.as_ref(), e, peak);
+            let e = fit_into_table(lut_fit.as_ref(), e, *out_luma, peak);
             let e = match &p_lut {
                 Some((l, k)) if hdr => lut_hdr(l, *k, e, lut_clip.as_ref(), lut_knees),
                 Some((l, k)) => {
@@ -1200,10 +1200,16 @@ fn finish_pixels<const GLOBAL_ONLY: bool, T: Copy + Default + Send>(
 /// `knees` are where the bake's grid reaches 0 and SDR white ([`crate::color_table::hdr_knees`] of `l`, worked out
 /// once per render).
 /// `e` brought into the space of a colour table that clips (`ClipSpace::fit`) when the table sees the colour before the
-/// output's gamut map ([`FinishParams::lut_signed`]); as it is otherwise.
+/// output's gamut map ([`FinishParams::lut_signed`]), or mapped into the output when the fit can't bring it below the
+/// table's white; as it is otherwise.
 #[inline]
-fn fit_into_table(space: Option<&crate::color_table::ClipSpace>, e: [f32; 3], peak: f32) -> [f32; 3] {
-    space.map_or(e, |s| s.fit(e, peak))
+fn fit_into_table(space: Option<&crate::color_table::ClipSpace>, e: [f32; 3], out_luma: [f32; 3], peak: f32) -> [f32; 3] {
+    let Some(s) = space else { return e };
+    // (a colour the fit leaves brighter than the table's white: mapped into the output first, as before process 39)
+    s.fit(e, peak).unwrap_or_else(|| {
+        let lin = e.map(|v| lightcraft_color::transfer::srgb_to_linear(v.abs()).copysign(v));
+        gamut_map_to(lin, out_luma, peak).0.map(|v| lightcraft_color::transfer::linear_to_srgb(v.abs()).copysign(v))
+    })
 }
 
 pub(crate) fn lut_hdr(l: &crate::lut::Lut3d, k: f32, e: [f32; 3], clip: Option<&crate::color_table::ClipSpace>, knees: (u32, u32)) -> [f32; 3] {

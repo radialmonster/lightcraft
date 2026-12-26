@@ -461,17 +461,28 @@ impl ClipSpace {
 
     /// Encoded output colour `e` (the sRGB curve, odd-symmetric) brought into the table's space as the output's gamut
     /// map brings a colour into the output (`gamut_map_to`): in the table's linear RGB, desaturated towards its
-    /// luminance (the output's, [`Self::luma`]) until every channel lies in 0 to `peak`, and taken back. A colour the table's space holds comes back
-    /// as it is; one outside it keeps its luminance and hue, where [`Self::hold`]'s clamp per channel would move both.
-    /// Desaturating towards the same luminance twice, into the table's space and then into the output's, lands where
-    /// desaturating once into the output does, so a table that changes nothing changes nothing here either. The GPU
-    /// does the same (`lut_fit` in `finish.wgsl`).
-    pub fn fit(&self, e: [f32; 3], peak: f32) -> [f32; 3] {
+    /// luminance (the output's, [`Self::luma`]) until every channel lies in 0 to `peak`, and taken back. A colour the
+    /// table's space holds comes back as it is; one outside it keeps its luminance and hue, where [`Self::hold`]'s
+    /// clamp per channel would move both. Desaturating towards the same luminance twice, into the table's space and
+    /// then into the output's, lands where desaturating once into the output does, so a table that changes nothing
+    /// changes nothing here either.
+    ///
+    /// `None` when the fitted colour is still brighter than the table's white in a channel: `hold` would clip that
+    /// channel on its own, and the caller gives the table the colour mapped into the output instead, as before
+    /// process 39. Fitting to the table's white rather than to the peak keeps no more of such a colour: it
+    /// desaturates a bright red towards white (OkLab dE x100 from the render without a table 27.5 against 20.5),
+    /// and scaling the fitted colour down to white keeps its hue but darkens it (26.6). The GPU does the same
+    /// (`lut_fit` in `finish.wgsl`).
+    pub fn fit(&self, e: [f32; 3], peak: f32) -> Option<[f32; 3]> {
         let dec = |v: f32| lightcraft_color::transfer::srgb_to_linear(v.abs()).copysign(v);
         let enc = |v: f32| lightcraft_color::transfer::linear_to_srgb(v.abs()).copysign(v);
         let mul = |m: &[[f32; 3]; 3], v: [f32; 3]| std::array::from_fn::<f32, 3, _>(|i| m[i][0] * v[0] + m[i][1] * v[1] + m[i][2] * v[2]);
         let t = crate::finish::gamut_map_to(mul(&self.into, e.map(dec)), self.luma, peak).0;
-        mul(&self.back, t).map(enc)
+        // (still brighter than the table's white: `None`, see above)
+        if t.iter().any(|v| *v > 1.0) {
+            return None;
+        }
+        Some(mul(&self.back, t).map(enc))
     }
 }
 

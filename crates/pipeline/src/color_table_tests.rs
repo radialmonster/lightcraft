@@ -787,3 +787,33 @@ fn in_hdr_an_identity_table_leaves_colours_outside_its_space_as_they_are() {
         });
     }
 }
+
+/// From process V39 a bright colour outside a clipping table's own space is fitted into that space up to the table's
+/// white, the top the table clips to, not to the render's peak (issue #6077): fitted to the peak, a channel between
+/// white and the peak was still clipped on its own, which moved the colour's hue and luminance, further from the render
+/// without a table than V31's order. With an identity table, V39 is no further from that render than V31.
+#[test]
+fn in_hdr_an_identity_table_fits_bright_colours_outside_its_space_no_worse_than_before() {
+    use lightcraft_develop::Process;
+    let to_2020 = SRGB.to_space(&REC2020);
+    let lab = |c: [f64; 3]| lightcraft_color::perceptual::oklab_from_2020(to_2020.apply(c).map(|v| v as f32)).map(f64::from);
+    let de = |a: [f64; 3], b: [f64; 3]| 100.0 * lab(a).iter().zip(lab(b)).map(|(x, y)| (x - y).powi(2)).sum::<f64>().sqrt();
+    let cases = [([2.5f32, 0.05, 0.05], 0.0), ([2.5, 0.05, 0.05], 100.0), ([0.1, 0.1, 3.0], 0.0), ([0.05, 2.0, 0.05], 0.0)];
+    for (prim, name) in [(4, "Rec. 2020"), (2, "ProPhoto")] {
+        let id = format!("lut:test-table-hdr-bright-identity-{prim}");
+        with_table(&id, &table(33, |c| c, (prim, 1, 0, 0.0, 2.0)), || {
+            for (c, sat) in cases {
+                let hdr = |id: &str, p| render_colour_with(id, c, OutputSpace::Srgb, p, sat, OutputDepth::F32Hdr).0;
+                let plain = hdr("lut:test-table-hdr-bright-identity-none", Process::V39);
+                let now = hdr(&id, Process::V39);
+                let before = hdr(&id, Process::V31);
+                let (d_now, d_before) = (de(now, plain), de(before, plain));
+                eprintln!("{name} {c:?} sat {sat}: V31 {d_before:.2}, V39 {d_now:.2} (no table {plain:?}, V31 {before:?}, V39 {now:?})");
+                assert!(
+                    d_now <= d_before + 0.5,
+                    "{name} identity table on {c:?} at Saturation {sat}: V39 {now:?} is {d_now:.2} from no table {plain:?}, V31 {before:?} {d_before:.2}"
+                );
+            }
+        });
+    }
+}

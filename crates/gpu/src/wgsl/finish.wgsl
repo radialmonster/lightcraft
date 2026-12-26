@@ -908,15 +908,21 @@ fn lut_hold(c: vec3<f32>) -> vec3<f32> {
 
 // (`color_table::ClipSpace::fit`) an encoded output colour brought into the space of a colour table that clips as the
 // output's gamut map brings a colour into the output: in the table's linear RGB (`LUT_INTO`), desaturated towards its
-// luminance as the output measures it (`LUT_LUMA`) until every channel lies in 0 to `top`, and back (`LUT_BACK`), the sRGB curve odd-symmetric.
-fn lut_fit(c: vec3<f32>, top: f32) -> vec3<f32> {
+// luminance as the output measures it (`LUT_LUMA`) until every channel lies in 0 to `top`, and back (`LUT_BACK`), the
+// sRGB curve odd-symmetric. Still brighter than the table's white in a channel, the colour is mapped into the output
+// instead (`oy`), as before process 39, which `lut_hold` changes less.
+fn lut_fit(c: vec3<f32>, oy: vec3<f32>, top: f32) -> vec3<f32> {
     var lin = c;
     for (var k = 0u; k < 3u; k++) {
         lin[k] = sign(c[k]) * srgb_linear(abs(c[k]));
     }
     let ty = vec3<f32>(pf(F_LUT_LUMA), pf(F_LUT_LUMA + 1u), pf(F_LUT_LUMA + 2u));
     let t = mul3(mat_at(F_LUT_INTO), lin);
-    let o = mul3(mat_at(F_LUT_BACK), gamut_apply(t, ty, gamut_scale(t, ty, top), top));
+    let f = gamut_apply(t, ty, gamut_scale(t, ty, top), top);
+    var o = mul3(mat_at(F_LUT_BACK), f);
+    if (any(f > vec3<f32>(1.0))) {
+        o = gamut_apply(lin, oy, gamut_scale(lin, oy, top), top);
+    }
     var out = o;
     for (var k = 0u; k < 3u; k++) {
         out[k] = sign(o[k]) * srgb_exact(abs(o[k]));
@@ -1512,7 +1518,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
             if (signed) {
                 // the colour before the output's gamut map: first brought into the table's space keeping its
                 // luminance (`lut_fit`), never clipped there channel by channel
-                e = lut_fit(e, peak);
+                e = lut_fit(e, oy, peak);
             }
             held = lut_hold(e);
         }
