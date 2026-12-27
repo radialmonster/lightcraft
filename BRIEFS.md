@@ -1665,3 +1665,11 @@ Nothing else. Read every macOS line that the merge touches against the real sign
 Then a regression pass over what the merge changed on both sides.
 Run the tests of apps/lightcraft (all), lightcraft-gpu lib, ui-egui quit, notices, native_menu, finder; fmt; clippy -D warnings; the wasm check.
 Report: as MAINTAINER ROUND 12-27 says, with a line for EACH of the four threads in threads/7015.md, checked on this head, that a maintainer understands without step names, plus a section "Root cause" (for conflicts: why both sides hold) and the pull request's text.
+
+## 7034-d7
+Pull request #7034, a SHORT last step, as FIX.md says, with its ROOT CAUSE part: new branch claude/7034-d7 = claude/7034-d6 (b752d8494e02a6c7bd06670ed13556d4dd5dfecf). See MAINTAINER ROUND 12-27. No merge of main (it merges cleanly). ONE small commit. Read claude/report-7034-d6-review: finding 1 and the nits are the whole task; the one record of attempts is settled.
+1. Finding 1 by REMOVING, as the review proposes: the outcome "Unreadable", request_thumb_unless and the skip closure go. A return after a drop asks again only for the photos whose entries were dropped; a step asks as main does. The renderer's own retry signals (files found again, an online-only file downloaded) then work as on main: show it with the review's probe as a test, for each signal.
+2. Nits: neighbours_pending counts as main did (a job that is really pending); the revision isn't raised on every frame outside Detail; the comment and the line's wrap. The entries that grew with each edit go with 1.
+Then a regression pass over this commit: going back to Detail still shows the same picture at once, and an unreadable neighbour isn't read again on every return.
+Run ui-egui look_ahead, leaving_detail, leaving_the_loupe, stand_in, render::ahead, thumbnail tests, preview_limit; lightcraft-web lib; fmt; clippy -D warnings; the wasm check. Say how many lines went.
+Report: as MAINTAINER ROUND 12-27 says, with a line for EACH of the seven threads in threads/7034.md, checked on this head, that a maintainer understands without step names or shas of scratch branches, plus a section "Root cause" and the pull request's text.
