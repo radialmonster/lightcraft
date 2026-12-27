@@ -61,5 +61,5 @@ Checks run (RUST_TEST_THREADS=2)
 - cargo check -p lightcraft-catalog --target wasm32-unknown-unknown: ok.
 - Mutations on lock.rs (each restored): a global key for unknown identity, and the path as given: the slow-step test fails for each.
 - Probe for finding 1: fails as described; removed.
-- cargo test -p lightcraft-engine --lib -- lock library: still running at first push; see the next commit.
+- cargo test -p lightcraft-engine --lib -- lock library: 309 passed, 2 ignored.
 Not run: clippy and tests of engine (beyond the filter above), CLI and ui-egui; the child-process UI fixture; cargo xtask ci; Windows, macOS and real SMB/NFS/FAT/exFAT volumes.
