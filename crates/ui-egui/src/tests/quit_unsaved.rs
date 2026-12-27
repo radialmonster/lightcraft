@@ -199,6 +199,43 @@ fn quitting_with_unsaved_changes_asks_first() {
     assert!(h.app.quit_confirmed && crate::panels::notices::may_close(&mut h.app));
 }
 
+/// #6901: a quit is under way from the moment it is asked for (Quit, the control channel's
+/// `app.quit`) until the person takes it back: while the prompt waits for an answer, and through
+/// the close after Quit Anyway. Cancel ends it, so a later loss of the window's GPU device is not
+/// taken for a quit.
+#[test]
+fn a_quit_is_under_way_until_it_is_taken_back() {
+    let store = Unplugged::default();
+    let mut s = lightcraft_engine::Session::new();
+    let stores = LibraryStores { dir: "unplugged".into(), catalog: Box::new(store.clone()), files: Box::new(MemStore::new()), on_disk: false };
+    s.open_library_in(stores, false).unwrap();
+    let mut h = Headless::new(LightcraftApp::new(s, Services { png: None, ..Default::default() }), [1200.0, 800.0], 1.0);
+    h.step();
+    assert!(!h.app.quitting());
+    store.unplug();
+    let _ = h.request("engine.execute", json!({"command": "album.create", "params": {"name": "Kept"}}), T);
+    for answer in ["button:quitCancel", "button:quitAnyway"] {
+        h.app.run("app.quit", json!({})).unwrap();
+        assert!(h.app.quitting(), "asked, not run yet");
+        // a pass that runs it: the window is told to close, and the close is not answered yet
+        let ctx = h.view.ctx.clone();
+        ctx.run_ui(egui::RawInput::default(), |ui| h.app.ui(ui)).drop_without_applying_deltas();
+        assert!(!h.app.ui.quit && h.app.quitting(), "told to close ({answer})");
+        // the window's close handler answers
+        assert!(!crate::panels::notices::may_close(&mut h.app));
+        assert!(h.step_until(T, |h| has(h, "button:quitCancel")));
+        assert!(h.app.quitting(), "the close was refused to ask: still asked ({answer})");
+        click(&mut h, answer);
+        if answer == "button:quitCancel" {
+            assert!(h.app.quit_prompt.is_none() && !h.quit_requested());
+            assert!(!h.app.quitting(), "taken back");
+        } else {
+            assert!(h.step_until(T, Headless::quit_requested));
+            assert!(h.app.quitting(), "closing");
+        }
+    }
+}
+
 /// "Try Saving Again" can recreate the identical unsaved prompt. It is still a new prompt: its
 /// first frame is shielded and focus goes back to the safe Cancel, never the Retry button that was
 /// just used.

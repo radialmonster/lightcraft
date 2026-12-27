@@ -30,8 +30,9 @@
 ### A window whose graphics memory runs out no longer stays blank
 - On Windows with DX12, a graphics card with little free memory could fail on LightCraft's first frame and leave a
   blank white window. LightCraft now closes such a window, keeping text being typed, and starts again with the
-  next renderer. If the GPU fails later, LightCraft restarts and renders photos on the CPU, as after other GPU
-  failures. This works the same on macOS, Linux and Windows (#6901).
+  next renderer (if changes could not be saved, it stops instead and says which). If the GPU fails later,
+  LightCraft restarts and renders photos on the CPU, as after other GPU failures. This works the same on macOS,
+  Linux and Windows (#6901).
 
 ### Import from cameras that don't show up as a drive (Windows)
 - Cameras and phones that connect over USB without appearing as a drive (they talk PTP or MTP: a Fujifilm X100T,

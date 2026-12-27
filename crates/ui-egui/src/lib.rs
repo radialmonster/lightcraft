@@ -216,6 +216,9 @@ pub struct LightcraftApp {
     pub quit_confirmed: bool,
     /// When a quit request started waiting for the cancelled Trash run.
     pub(crate) quit_waiting_for_trash: Option<f64>,
+    /// The window was told to close for a quit, and the close was not refused (or not answered
+    /// yet): [`Self::quitting`]. [`panels::notices::may_close`] sets it to its answer.
+    pub(crate) quit_closing: bool,
     /// Force Quit was chosen: the host may use its bounded Trash settlement at exit.
     pub(crate) quit_force_trash: bool,
     /// The host held opens when [`Self::quit_prompt`] was raised, so the prompt covers them.

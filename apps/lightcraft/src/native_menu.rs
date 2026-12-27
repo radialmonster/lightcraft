@@ -28,8 +28,9 @@ use muda::accelerator::{Accelerator, Code, Modifiers};
 use muda::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 use serde_json::Value;
 
-use crate::menu_queue::{MenuQueue, QUIT, QuitIntent};
+use crate::menu_queue::{MenuQueue, QUIT};
 use crate::panel_menu::Bar;
+use crate::quit_intent::QuitIntent;
 
 /// Resolve a submenu's display label and escape literal ampersands for muda.
 fn native_submenu_title(id: Option<&str>, label: &str) -> String {

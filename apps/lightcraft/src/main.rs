@@ -52,6 +52,7 @@ mod native_menu;
 mod panel_menu;
 #[cfg(any(target_os = "linux", windows))]
 mod profile_file;
+mod quit_intent;
 #[cfg(target_os = "macos")]
 mod reduce_motion;
 #[cfg(target_os = "macos")]
@@ -166,9 +167,9 @@ struct WindowStart {
     /// ([`lost_again_too_soon`], macOS).
     #[cfg(target_os = "macos")]
     started_at: std::time::Instant,
-    /// A Quit chosen in the menu bar and not read yet (macOS; `main` reads the same one).
-    #[cfg(target_os = "macos")]
-    menu_quit: menu_queue::QuitIntent,
+    /// Whether the person asked to quit ([`quit_intent::QuitIntent`]; `main` reads the same one):
+    /// the window notes what it is carrying out in it.
+    quit: quit_intent::QuitIntent,
 }
 
 /// What the exit path must finish: the Nightly session record (if this window owns it) and whether
@@ -289,6 +290,12 @@ impl App {
                     log::error!("window: closing on a lost GPU device: {}", unsaved.message());
                     start.watch.could_not_save(unsaved.message());
                 }
+                // a quit the window was carrying out (asked, waiting for Trash work, closing) is
+                // still the person's: what follows the loss obeys it. So is a close asked for in
+                // this pass (the close button, a quit from the Dock), which the app's logic will
+                // not read now; the closes in the passes after this one are the window's own.
+                let close_asked = ctx.input(|i| i.viewport().close_requested());
+                start.quit.note_window(self.0.quitting() || close_asked);
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 false
             }
@@ -316,6 +323,14 @@ impl App {
         }
     }
 
+    /// After each pass's logic and UI: whether the window is carrying out a quit, for a renderer
+    /// that panics before the next pass ([`quit_intent::QuitIntent`]).
+    fn note_quitting(&self) {
+        if let Some(start) = self.2.as_ref().and_then(|w| w.start.as_ref()) {
+            start.quit.note_window(self.0.quitting());
+        }
+    }
+
     /// The window is closing on a lost device ([`Self::watch_window`]).
     fn closing_on_loss(&self) -> bool {
         self.2.as_ref().and_then(|w| w.start.as_ref()).is_some_and(|s| s.watch.closed_on_loss().is_some())
@@ -334,8 +349,8 @@ impl App {
             start.files.disarm();
             return;
         };
-        // (a quit the window took but had not read yet counts too, and opens it took but had not
-        // handed to the app: the retry is given them)
+        // (a quit asked for counts whether the window read it or not, until the person took it
+        // back, and opens it took but had not handed to the app: the retry is given them)
         let (finder_paths, finder_quit) = window.finder.retry_requests();
         let app = &self.0;
         let in_memory = MEMORY_SESSION.load(std::sync::atomic::Ordering::Relaxed);
@@ -346,7 +361,7 @@ impl App {
         let unsaved = start.watch.unsaved();
         let after = window_gpu::after_loss(window_gpu::Loss {
             first_frame: before_first_frame,
-            quit: finder_quit || start.menu_quit.pending(),
+            quit: finder_quit || start.quit.asked(),
             unsaved: unsaved.is_some(),
             too_soon: lost_again_too_soon(window_gpu::relaunched_after_gpu_lost(), running_for),
             in_memory,
@@ -430,6 +445,7 @@ impl eframe::App for App {
             traffic_lights::centre_on_bar(bar.map(|(_, bar)| bar.height() * ctx.zoom_factor()));
         }
         self.1.tick(&mut self.0, ctx);
+        self.note_quitting();
     }
     /// Forwards the host's raw-input pass to the app's hook before egui processes it, keeping
     /// modal/prompt input barriers and queued synthetic or dropped input ahead of the panels.
@@ -450,6 +466,7 @@ impl eframe::App for App {
             self.0.renderer.set_screen_textures(Box::new(t));
         }
         self.0.ui(ui);
+        self.note_quitting();
         self.watch_handoff(ui.ctx());
     }
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
@@ -916,13 +933,14 @@ fn main() -> eframe::Result {
     let (mut finder, _finder_events) = finder::install();
     #[cfg(target_os = "macos")]
     let finder_intake = finder.intake.clone();
+    // whether the person asked to quit, still known after the window is gone (issue #6901): the
+    // menu bar's Quit and Finder's count in it until the window carries them out, and the window
+    // notes what it carries out
     #[cfg(target_os = "macos")]
-    let finder_quit_asked = finder.quit_flag();
-    // a Quit chosen in the menu bar and not read yet, seen after the window is gone (issue #6901)
-    #[cfg(target_os = "macos")]
-    let menu_quit = menu_queue::QuitIntent::default();
-    #[cfg(target_os = "macos")]
-    let menu_quit_app = menu_quit.clone();
+    let quit_record = finder.quit_intent();
+    #[cfg(not(target_os = "macos"))]
+    let quit_record = quit_intent::QuitIntent::default();
+    let quit_record_app = quit_record.clone();
     let started = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         // Keep the batch available for another retry until eframe calls the app creator.
         #[cfg(target_os = "macos")]
@@ -1087,7 +1105,7 @@ fn main() -> eframe::Result {
                 // native menu bar generated from the command registry (macOS; elsewhere the menus are
                 // drawn in the window's top bar). LIGHTCRAFT_NO_NATIVE_MENU=1 keeps the in-window menus.
                 #[cfg(target_os = "macos")]
-                let menu = app.native_menu.then(|| native_menu::NativeMenu::install(&mut app, &cc.egui_ctx, menu_quit_app.clone()));
+                let menu = app.native_menu.then(|| native_menu::NativeMenu::install(&mut app, &cc.egui_ctx, quit_record_app.clone()));
                 Ok(Box::new(App(
                     app,
                     writer,
@@ -1104,8 +1122,7 @@ fn main() -> eframe::Result {
                             log_file: app_log_file.clone(),
                             #[cfg(target_os = "macos")]
                             started_at,
-                            #[cfg(target_os = "macos")]
-                            menu_quit: menu_quit_app,
+                            quit: quit_record_app,
                         }),
                         #[cfg(target_os = "macos")]
                         finder,
@@ -1146,13 +1163,9 @@ fn main() -> eframe::Result {
         if closed_on_loss.is_some() {
             window_lost = window_lost.or_else(|| window_watch.reason()).or_else(|| Some("the window's GPU device was lost".into()));
         }
-        // Finder opens and a quit request the window had not taken yet, and a quit it took but
-        // had not obeyed (the renderer panicked first)
+        // Finder opens and a quit request the window had not taken yet
         #[cfg(target_os = "macos")]
-        let (finder_paths, finder_quit) = {
-            let (paths, quit) = finder::collect_retry_paths(&finder_intake, retry_paths);
-            (paths, quit || finder_quit_asked.load(std::sync::atomic::Ordering::Relaxed))
-        };
+        let (finder_paths, finder_quit) = finder::collect_retry_paths(&finder_intake, retry_paths);
         #[cfg(not(target_os = "macos"))]
         let (finder_paths, finder_quit) = (Vec::<String>::new(), false);
         // Launch files waiting for the library chooser (and, on macOS, files the window took from
@@ -1160,18 +1173,14 @@ fn main() -> eframe::Result {
         // nothing. A renderer retry is handed the launch arguments again, which hold them, except
         // on macOS, where the window that held them is gone.
         let files_held = LAUNCH_FILES_HELD.load(std::sync::atomic::Ordering::Relaxed);
-        // a Quit chosen in the menu bar that the window never read (it closed on the loss, or its
-        // renderer panicked first)
-        #[cfg(target_os = "macos")]
-        let menu_quit_pending = menu_quit.pending();
-        #[cfg(not(target_os = "macos"))]
-        let menu_quit_pending = false;
         // measured to when the loss was heard, not to the end of the exit work after it
         let running_for = window_watch.lost_after(started_at).unwrap_or_else(|| started_at.elapsed());
         let after = window_lost.is_some().then(|| {
             window_gpu::after_loss(window_gpu::Loss {
                 first_frame: closed_on_loss == Some(true),
-                quit: finder_quit || menu_quit_pending,
+                // (and every quit asked for and not taken back: chosen in the menu bar or taken
+                // from Finder and never read, or one the window was carrying out)
+                quit: finder_quit || quit_record.asked(),
                 unsaved: window_watch.unsaved().is_some(),
                 too_soon: lost_again_too_soon(relaunch_env.after_gpu_lost, running_for),
                 in_memory,

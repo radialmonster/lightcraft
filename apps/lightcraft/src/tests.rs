@@ -1807,7 +1807,7 @@ fn a_window_device_lost_on_the_first_frame_closes_the_window_as_a_failed_start()
         assert!(!files.armed(), "the library open is not covered");
         let watch = window_gpu::WindowWatch::default();
         let ctx = egui::Context::default();
-        let start = WindowStart { watch: watch.clone(), files: files.clone(), renderer: WindowRenderer::Glow };
+        let start = WindowStart { watch: watch.clone(), files: files.clone(), renderer: WindowRenderer::Glow, quit: Default::default() };
         let mut app = App(
             LightcraftApp::new(Session::new(), Services::default()),
             PrefsWriter::default(),
@@ -1905,7 +1905,8 @@ fn a_window_closed_on_a_lost_device_saves_the_text_being_typed() {
     let ctx = h.view.ctx.clone();
     let watch = window_gpu::WindowWatch::default();
     let files = std::sync::Arc::new(window_gpu::Files::new(None));
-    let start = WindowStart { watch: watch.clone(), files, renderer: lightcraft_engine::gpu::backend::WindowRenderer::Glow };
+    let start =
+        WindowStart { watch: watch.clone(), files, renderer: lightcraft_engine::gpu::backend::WindowRenderer::Glow, quit: Default::default() };
     let inner = std::mem::replace(&mut h.app, LightcraftApp::new(Session::new(), Services::default()));
     let mut app = App(inner, PrefsWriter::default(), Some(HostWindow { ctx: ctx.clone(), textures: None, start: Some(start) }), NightlyExit::none());
     watch.record_loss(eframe::wgpu::DeviceLostReason::Unknown, "out of memory");
@@ -1929,7 +1930,7 @@ fn a_window_device_lost_before_the_first_pass_closes_the_window_as_a_failed_star
     // what `WindowWatch::install` records for a device already lost
     watch.record_loss(eframe::wgpu::DeviceLostReason::Destroyed, "");
     let ctx = egui::Context::default();
-    let start = WindowStart { watch: watch.clone(), files: files.clone(), renderer: WindowRenderer::Glow };
+    let start = WindowStart { watch: watch.clone(), files: files.clone(), renderer: WindowRenderer::Glow, quit: Default::default() };
     let mut app = App(
         LightcraftApp::new(Session::new(), Services::default()),
         PrefsWriter::default(),
@@ -1999,7 +2000,8 @@ fn a_window_closed_on_a_lost_device_does_not_start_again_over_unsaved_changes() 
         let watch = window_gpu::WindowWatch::default();
         let ctx = egui::Context::default();
         let files = std::sync::Arc::new(window_gpu::Files::new(None));
-        let start = WindowStart { watch: watch.clone(), files, renderer: lightcraft_engine::gpu::backend::WindowRenderer::Glow };
+        let start =
+            WindowStart { watch: watch.clone(), files, renderer: lightcraft_engine::gpu::backend::WindowRenderer::Glow, quit: Default::default() };
         let mut app = App(
             LightcraftApp::new(session, Services::default()),
             PrefsWriter::default(),
@@ -2055,4 +2057,76 @@ fn launch_files_keep_the_restart_guard_through_their_import() {
     // finished
     app.import = None;
     assert!(!launch_files_held(&app, true));
+}
+
+/// #6901: a window lost while it carries out a quit ends quietly, as the person asked: a quit
+/// asked for through the control channel and not run yet, one waiting for their answer in the quit
+/// prompt, one whose close is under way, and the close button pressed just before the pass that
+/// finds the loss. A quit taken back by Cancel counts as none, and the loss starts LightCraft again
+/// then.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn a_window_lost_while_it_quits_does_not_start_again() {
+    use lightcraft_ui_egui::{QuitPrompt, headless::Headless};
+    use serde_json::json;
+    const T: std::time::Duration = std::time::Duration::from_secs(30);
+    let click = |h: &mut Headless, button: &str| {
+        assert!(h.step_until(T, |h| h.app.widgets.iter().any(|(id, _)| id == button)), "{button}");
+        h.step();
+        assert_eq!(h.request("ui.clickWidget", json!({"id": button}), T)["ok"], true);
+        for _ in 0..4 {
+            h.step();
+        }
+    };
+    for (case, quitting) in [("asked", true), ("prompt", true), ("closing", true), ("close button", true), ("cancelled", false), ("never", false)] {
+        let mut h = Headless::new(LightcraftApp::new(Session::new(), Services::default()), [1200.0, 900.0], 1.0);
+        h.step();
+        match case {
+            "asked" => {
+                h.app.run("app.quit", json!({})).unwrap();
+            }
+            "prompt" | "cancelled" => {
+                // what Quit raises while a task runs
+                h.app.quit_prompt = Some(QuitPrompt::Tasks("1 task is still running: Import. Quitting stops it.".into()));
+                assert!(h.step_until(T, |h| h.app.widgets.iter().any(|(id, _)| id == "button:quitCancel")));
+                if case == "cancelled" {
+                    click(&mut h, "button:quitCancel");
+                    assert!(h.app.quit_prompt.is_none());
+                }
+            }
+            "closing" => {
+                h.app.run("app.quit", json!({})).unwrap();
+                assert!(h.step_until(T, Headless::quit_requested), "the close was allowed");
+            }
+            _ => {}
+        }
+        let ctx = h.view.ctx.clone();
+        let watch = window_gpu::WindowWatch::default();
+        let quit = quit_intent::QuitIntent::default();
+        let files = std::sync::Arc::new(window_gpu::Files::new(None));
+        let start = WindowStart { watch: watch.clone(), files, renderer: lightcraft_engine::gpu::backend::WindowRenderer::Glow, quit: quit.clone() };
+        let inner = std::mem::replace(&mut h.app, LightcraftApp::new(Session::new(), Services::default()));
+        let mut app =
+            App(inner, PrefsWriter::default(), Some(HostWindow { ctx: ctx.clone(), textures: None, start: Some(start) }), NightlyExit::none());
+        // what both ways out decide once the window is gone
+        let after = || window_gpu::after_loss(window_gpu::Loss { quit: quit.asked(), unsaved: watch.unsaved().is_some(), ..Default::default() });
+        app.note_quitting();
+        if case != "close button" {
+            assert_eq!(after().quiet, quitting, "as of the last pass, for a renderer that panics ({case})");
+        }
+        // (the pass that finds the loss notes it itself)
+        quit.note_window(false);
+        watch.record_loss(eframe::wgpu::DeviceLostReason::Unknown, "driver reset");
+        // the pass that finds the loss; the close button was pressed just before it
+        let mut input = egui::RawInput::default();
+        if case == "close button" {
+            input.viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
+        }
+        let mut runs = true;
+        ctx.run_ui(input, |ui| runs = app.watch_window(ui.ctx())).drop_without_applying_deltas();
+        assert!(!runs, "closing on the loss");
+        let after = after();
+        assert_eq!((after.quiet, after.restart), (quitting, !quitting), "{case}");
+        h.app = app.0;
+    }
 }

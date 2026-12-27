@@ -197,8 +197,16 @@ pub enum HostImport {
 /// The window may close now (`true`), or the quit prompt is shown (`false`). Running tasks that
 /// can be cancelled (an import, an export…) are asked about first; then any cancelled Trash work
 /// settles on later frames; then changes that couldn't be written are retried — the log, then a
-/// snapshot of everything in memory.
+/// snapshot of everything in memory. The answer is the app's own record of a close under way
+/// ([`LightcraftApp::quitting`]).
 pub fn may_close(app: &mut LightcraftApp) -> bool {
+    let allowed = close_answer(app);
+    app.quit_closing = allowed;
+    allowed
+}
+
+/// [`may_close`]'s answer.
+fn close_answer(app: &mut LightcraftApp) -> bool {
     // (already waiting for the files: the request that started the wait goes on from `poll_trash_quit`)
     if app.quit_waiting_for_trash.is_some() {
         return false;

@@ -644,10 +644,21 @@ impl LightcraftApp {
         match self.save_unfinished_edits(ctx) {
             Ok(()) => panels::notices::may_close(self),
             Err(e) => {
+                // refused: the window stays and works on, so it is not quitting
+                self.quit_closing = false;
                 self.toast_error(ctx, e);
                 false
             }
         }
+    }
+
+    /// The app is carrying out a quit the person asked for and did not take back (issue #6901):
+    /// asked and waiting for their answer in the quit prompt, waiting for Trash work, told to
+    /// close, or allowed to. Cancel in the prompt, or a close refused without a prompt (text that
+    /// could not be saved), ends it. The host reads it to decide what follows a window lost while
+    /// it quits: the person asked for the window to go, so nothing starts again.
+    pub fn quitting(&self) -> bool {
+        self.ui.quit || self.quit_closing || self.quit_prompt.is_some() || self.quit_waiting_for_trash.is_some()
     }
 
     /// [`Self::save_unfinished_edits`] where no frame is at hand: before a library closes (Open
@@ -757,6 +768,8 @@ impl LightcraftApp {
         // what the panels below read to refuse a right-click's menu while photos are carried
         widgets::set_carrying(&ctx, self.ui.dragging_photos.is_some() && ctx.input(|i| i.pointer.primary_down()));
         if std::mem::take(&mut self.ui.quit) {
+            // still quitting until the close is answered (`may_close`)
+            self.quit_closing = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
         self.library_changed(&ctx);

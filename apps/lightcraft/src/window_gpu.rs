@@ -425,7 +425,8 @@ pub fn lost_window_stop(first_frame: bool) -> &'static str {
 pub struct Loss {
     /// Lost before the first frame was presented: the renderer failed to start.
     pub first_frame: bool,
-    /// The person asked to quit (Finder or the menu's Quit), whether the window read it or not.
+    /// The person asked to quit and did not take it back ([`crate::quit_intent::QuitIntent`]),
+    /// whether the window read it or not.
     pub quit: bool,
     /// Changes applied in memory could not be written to disk as the window closed (the close's
     /// own save, [`lightcraft_ui_egui::panels::notices::save_for_close`]): nothing may start a
@@ -562,7 +563,9 @@ impl WindowWatch {
     /// Called as each pass that builds a frame ends, its UI built; `discarded`: egui runs another
     /// pass of the same frame (`Context::will_discard`), so this one is not painted. Otherwise the
     /// frame goes to the painter: the one place that decides the first frame was handed over. A
-    /// loss before then, while the frame is built, on any thread, is a failed start.
+    /// loss before then, while the frame is built, on any thread, is a failed start. The painter
+    /// has not drawn it yet: a loss heard on another thread while it draws counts as a loss while
+    /// running (the next start renders on the CPU, so it still comes up).
     pub fn handoff(&self, discarded: bool) {
         if !discarded {
             self.0.handed.store(true, std::sync::atomic::Ordering::Relaxed);

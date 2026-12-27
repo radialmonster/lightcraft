@@ -1,7 +1,6 @@
 //! Finder open-document and quit requests for the desktop host.
 
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -15,6 +14,7 @@ use lightcraft_ui_egui::panels::{
 };
 
 use super::launch::LaunchArgs;
+use crate::quit_intent::QuitIntent;
 
 const RECHECK: Duration = Duration::from_millis(250);
 
@@ -24,9 +24,9 @@ pub(super) struct Finder {
     paths: Vec<String>,
     probe: Option<Probe>,
     files: Vec<String>,
-    /// A quit was asked for and [`Self::update`] has not taken it yet; shared with `main`, which
-    /// still needs to know after the renderer panicked with the window (issue #6901).
-    quit: Arc<AtomicBool>,
+    /// A quit was asked for and [`Self::update`] has not handed it to the app yet: counted in the
+    /// host's record of quits, which still needs to know after the window is gone (issue #6901).
+    quit: QuitIntent,
 }
 
 struct Probe {
@@ -79,7 +79,7 @@ impl Finder {
                 ctx.request_repaint();
             }
         }));
-        (Self { intake: Arc::new(intake), context, paths: Vec::new(), probe: None, files: Vec::new(), quit: Arc::default() }, sender)
+        (Self { intake: Arc::new(intake), context, paths: Vec::new(), probe: None, files: Vec::new(), quit: QuitIntent::default() }, sender)
     }
 
     /// The launch event can arrive before egui exists. Drain it before deciding whether to seed demo photos.
@@ -113,13 +113,13 @@ impl Finder {
         }
         taken.extend(self.files.iter().cloned());
         let (paths, quit) = collect_retry_paths(&self.intake, taken);
-        (paths, quit || self.quit.load(Ordering::Relaxed))
+        (paths, quit || self.quit.asked())
     }
 
-    /// Whether a quit was asked for and not taken yet, as [`Self::retry_requests`] says, for when
-    /// the window is gone.
+    /// The host's record of quits ([`QuitIntent`]), which counts the one this takes from Finder
+    /// until it is handed to the app; the menu and the window count theirs in it too.
     #[cfg(target_os = "macos")]
-    pub(super) fn quit_flag(&self) -> Arc<AtomicBool> {
+    pub(super) fn quit_intent(&self) -> QuitIntent {
         self.quit.clone()
     }
 
@@ -134,7 +134,7 @@ impl Finder {
         }
         self.receive();
         self.poll_probe(app, ctx);
-        let quit = self.quit.swap(false, Ordering::Relaxed);
+        let quit = self.quit.finder_handed_on();
         if !(quit || menu_quit || app.ui.quit || app.quit_confirmed || ctx.input(|i| i.viewport().close_requested())) {
             self.dispatch(app, ctx);
         }
@@ -145,7 +145,7 @@ impl Finder {
     fn receive(&mut self) {
         for request in self.intake.take() {
             if matches!(request, Intake::Quit) {
-                self.quit.store(true, Ordering::Relaxed);
+                self.quit.finder_taken();
             } else if let Some(paths) = open_paths(request) {
                 self.paths.extend(paths);
             }

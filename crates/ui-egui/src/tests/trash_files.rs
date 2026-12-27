@@ -744,6 +744,8 @@ fn a_stalled_trash_quit_has_a_safe_keyboard_default_and_an_explicit_force_choice
     assert_eq!(h.request("ui.clickWidget", json!({"id": "button:quitAnyway"}), T)["ok"], true);
     assert!(h.step_until(T, |h| h.app.quit_waiting_for_trash.is_some()));
     assert!(!h.quit_requested() && !has(&h, "button:quitForce"));
+    // #6901: still quitting while it waits, with no question shown
+    assert!(h.app.quitting());
 
     for force in [false, true] {
         h.time += 60.0;
@@ -763,6 +765,7 @@ fn a_stalled_trash_quit_has_a_safe_keyboard_default_and_an_explicit_force_choice
         assert!(h.step_until(T, |h| h.app.quit_prompt.is_none()));
         if !force {
             assert!(h.app.quit_waiting_for_trash.is_none() && !h.quit_requested());
+            assert!(!h.app.quitting(), "Cancel Quit took it back");
             h.app.run("app.quit", json!({})).unwrap();
             assert!(h.step_until(T, |h| h.app.quit_waiting_for_trash.is_some()));
         }
