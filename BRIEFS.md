@@ -1690,3 +1690,11 @@ Tests: the review's probe (x renamed away and y renamed to x's name), a file tha
 Then a regression pass over what the merge and this commit change.
 Run the tests of apps/lightcraft editors; the engine tests external_edit, edit_copy; ui-egui editor_lookup, edit_in, open_original, watched_start; fmt; clippy -D warnings; the wasm check. Search uses under cfg(windows) and cfg(macos) as RULES.md says.
 Report: as MAINTAINER ROUND 12-27 says, with a line for EACH of the nine threads in threads/6988.md, checked on this head, that a maintainer understands without step names, plus a section "Root cause" and the pull request's text.
+
+## 7012-d10
+Pull request #7012, a SHORT last step, as FIX.md says, with its ROOT CAUSE part: new branch claude/7012-d10 = claude/7012-d9 (5f33148ba07ddaab2a98d002c39a1790e43eb099). See MAINTAINER ROUND 12-27. MERGE main first as its own commit if the pull request conflicts, then ONE small commit. Read claude/report-7012-d9-review: finding 1 is the task; the rest is settled (nothing waits any more).
+1. Finding 1 at its cause: a process id and a host name don't prove who wrote a note (two Flatpak instances both have the same small id); the note's token does. Give the tokens this process makes a random part of its own, fixed for the life of the process, and decide "this process wrote this note" by it alone, everywhere the pid is used for that today. A note with a foreign token names its writer, whatever its id, as on main. Notes of released versions: say what their tokens look like and that they are judged as on main. Can anything of the present matching go with this? If so, remove it.
+2. Turn the test around as the review says, and add the case of two processes with the same id on one host (a hand-written note with a foreign token is enough; a real second process if the test helpers give one cheaply).
+Then a regression pass over this commit: no lock is granted or refused differently from main.
+Run the catalog lib tests; the engine tests lock and library; the CLI test of --library; ui-egui library; fmt; clippy -D warnings; the wasm check.
+Report: as MAINTAINER ROUND 12-27 says (a line for PRRT_kwDOU1ac_M7JQZHx that a maintainer understands without step names), plus a section "Root cause" and the pull request's text.
