@@ -1,0 +1,23 @@
+Reviewed: cd82594064af8c568cb6278dd87733bc0a6a07c1
+Verdict: NOT CLEAN
+
+Review of pull request #6963, the one commit since d10 (9fbf13787 -> cd8259406): crates/ui-egui/src/window_place.rs first_window (below_built) and its test in window_place/tests.rs. Short form, as REVIEW.md "FINISH NOW" asks.
+
+Neighbour list (mine): the only caller is StartPlace::step (window_place.rs:440-442), reached from apps/lightcraft/src/main.rs StartPlace via PrefsWriter::tick; first_launch only, so saved sizes and the maximize-later path are untouched. The change can only add "send nothing" outcomes. Regression pass of the new rule: it differs from d10 only where a side is smaller than min(DEFAULT_SIZE, screen) by more than 1.5 points and the size equals the recorded built size. On Windows and X11 the hidden pass sees eframe's own size (default, or the largest monitor's size), never below that bound, so no change there; 1366 x 768 still gets 1350 x 688 (tables pass). On Wayland a compositor size below the bound now stands: intended (d10 finding 1).
+
+Findings
+1. Test failure: the PR's own new test fails on its head. cargo test -p lightcraft-ui-egui --lib window_place: a_first_window_the_system_sized_is_left_as_it_is panics at tests.rs:767 (assert!(s.done())). Cause is the test, not the code: built is recorded at 0.3, shown at 0.4, and the deciding pass is at 0.4 + PLACE_AFTER_SECONDS = 0.5, but 0.5 - 0.4 = 0.09999999999999998 < 0.1 in f64, so the decision has not been taken. Any CI run of the crate fails. Fix: tests.rs:762, use e.g. [0.3, 0.4, 0.4 + 2.0 * PLACE_AFTER_SECONDS] (or 0.6), like the other tests that start at 0.3. With that change the test passes on the head and FAILS with window_place.rs reverted to 9fbf13787 (panics at tests.rs:765, an InnerSize is sent): the Wayland cases do test the change.
+2. Low, same root cause only half removed (d10 finding 1, second half of its scenario). The fix uses "what the app asked" as the reference only below it. A side ABOVE DEFAULT_SIZE can never be eframe's (eframe only lowers the default), yet it still goes through the observed built-size comparison. Scenario: Wayland, 1920 x 1080 screen, the compositor gives the new window 1920 x 1050 (or 1700 x 1000) in its first configure, before the screen is known; the first pass with a screen records that as "built", and at the decision InnerSize(1600 x 1000) is sent. Probe run on the head (temporary test, not pushed): [1920, 1050] on [1920, 1080] -> [InnerSize([1600 1000])]. Main sends nothing there. (Admittedly d10's proposed fix kept the comparison above the bound; that proposal missed this half.) Fix at window_place.rs:510: also treat `size[i] > DEFAULT_SIZE[i] + SAME_WITHIN` as the system's answer, i.e. `let not_asked = (0..2).any(|i| size[i] + SAME_WITHIN < DEFAULT_SIZE[i].min(screen[i]) || size[i] > DEFAULT_SIZE[i] + SAME_WITHIN);`, and add [1920, 1050] / [1700, 1000] on [1920, 1080] to the Wayland loop in the test. Effect today is small (tiling compositors mostly ignore a size request for a tiled window), so on its own this would be a follow-up; listed here because finding 1 needs a new commit anyway and the line is the same.
+
+Root cause
+The fault in d10 finding 1 is that the size the system's answer is compared with is an observation (the first size seen with a screen), which on Wayland is already the compositor's answer. The new commit replaces it with what the app asked (DEFAULT_SIZE, lowered at most to the screen) for sides below that bound, which removes the cause for that direction and is not a special case for one caller. It leaves the other direction (a side above DEFAULT_SIZE) on the observed reference: finding 2, a one-line extension of the same rule.
+
+New issues: none beyond d10's follow-ups.
+Notes: the comment at window_place.rs:518-519 now says the "fit larger than built" guard is only for a zoomed minimum; it still also covers a pre-screen tile smaller than the room on one side (the [960, 1040] tile test), so the old wording was more accurate.
+
+Checks run (RUST_TEST_THREADS=2, worktree at the head)
+- cargo test -p lightcraft-ui-egui --lib window_place: 27 passed, 1 FAILED (finding 1).
+- Same with the test's last time changed to 0.4 + 2 * PLACE_AFTER_SECONDS: all 28 pass; with window_place.rs reverted to 9fbf13787 that test fails (as it should). Probe for finding 2 fails on the head. Local edits discarded.
+- rustfmt --check on window_place.rs and tests.rs: clean.
+- cargo +stable clippy -p lightcraft-ui-egui --all-targets -- -D warnings, rustc 1.101.0: clean.
+Not run: clippy of the desktop app (lightcraft not touched by this commit), wasm check, cargo xtask ci, full ui-egui suite, any real Wayland session.
