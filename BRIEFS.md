@@ -1430,3 +1430,14 @@ Tests: the review's merge probe; the maintainer's exact cases PRRT_kwDOU1ac_M7JQ
 Give the line count of non-test code against main before and after. Then the regression pass over the whole diff and the "outside reader's pass".
 Run the engine tests mask_effects, in_place, undo, masks; ui-egui masking and color_range; fmt; clippy -D warnings; the wasm check.
 Report: as MAINTAINER ROUND 12-27 says (a line for each of the four threads), plus a section "Root cause".
+
+## 7012-d9
+Pull request #7012, next step, as FIX.md says, with its ROOT CAUSE part: new branch claude/7012-d9 = claude/7012-d8 (6625e1e2746764a7852c704d18f7ad6c0e3a41d7). See MAINTAINER ROUND 12-27. MERGE main first as its own commit if the pull request conflicts, then ONE commit. Read claude/report-7012-d8-review and claude/report-7012-d7-review; threads/7012.md.
+DECISION, instead of a better key: both reviews say that the wait between two steps decides only the WORDS of a refusal (the grant is always the system's own try_lock). Steps d7 and d8 both looked for a key that tells two libraries apart where the system gives no identity, and each key let an unrelated library wait on a stuck disk. A nicer message is not worth a frozen window. So:
+1. Where the identity is unknown, a step waits for nobody, as on main. Remove Order::Path and the resolving of the path. Say what a second opener in the same process may then read in the message, and that no lock is granted or refused differently.
+2. Then ask the same about KNOWN identities: does the wait there do anything but choose words? If not, compare the design without any wait (the list of held locks read once, under its mutex, no condvar, no steps) with the present one: which messages can come out wrong, in which race, how likely for a person? Take the one with less machinery unless a wrong message would mislead someone into losing work; give both line counts and your reason. The maintainer's note PRRT_kwDOU1ac_M7JQZHx (a stuck disk must not hold up another library) is then settled because nothing waits.
+3. Issue #2683's case (this process already holds the library: say so, don't name "another LightCraft") must hold for a known identity, and by the note's token for an unknown one.
+Tests: the review's probe (another folder at A's old path while A's release is stuck) passes; A stuck in each step while B opens and closes, known and unknown; the messages of #2683; half-right versions must fail. Remove tests of what is gone.
+Then the regression pass over the whole diff against main, the "outside reader's pass", and the line count of non-test code against main before and after.
+Run the catalog tests; engine lock and library; ui-egui library; the CLI's lock tests; fmt; clippy -D warnings; the wasm check.
+Report: as MAINTAINER ROUND 12-27 says, plus a section "Root cause" and the pull request's text for this design.
