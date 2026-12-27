@@ -592,3 +592,8 @@ Pull request #6941, next step, as FIX.md says (neighbour list and half-right-fix
 Tests: the neutral DNG beside the raw is reused; a DNG of another picture or with other sensor data isn't; the new colour's own DNG still is.
 Run the convert, dng, import::job and infrared tests of the engine, the web lib tests if touched, fmt, clippy -D warnings, the wasm check.
 Report: the reply line for PRRT_kwDOU1ac_M7JLUOa for the final state (it corrects an earlier reply), one REVIEW line for d6 and d7 together, the PR body sentences, checks run and not run.
+
+## 6963-d6
+Pull request #6963, next step, as FIX.md says (neighbour list and half-right-fix tests included). Exception to the header: new branch claude/6963-d6 = claude/6963-d5 (98b56099c) plus ONE commit (run the tests before the first push so one commit is enough); no merge of main. Report claude/report-6963-d6. Read claude/report-6963-d5r-review and do its finding 1 (on a first launch no side is fitted larger than the size the window was built at; remembered sizes keep main's behaviour) and both nits. Tests over a table of screens: smaller on one side, on both, exactly the default, wider but shorter, taller but narrower, half a point off, larger on both, smaller than the minimum; with zoom.
+Run the window_place tests of ui-egui, fmt, clippy -D warnings, the wasm check.
+Report: one REVIEW line and the PR body sentences for the final state, checks run and not run.
