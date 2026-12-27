@@ -1750,3 +1750,12 @@ Findings 1 and 3 are the third round of one fault: "which part of this mask is m
 Then the regression pass over the whole diff against main, the "outside reader's pass", and the size against main.
 Run the lib tests of develop, pipeline and catalog; engine mask tests; the masks panel's tests in ui-egui; fmt; clippy -D warnings; the wasm check; search the shader for the same rule.
 Report: as MAINTAINER ROUND 12-27 says, with a line for the open thread that a maintainer understands without step names and that does not claim more than is so, plus a section "Root cause" and the pull request's text and title.
+
+## 6963-d9
+Pull request #6963, a SHORT last step, as FIX.md says, with its ROOT CAUSE part: new branch claude/6963-d9 = claude/6963-d8 (8ac3460d67fb06a48b5379011aaf0b5be12ceb1e). See MAINTAINER ROUND 12-27. MERGE main first as its own commit (docs/whats-new.md conflicts), then ONE small commit. Read claude/report-6963-d8-review: finding 1 and the nits are the task; the rest is settled.
+1. Finding 1 at its cause: the room is an estimate, the size the system gave the window is a measurement. On a first launch each side is the smallest of the default, the room and the size the window has: the placement only ever makes a first window smaller. Mind the order with the minimum: a side the system made smaller than the app's minimum (a tile) is not grown by this code either. A command is sent only when a side really shrinks. Look at when the size is seen: a size from before the system placed the window must not be taken for its decision; say what the first steps see on each platform, from code and public documentation.
+2. The nits of the review (What's New about the smallest size among them).
+Tests: the review's cases (1440 x 777 on 1440 x 900, 1470 x 819 on 1470 x 956, 1680 x 913 on 1680 x 1050, a tile 960 x 1040 on 1920 x 1080, and a tile below the minimum) send nothing that grows a side; the existing table stays.
+Then a regression pass over this commit.
+Run ui-egui window_place; the desktop app's tests; fmt; clippy -D warnings; the wasm check.
+Report: as MAINTAINER ROUND 12-27 says (a line for PRRT_kwDOU1ac_M7JQZA9 that a maintainer understands without step names), plus a section "Root cause", and the pull request's text and title.
