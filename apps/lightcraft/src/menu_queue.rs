@@ -48,6 +48,23 @@ impl MenuQueue {
     }
 }
 
+impl MenuQueue {
+    /// The window will run nothing more (it closes on a lost device): read every queued item
+    /// without running it; whether a Quit was among them. Recorded in the [`QuitIntent`] as asked
+    /// for while closing before the menu's count lets it go, so it counts at every moment.
+    pub fn take_quit(&self) -> bool {
+        let mut quit = false;
+        while let Ok(key) = self.rx.try_recv() {
+            if key == QUIT {
+                self.quit.asked_while_closing();
+                self.quit.menu_read();
+                quit = true;
+            }
+        }
+        quit
+    }
+}
+
 /// A queue whose Quits `quit` counts.
 pub fn channel(quit: QuitIntent) -> (MenuSender, MenuQueue) {
     let (tx, rx) = mpsc::channel();
@@ -77,6 +94,30 @@ mod tests {
         assert!(!intent.asked(), "read by the window: counted by what the window carries out, not here");
         assert_eq!(queue.next().as_deref(), Some("photo.rotateRight"));
         assert_eq!(queue.next(), None);
+    }
+
+    /// #6901: a window closing on a lost device reads the queue and runs none of it: a Quit among
+    /// it counts to the end, read in a closing pass or not (chosen after the last pass, found when
+    /// the exit decides). No Quit queued: none counted.
+    #[test]
+    fn a_closing_window_takes_only_the_quit() {
+        let intent = QuitIntent::default();
+        let (sender, queue) = channel(intent.clone());
+        sender.send("photo.rotateLeft".into());
+        assert!(!queue.take_quit(), "no quit queued");
+        assert!(!intent.asked());
+        assert_eq!(queue.next(), None, "read and dropped");
+        sender.send(QUIT.into());
+        sender.send("photo.rotateRight".into());
+        assert!(queue.take_quit());
+        assert_eq!(queue.next(), None, "read and dropped");
+        intent.note_window(false);
+        assert!(intent.asked(), "read in a closing pass: nothing takes it back");
+        // chosen after the last closing pass: the menu's count holds it for the exit
+        let late = QuitIntent::default();
+        let (sender, _queue) = channel(late.clone());
+        sender.send(QUIT.into());
+        assert!(late.asked());
     }
 
     /// #6901: Quit chosen twice and read once still counts; one chosen after the window is gone

@@ -252,7 +252,11 @@ loss while running, also while the painter still draws that first frame. Lost la
 One rule decides what follows, on every platform (`window_gpu::after_loss`): a quit asked for and not
 taken back ends quietly (`quit_intent::QuitIntent`: Quit in either menu, `app.quit` on the control
 channel, Finder, the Dock or a close button; read or not, waiting for an answer in the quit prompt or for
-Trash work, or closing; Cancel takes it back); changes the close could not write to disk start nothing (a new copy would open the library without them), and the message names them;
+Trash work, or closing; Cancel takes it back). The closing window runs nothing more, but what it would
+have read is still heard, by one rule from the pass that finds the loss to the exit
+(`App::note_quit_while_closing`): the Quit key as the person bound it, `app.quit` over the control channel
+or the agent link (answered; any other request is answered with an error and not run), the menu bar's queue,
+Finder, and the close button in the pass that finds the loss. Changes the close could not write to disk start nothing (a new copy would open the library without them), and the message names them;
 a loss within two minutes of a GPU-loss restart starts nothing again, not even the next renderer, and shows
 the message; launch files, held for the library chooser or imported straight away, keep the restart from
 starting until their import has finished; Finder opens the window had taken go to the retry. A

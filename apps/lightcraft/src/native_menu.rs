@@ -607,6 +607,12 @@ impl NativeMenu {
         }
     }
 
+    /// The window closes on a lost device and will run nothing more: what is queued is read and
+    /// not run; whether a Quit was among it ([`MenuQueue::take_quit`], issue #6901).
+    pub fn take_quit(&self) -> bool {
+        self.queue.take_quit()
+    }
+
     /// Tell the egui shortcut handler which shortcuts the menu bar currently owns.
     fn publish_shortcuts(&self, app: &mut LightcraftApp) {
         let installed = self.items.values().filter(|i| i.accel.is_some()).filter_map(|i| i.shortcut.as_deref());

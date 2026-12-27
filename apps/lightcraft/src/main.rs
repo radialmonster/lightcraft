@@ -265,9 +265,10 @@ impl App {
     /// Each pass, before the app's logic (issue #6901): a lost window device closes the window
     /// instead of leaving it blank; `main` then starts again. `false`: closing on a lost device, so
     /// the app's logic is not run (it could hold the window open behind a question nobody can
-    /// see), nor are commands waiting in the menu bar's queue (a Quit there is read where the
-    /// after-loss decision is made). Text being typed is saved first, then the library, by the
-    /// close's own rule; changes it still cannot write are kept from a restart.
+    /// see), nor is any other input: what can carry a quit is read by
+    /// [`Self::note_quit_while_closing`] and the rest is dropped. Text being typed is saved first,
+    /// then the library, by the close's own rule; changes it still cannot write are kept from a
+    /// restart.
     fn watch_window(&mut self, ctx: &egui::Context) -> bool {
         let Some(start) = self.2.as_ref().and_then(|w| w.start.as_ref()) else { return true };
         match start.watch.check(lightcraft_engine::gpu::window_device_lost()) {
@@ -291,15 +292,43 @@ impl App {
                     start.watch.could_not_save(unsaved.message());
                 }
                 // a quit the window was carrying out (asked, waiting for Trash work, closing) is
-                // still the person's: what follows the loss obeys it. So is a close asked for in
-                // this pass (the close button, a quit from the Dock), which the app's logic will
-                // not read now; the closes in the passes after this one are the window's own.
-                let close_asked = ctx.input(|i| i.viewport().close_requested());
-                start.quit.note_window(self.0.quitting() || close_asked);
+                // still the person's: what follows the loss obeys it
+                start.quit.note_window(self.0.quitting());
+                // and so is one this pass brings, which the app's logic and UI will not run now;
+                // the close button counts in this pass only: the closes after it are the window's own
+                let close_button = ctx.input(|i| i.viewport().close_requested());
+                self.note_quit_while_closing(ctx, close_button);
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 false
             }
-            window_gpu::Check::Closing => false,
+            window_gpu::Check::Closing => {
+                self.note_quit_while_closing(ctx, false);
+                false
+            }
+        }
+    }
+
+    /// The one rule for "did the person ask to quit?" once the window closes on a lost device
+    /// (issue #6901), used by the pass that finds the loss, each closing pass after it and the exit
+    /// (`on_exit`), so no way of asking is left out: what the app will not run now is read here and
+    /// nothing else of it is run. The person's key for Quit, and Quit over the control channel or
+    /// the agent link, are read as the app reads them
+    /// ([`LightcraftApp::quit_asked_while_closing`], which answers every request); the close button
+    /// pressed in the pass that finds the loss (`close_button`); and on macOS the menu bar's queue
+    /// and Finder's, taken now. A quit found counts in [`quit_intent::QuitIntent`] to the end, for
+    /// both ways out. What the window was carrying out already is noted by the caller.
+    fn note_quit_while_closing(&mut self, ctx: &egui::Context, close_button: bool) {
+        let asked = self.0.quit_asked_while_closing(ctx) || close_button;
+        #[cfg(target_os = "macos")]
+        let asked = {
+            // (a quit Finder sent counts in the record once taken; its opens wait for the retry)
+            if let Some(window) = self.2.as_mut() {
+                window.finder.receive();
+            }
+            self.4.as_ref().is_some_and(native_menu::NativeMenu::take_quit) || asked
+        };
+        if asked && let Some(start) = self.2.as_ref().and_then(|w| w.start.as_ref()) {
+            start.quit.asked_while_closing();
         }
     }
 
@@ -471,7 +500,13 @@ impl eframe::App for App {
     }
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         if let Some(window) = &self.2 {
-            self.0.drain_ui_completions(&window.ctx);
+            let ctx = window.ctx.clone();
+            self.0.drain_ui_completions(&ctx);
+            // closing on a lost device: a quit asked for since the last closing pass counts too,
+            // before either way out decides (`start_again_after_loss`, `main`)
+            if self.closing_on_loss() {
+                self.note_quit_while_closing(&ctx, false);
+            }
         }
         self.0.finish_background_file_work_at_exit();
         self.save_settings_at_exit();

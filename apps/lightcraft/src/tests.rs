@@ -2059,6 +2059,104 @@ fn launch_files_keep_the_restart_guard_through_their_import() {
     assert!(!launch_files_held(&app, true));
 }
 
+/// #6901: once the window closes on a lost device it runs nothing, and every way of asking to
+/// quit that it would have read goes through one rule (`App::note_quit_while_closing`): in the pass
+/// that finds the loss, in a closing pass after it, and as the window exits, before either way out
+/// decides. The person's key for Quit; Quit over the control channel, which is answered (any other
+/// request is answered and not run); the close button, pressed in the pass that finds the loss.
+/// Asked nowhere, LightCraft starts again; so it does after a closing pass whose close is the
+/// window's own.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn every_quit_asked_while_the_window_closes_on_a_loss_is_obeyed() {
+    use serde_json::json;
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum Source {
+        None,
+        Key,
+        Control,
+        CloseButton,
+    }
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum When {
+        LossPass,
+        ClosingPass,
+        Exit,
+    }
+    let cases = [
+        (Source::None, When::LossPass, false),
+        (Source::Key, When::LossPass, true),
+        (Source::Key, When::ClosingPass, true),
+        (Source::Control, When::LossPass, true),
+        (Source::Control, When::ClosingPass, true),
+        (Source::Control, When::Exit, true),
+        (Source::CloseButton, When::LossPass, true),
+        // the window's own close sets the same flag in the passes after the loss
+        (Source::CloseButton, When::ClosingPass, false),
+    ];
+    for (source, when, quit) in cases {
+        let case = format!("{source:?} in the {when:?}");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let inner = LightcraftApp::new(Session::new(), Services::default()).with_control(rx);
+        let ctx = egui::Context::default();
+        let watch = window_gpu::WindowWatch::default();
+        let intent = quit_intent::QuitIntent::default();
+        let files = std::sync::Arc::new(window_gpu::Files::new(None));
+        let start =
+            WindowStart { watch: watch.clone(), files, renderer: lightcraft_engine::gpu::backend::WindowRenderer::Glow, quit: intent.clone() };
+        let mut app =
+            App(inner, PrefsWriter::default(), Some(HostWindow { ctx: ctx.clone(), textures: None, start: Some(start) }), NightlyExit::none());
+        let view = app.0.ui.view;
+        // what the pass brings: the source's input when it is the pass's, and a request that is no quit
+        let input = |at: When| {
+            let mut input = egui::RawInput::default();
+            if at == when && source == Source::Key {
+                let m = egui::Modifiers::COMMAND;
+                input.events.push(egui::Event::Key {
+                    key: egui::Key::Q,
+                    physical_key: Some(egui::Key::Q),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: m,
+                });
+            }
+            if at == when && source == Source::CloseButton || at == When::ClosingPass {
+                // (after the loss pass the window's own Close is in every pass)
+                input.viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
+            }
+            input
+        };
+        let send = |at: When, method: &str| {
+            let (req, reply) = lightcraft_ui_egui::control::ControlRequest::new(method, json!({"command": "view.gridToggle"}));
+            if at == when && source == Source::Control || method != "app.quit" {
+                tx.send(req).unwrap();
+            }
+            reply
+        };
+        let other = send(When::LossPass, "engine.execute");
+        let asked = send(When::LossPass, "app.quit");
+        watch.record_loss(eframe::wgpu::DeviceLostReason::Unknown, "driver reset");
+        let mut runs = true;
+        ctx.run_ui(input(When::LossPass), |ui| runs = app.watch_window(ui.ctx())).drop_without_applying_deltas();
+        assert!(!runs, "{case}: closing on the loss");
+        let other_reply = other.try_recv().expect("answered in the pass");
+        assert_eq!(other_reply["ok"], false, "{case}: not run, and told why: {other_reply}");
+        let asked = if when == When::ClosingPass { send(When::ClosingPass, "app.quit") } else { asked };
+        let mut runs = true;
+        ctx.run_ui(input(When::ClosingPass), |ui| runs = app.watch_window(ui.ctx())).drop_without_applying_deltas();
+        assert!(!runs, "{case}: still closing");
+        let asked = if when == When::Exit { send(When::Exit, "app.quit") } else { asked };
+        eframe::App::on_exit(&mut app, None);
+        // what both ways out decide
+        let after = window_gpu::after_loss(window_gpu::Loss { quit: intent.asked(), unsaved: watch.unsaved().is_some(), ..Default::default() });
+        assert_eq!((after.quiet, after.restart), (quit, !quit), "{case}");
+        if source == Source::Control {
+            assert_eq!(asked.try_recv().map(|r| r["ok"].clone()), Ok(json!(true)), "{case}: answered");
+        }
+        assert_eq!(app.0.ui.view, view, "{case}: nothing else was run");
+    }
+}
+
 /// #6901: a window lost while it carries out a quit ends quietly, as the person asked: a quit
 /// asked for through the control channel and not run yet, one waiting for their answer in the quit
 /// prompt, one whose close is under way, and the close button pressed just before the pass that

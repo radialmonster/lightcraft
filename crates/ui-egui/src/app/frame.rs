@@ -661,6 +661,15 @@ impl LightcraftApp {
         self.ui.quit || self.quit_closing || self.quit_prompt.is_some() || self.quit_waiting_for_trash.is_some()
     }
 
+    /// Close the window to carry out a quit (Quit LightCraft from the window, its key, or `app.quit`
+    /// over the control channel): from here on the app is quitting until the close is answered
+    /// ([`panels::notices::may_close`]), so a host that loses the window before the next pass
+    /// still knows it ([`Self::quitting`], issue #6901).
+    pub(crate) fn close_to_quit(&mut self, ctx: &egui::Context) {
+        self.quit_closing = true;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+
     /// [`Self::save_unfinished_edits`] where no frame is at hand: before a library closes (Open
     /// Library, New Library), whose photos the text was typed for.
     pub(crate) fn save_edits_before_library_closes(&mut self) -> Result<(), String> {
@@ -768,9 +777,7 @@ impl LightcraftApp {
         // what the panels below read to refuse a right-click's menu while photos are carried
         widgets::set_carrying(&ctx, self.ui.dragging_photos.is_some() && ctx.input(|i| i.pointer.primary_down()));
         if std::mem::take(&mut self.ui.quit) {
-            // still quitting until the close is answered (`may_close`)
-            self.quit_closing = true;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            self.close_to_quit(&ctx);
         }
         self.library_changed(&ctx);
         // (a tool panel opened some other way still remembers the panel it took the place of)

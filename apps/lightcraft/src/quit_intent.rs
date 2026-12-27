@@ -6,7 +6,8 @@
 //! it is asked for until the person takes it back (Cancel in the quit prompt): chosen in the menu
 //! bar and not read yet, taken from Finder and not handed on yet, and from then on whatever the
 //! window is carrying out ([`lightcraft_ui_egui::LightcraftApp::quitting`]: the quit prompt, the
-//! wait for Trash work, the close).
+//! wait for Trash work, the close), and what was asked for while the window closed on a lost device
+//! (`App::note_quit_while_closing`, the one rule for those passes).
 
 use std::sync::Arc;
 #[cfg(any(target_os = "macos", test))]
@@ -28,6 +29,9 @@ struct Asked {
     finder: AtomicBool,
     /// The window is carrying out a quit, as of its last pass or the loss.
     window: AtomicBool,
+    /// A quit asked for while the window closed on a lost device, which the window will never
+    /// carry out (`App::note_quit_while_closing`): nothing can take it back.
+    closing: AtomicBool,
 }
 
 impl QuitIntent {
@@ -37,7 +41,12 @@ impl QuitIntent {
         if self.0.menu.load(Ordering::SeqCst) > 0 || self.0.finder.load(Ordering::SeqCst) {
             return true;
         }
-        self.0.window.load(Ordering::SeqCst)
+        self.0.window.load(Ordering::SeqCst) || self.0.closing.load(Ordering::SeqCst)
+    }
+
+    /// A quit was asked for while the window closed on a lost device: it counts to the end.
+    pub fn asked_while_closing(&self) {
+        self.0.closing.store(true, Ordering::SeqCst);
     }
 
     /// What the window is carrying out now ([`lightcraft_ui_egui::LightcraftApp::quitting`]),

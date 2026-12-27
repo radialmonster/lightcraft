@@ -373,3 +373,81 @@ fn quitting_waits_for_what_the_log_thread_has_not_written_yet() {
     assert!(!closes || saved == Some(lightcraft_catalog::Flag::Reject), "closed with the flag in no file: {saved:?}");
     assert!(closes, "the closing snapshot saved it, so the window may close: {:?} {saved:?}", prompt);
 }
+
+/// A key pressed in a pass, as the window's input gives it.
+fn key_press(key: egui::Key, modifiers: egui::Modifiers) -> egui::RawInput {
+    egui::RawInput { events: vec![egui::Event::Key { key, physical_key: Some(key), pressed: true, repeat: false, modifiers }], ..Default::default() }
+}
+
+/// #6901: a window closing on a lost GPU device runs nothing, but a quit asked for in its passes
+/// is read by the app's own rules: the person's key for Quit (as bound now, not a key the native
+/// menu bar takes) and Quit over the control channel, as a method or as the command. Every request
+/// is answered; nothing else is run. No quit asked: none found.
+#[test]
+fn a_closing_window_reads_only_a_quit() {
+    use egui::{Key, Modifiers};
+    // (case, keymap entry for Quit, keys owned by the native menu, input, control request, quit)
+    type Case = (&'static str, Option<&'static str>, bool, fn() -> egui::RawInput, Option<(&'static str, serde_json::Value)>, bool);
+    let cases: Vec<Case> = vec![
+        ("nothing", None, false, egui::RawInput::default, None, false),
+        ("Quit's key", None, false, || key_press(Key::Q, Modifiers::COMMAND), None, true),
+        ("another key", None, false, || key_press(Key::G, Modifiers::NONE), None, false),
+        ("Quit's key, rebound away", Some("Cmd+Shift+E"), false, || key_press(Key::Q, Modifiers::COMMAND), None, false),
+        ("the key Quit was rebound to", Some("Cmd+Shift+E"), false, || key_press(Key::E, Modifiers::COMMAND | Modifiers::SHIFT), None, true),
+        ("Quit's key, the native menu's", None, true, || key_press(Key::Q, Modifiers::COMMAND), None, false),
+        ("control app.quit", None, false, egui::RawInput::default, Some(("app.quit", json!({}))), true),
+        ("control command", None, false, egui::RawInput::default, Some(("engine.execute", json!({"command": "app.quit"}))), true),
+        ("control menu item", None, false, egui::RawInput::default, Some(("ui.menu.invoke", json!({"id": "app.quit"}))), true),
+        ("control other", None, false, egui::RawInput::default, Some(("engine.execute", json!({"command": "view.gridToggle"}))), false),
+    ];
+    for (case, binding, native, input, request, quit) in cases {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut app = LightcraftApp::new(lightcraft_engine::Session::new(), Services::default()).with_control(rx);
+        app.ui.view = crate::state::ViewMode::Detail;
+        if let Some(binding) = binding {
+            app.ui.settings.keymap.insert("app.quit".into(), binding.into());
+        }
+        if native {
+            app.native_shortcuts.insert("Cmd+Q".into());
+        }
+        let reply = request.map(|(method, params)| {
+            let (req, reply) = crate::control::ControlRequest::new(method, params);
+            tx.send(req).unwrap();
+            reply
+        });
+        let ctx = egui::Context::default();
+        let mut found = false;
+        ctx.run_ui(input(), |ui| found = app.quit_asked_while_closing(ui.ctx())).drop_without_applying_deltas();
+        assert_eq!(found, quit, "{case}");
+        if let Some(reply) = reply {
+            let reply = reply.try_recv().unwrap_or_else(|_| panic!("{case}: answered in the pass"));
+            assert_eq!(reply["ok"], quit, "{case}: {reply}");
+        }
+        assert_eq!(app.ui.view, crate::state::ViewMode::Detail, "{case}: nothing else is run");
+        assert!(!app.ui.quit && !app.quitting(), "{case}: the window carries out nothing; the host records it");
+        // read once: the next pass brings nothing new
+        let mut again = true;
+        ctx.run_ui(egui::RawInput::default(), |ui| again = app.quit_asked_while_closing(ui.ctx())).drop_without_applying_deltas();
+        assert!(!again, "{case}: taken");
+    }
+}
+
+/// #6901: Quit over the control channel is under way from the pass that runs it, as Quit from the
+/// window is: a host that loses the window before the close is answered still sees it.
+#[test]
+fn a_control_quit_is_under_way_from_the_pass_that_runs_it() {
+    for method in ["app.quit", "engine.execute"] {
+        let mut h = Headless::new(LightcraftApp::new(lightcraft_engine::Session::new(), Services::default()), [1200.0, 800.0], 1.0);
+        h.step();
+        let reply = h.send(method, json!({"command": "app.quit"})).unwrap();
+        // one pass of the window's own (the host has not answered the close)
+        let ctx = h.view.ctx.clone();
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            h.app.logic(ui.ctx());
+            h.app.ui(ui);
+        })
+        .drop_without_applying_deltas();
+        assert_eq!(reply.try_recv().unwrap()["ok"], true, "{method}");
+        assert!(h.app.quitting(), "{method}: run, the close not answered yet");
+    }
+}

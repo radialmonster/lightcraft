@@ -142,7 +142,8 @@ impl Finder {
         quit
     }
 
-    fn receive(&mut self) {
+    /// Take what Finder sent: opens wait to be handed on, a quit counts in the host's record.
+    pub(super) fn receive(&mut self) {
         for request in self.intake.take() {
             if matches!(request, Intake::Quit) {
                 self.quit.finder_taken();
@@ -296,6 +297,30 @@ mod tests {
         let late = std::env::temp_dir().join("lightcraft-finder-late.dng");
         sender.open(vec![late.clone()]);
         assert_eq!(finder.retry_requests(), (vec![late.to_string_lossy().into_owned()], true));
+    }
+
+    /// #6901: a window closing on a lost device takes what Finder sent without handing anything
+    /// on: a quit counts in the host's record from then on (a pass that finds the loss or a
+    /// closing pass), one sent after the last pass is found when the exit decides, opens wait for
+    /// the retry. Nothing sent: no quit.
+    #[test]
+    fn a_closing_window_takes_finder_quits_and_keeps_opens() {
+        let open = std::env::temp_dir().join("lightcraft-finder-closing.dng");
+        let path = open.to_string_lossy().into_owned();
+        for (case, quit, taken_in_a_pass) in [("nothing", false, true), ("in a pass", true, true), ("before the exit", true, false)] {
+            let (mut finder, sender) = Finder::new();
+            let record = finder.quit.clone();
+            sender.open(vec![open.clone()]);
+            if quit {
+                sender.quit();
+            }
+            if taken_in_a_pass {
+                finder.receive();
+                assert!(finder.intake.take().is_empty(), "{case}: taken");
+                assert_eq!(record.asked(), quit, "{case}: in the record");
+            }
+            assert_eq!(finder.retry_requests(), (vec![path.clone()], quit), "{case}");
+        }
     }
 
     /// #6901: opens the window took from the intake but had not handed to the app yet (being
