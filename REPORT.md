@@ -26,7 +26,7 @@ Branch claude/6933-d2. Base d6020c74d7770e277a5e4503884cc99e5f06379f (the PR hea
 - `create_marker`: changed to write the header before the rename.
 - `report` (watchdog) and `reach`: both write through `write_marker`. Covered.
 - `window-init.marker` (window_gpu.rs:159, `arm`): has the same in-place rewrite (set_len(0), then write). It is on main and not part of this PR, so it is listed as a follow-up.
-- GPU crash and lost markers (gpu_crash.rs): on main, not in this PR's diff. Follow-up below if they rewrite in place.
+- GPU lost marker (gpu_crash.rs:80, `record_gpu_lost`): on main, not in this PR's diff; `fs::write` empties and rewrites it. Follow-up.
 - Not affected: CLI, MCP, control channel and web. The journal exists only in the desktop app binary. Undo, sync and presets don't touch it.
 
 ## Tests (apps/lightcraft, startup_stages)
@@ -75,4 +75,5 @@ Tests cover a start that died, two copies at once, the same process id on two co
 
 ## Follow-ups
 - window_gpu.rs:159 `WindowGpu::arm` rewrites `window-init.marker` in place (set_len(0), then write and sync). A kill or driver crash between the two leaves it empty, so the next start doesn't know which renderer failed and doesn't fall back. This is the same class of fault, but on main and outside this PR.
+- gpu_crash.rs:80 `record_gpu_lost` writes its marker with `fs::write`, which empties the file before writing. A kill between the two leaves an empty marker and the reason is lost. Same class, on main.
 - The two commits on claude/6933-d2 should be squashed into one.
