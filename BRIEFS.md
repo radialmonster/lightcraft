@@ -1552,3 +1552,16 @@ Tests: the review's two scenarios; a foreign file at the name is still never tou
 Then a regression pass over what the merge and this commit change.
 Run the engine tests smart, previews; the catalog's safe_file tests; ui-egui settings for the folder; fmt; clippy -D warnings; the wasm check.
 Report: as MAINTAINER ROUND 12-27 says (a line for PRRT_kwDOU1ac_M7JQY_G that a maintainer understands without step names), plus a section "Root cause" and the pull request's text.
+
+## 5593-d7
+Pull request #5593, next step, as FIX.md says, with its ROOT CAUSE part: new branch claude/5593-d7 = claude/5593-d6 (047dfe2fdca3de7255af836434728a751270c633). See MAINTAINER ROUND 12-27. MERGE main first as its own commit (the pull request conflicts), then ONE commit. Read claude/report-5593-d6-review: its three findings and nits are the task. The design (one rule in import/held.rs, no staleContent, no loop) is settled.
+1. Finding 1: DECISION: drop the "gone" half. Only a file that was READ and holds other bytes stops a match. A file that is gone, unreadable or offline counts as on main: import never makes a second record for a missing photo, and Find Missing keeps working. Test it with the review's rename scenario (rename outside, import the folder, Find Missing relinks with the rating kept), a file moved to a sibling folder, one deleted on purpose, an empty mount point: all as on main. What Edit In itself needs for its own trashed copy without a file stays in Edit In.
+2. Finding 2: every match by content goes through the rule, the browsed file's too (promote_browsed); preview and import give the same answer. List every reader of the content index and show that each asks.
+3. Finding 3, the cost: a whole library must not be read for a card imported before. Try first a stat instead of a read: a file whose modification time isn't later than the moment the library last took its content (import, reload; see what the photo's record already stores, without a new catalog field) is unchanged and counts without being read. Only a file changed later is read, once per session. Say what that misses (a file replaced by one with an older time: as on main), and how it behaves with a clock that differs on a network drive, whole-second and two-second file times, and records of released versions. If the record holds no such time, say so and use the review's minimum: cancel is looked at between reads, unread ones count as the library's, and the reads show in the progress.
+   Nothing of this on the window's thread (nit: commit's rare read).
+4. The other nits.
+Give the reads and stats for: a card of 2,000 imported before, after a restart; the same again; one Edit In.
+Tests: the review's probes; cancel in the middle; half-right versions must fail.
+Then the regression pass over the whole diff against main, where an ordinary import must not differ except for a file whose twin was saved over, and the "outside reader's pass". Say what whoever lands second of this and our #1425 (base hashes and ranks) must keep.
+Run the engine tests import, sync, missing, external_edit, trash, convert; ui-egui dialogs::import and the Edit In toast; mcp; fmt; clippy -D warnings; the wasm check.
+Report: as MAINTAINER ROUND 12-27 says (a line for PRRT_kwDOU1ac_M7JQY_E), plus a section "Root cause" and the pull request's text.
