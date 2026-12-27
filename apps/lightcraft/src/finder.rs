@@ -422,7 +422,7 @@ mod tests {
                         finder.update(&mut app, &ctx, false);
                         finish_probe(&mut finder, &mut app);
                         finder.update(&mut app, &ctx, false);
-                        assert_eq!(app.waiting_import.files, [path.clone()], "{case}: handed to the app");
+                        assert_eq!(app.waiting_import.files, std::slice::from_ref(&path), "{case}: handed to the app");
                     }
                     State::HeldAtLaunch => launch_files = finder.launch(&ctx, Vec::new(), Vec::new(), Vec::new()).0,
                 }
