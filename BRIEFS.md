@@ -872,3 +872,14 @@ Pull request #5558, last step, as FIX.md says. Exception to the header: new bran
 Then the regression pass and the "outside reader's pass" of REVIEW.md over the whole final diff.
 Run the engine tests restore, legacy, dng, camera_preview, smart; fmt; clippy -D warnings; the wasm check.
 Report: the reply for PRRT_kwDOU1ac_M7JK9GD (the d8 one if still exactly true), one REVIEW line for d6 to d9, the PR body sentences, checks run and not run.
+
+## 6988-d7
+Pull request #6988, next step, as FIX.md says. Exception to the header: new branch claude/6988-d7 = claude/6988-d6 (a919b80f8) plus ONE commit; no merge of main. Report claude/report-6988-d7. Read claude/report-6988-d6-review (two findings, two nits) and threads/6988.md (five open threads).
+Rule to settle it at the root: an Edit In or Open Original asked for before a lookup works on what was asked for, and leaves what the user did meanwhile alone.
+1. Finding 1: an Edit In with pinned or named photos goes ahead when the active photo is gone or nothing is selected at resume, as long as a named photo is there. Prefer explicit_targets on photo.editExternal as the develop commands have; then check every caller of that command (menu, shortcut, context menu, control channel, CLI, MCP, headless) for what changes: with no ids and no selection it must still be refused with the same text, and menu items stay disabled as on main. Say what changes for a control caller naming ids with nothing selected (main refuses; doing it is right).
+2. Finding 2: the copies become the selection only when the selection and active photo are still those at the time it was asked for; else the user's present selection and active photo stay. The message still says the copies were made. Also where the start watch ends later. Undo/redo of the command unchanged.
+3. Nits: an original named by id that left the library during the lookup is listed in skipped as "no such photo" as on main; the removal test goes through the real remove command and undo of an import.
+Tests that fail without each fix: selection cleared, changed, active photo removed during the lookup, for Edit In and Open Original; ids given or not.
+Then the regression pass over the whole diff and the "outside reader's pass" of REVIEW.md.
+Run the editors tests, ui-egui filters external, edit_in, open_original, watched_start, editor_lookup, the engine's edit_external tests, fmt, clippy -D warnings (known drop_non_drop excepted), the wasm check.
+Report: a reply line for EVERY open thread of threads/6988.md, by its PRRT id at the start of the line, one REVIEW line for all commits since the head those threads were written on, the PR body sentences for the final state, checks run and not run.
