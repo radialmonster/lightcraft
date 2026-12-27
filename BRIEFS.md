@@ -1490,3 +1490,13 @@ Say what this gives for: 1024x768, 1280x720, 1280x1024, 1366x768, 1440x900, 1600
 Then the regression pass over the whole diff against main, the "outside reader's pass", and the line count of non-test code against main.
 Run ui-egui window_place; the desktop app's tests; fmt; clippy -D warnings; the wasm check.
 Report: as MAINTAINER ROUND 12-27 says (a line for PRRT_kwDOU1ac_M7JQZA9), plus a section "Root cause", What's New and the pull request's text for this rule.
+
+## 5582-d7
+Pull request #5582, next step, as FIX.md says, with its ROOT CAUSE part: new branch claude/5582-d7 = claude/5582-d6 (782e0095d8182c167b59a39680ff0c1fba61237f) plus ONE commit. See MAINTAINER ROUND 12-27. No merge of main unless the pull request conflicts now. Read claude/report-5582-d6-review: findings 1 and 2 are the task (its probe texts are there); the line rule of d6 is settled, don't touch it.
+The cause: `continue` finds "my previous preview" by comparing the masks of the whole photo, so it takes back whatever stroke came last, also another sender's, and gives up when anything else changed. The preview must be known by WHO made it and WHAT it touched: the gesture (the interaction the panel opens; or what the first send returns, if that is simpler for an agent), the mask, and that mask before and after. `continue` then restores only that mask, only when it is still as the preview left it, and never writes another. A plain stroke by another sender leaves the record alone. A mask the preview MADE is removed again, if nothing else was added to it.
+Say for each: another sender on the same mask between two previews (nothing of theirs may go; what becomes of the preview?), on another mask; an AI result landing on this or another mask; mask.select, an undo, a photo switch between sends; two agents that both send continue; a client that sends continue without ever having begun (main: replaces the last stroke of the brush; keep what a released client gets, or say why not); a gesture that ends without a release.
+Look for the simplest form of this; if one record per gesture needs more than about 60 lines, say why.
+Tests: the review's two probes, the Alt cases of d6, the list above; half-right versions must fail.
+Then the regression pass over what this commit changes, and the "outside reader's pass" over the whole diff.
+Run the engine tests mask, brush, stroke, undo; ui-egui masking and brush; mcp; fmt; clippy -D warnings; the wasm check.
+Report: as MAINTAINER ROUND 12-27 says (a line for PRRT_kwDOU1ac_M7JQY8X), plus a section "Root cause" and the pull request's text.
