@@ -12,3 +12,5 @@
 
 ## Code for other systems (added 12-27, after a Windows build failed on GitHub)
 Your machine compiles Linux only. When you change a function's parameters, a type, a field or an enum, search the WHOLE repository for its uses with plain text search, code and tests under `cfg(windows)`, `cfg(target_os = "macos")` and `cfg(target_arch = "wasm32")` included, and read each one against the new form. A fix lane lists these places in its report; a review lane searches by itself and does not take the list over.
+
+Toolchain: GitHub's lint runs on the newest stable Rust and refuses what your image's older one accepts (a pull request failed on the deprecated `fetch_update`; the new name is `try_update`). Before the last clippy run do `rustup update stable` when it works and run clippy -D warnings --all-targets with it for every crate touched, the desktop app included; say in the report which version ran. Don't change the repository's `rust-version` (1.95).
