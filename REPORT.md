@@ -42,8 +42,7 @@ REGRESSION PASS (new commits vs d8 head and vs main)
 - Save over Look of another profile, or resolved profile: replaced whole, as main.
 - Writers: UUID with & < > " now well-formed and stable; ordinary UUIDs/names byte-identical to d8.
 
-NEW ISSUES (non-blocking, not from this round)
-- The author's follow-ups 1-5 stand; none is in code these commits make worse than main.
+NEW ISSUES (non-blocking, not from this round): none new; the author's follow-ups 1-5 stand, none made worse than main by these commits.
 
 NOTES
 - A read that adds the file's UUID yields a Full develop patch until the next save writes it into lc:settings;
