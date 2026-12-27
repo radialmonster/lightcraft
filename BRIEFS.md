@@ -863,3 +863,12 @@ Pull request #6942, last step, as FIX.md says. Exception to the header: new bran
 Then the "outside reader's pass" of REVIEW.md over the whole final diff; list what you checked.
 Run the engine's memory, files and merge tests, raw and codecs lib tests (codecs with heif), fmt, clippy -D warnings, the wasm check.
 Report: a reply line for EVERY open thread of threads/6942.md, by its PRRT id at the start of the line, one REVIEW line for all commits since the head those threads were written on, the full PR body draft (take report-6942-d7's, checked against the final state), checks run and not run.
+
+## 5558-d9
+Pull request #5558, last step, as FIX.md says. Exception to the header: new branch claude/5558-d9 = claude/5558-d8 (9f65cd4d3) plus ONE commit; no merge of main. Report claude/report-5558-d9. Read claude/report-5558-d8-review (the code passed every probe; one finding, about a test).
+1. Finding 1: in the_white_balance_colour_list_holds_every_field_dng_colour_derives_from_it, give every field that is NOT on the list another value in `theirs` (analog balance, calibration matrices, white xy, look table, gain table map, kelvin presets, balanced_with, wb_estimated, baseline sharpness, illuminant ...) and assert ours stays, with the test itself destructuring so that a new field must be handled. Show it fails when any one of them is moved to the taken side (try each in turn). Add a restore refusal for an added AnalogBalance and an added CameraCalibration on an older ERF and MEF copy.
+2. Nit: decode the stored DNG only after the first reference is written, so the peak memory is main's.
+3. No other code changes.
+Then the regression pass and the "outside reader's pass" of REVIEW.md over the whole final diff.
+Run the engine tests restore, legacy, dng, camera_preview, smart; fmt; clippy -D warnings; the wasm check.
+Report: the reply for PRRT_kwDOU1ac_M7JK9GD (the d8 one if still exactly true), one REVIEW line for d6 to d9, the PR body sentences, checks run and not run.
