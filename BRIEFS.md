@@ -1052,3 +1052,22 @@ Run the engine tests look_profiles, lut_profiles, dcp_profiles, profile_refs, pr
 ## 7025-d2
 Pull request #7025 (git fetch upstream pull/7025/head, 204d2c3a0). See MAINTAINER ROUND 12-27. MERGE main (conflict in media/source.rs; render cache takes the next free number). Second note: the pupil detector still scores dark signed raw noise as red. The cause is that a red score is computed from samples at the noise level, by the detector and by the correction separately: give both one rule for "bright enough to judge its colour". Check it on synthetic linear raw patches: real pupil alone, noise alone, both, a very dark pupil, a scaled exposure. If the detector's result changes for eyes main finds correctly, say so with numbers. If this does close #5638, the body says "Fixes #5638", else "Part of #5638" and what is left.
 Run the pipeline and engine tests red eye, the shader equivalence tests that run here, fmt, clippy -D warnings, wasm.
+
+## 7015-d7
+Pull request #7015: new branch claude/7015-d7 = claude/7015-d6 (38b8fd7a3) plus ONE commit. See MAINTAINER ROUND 12-27. No merge of main. Read claude/report-7015-d6-review: finding R1 of its "Root cause" section. The maintainer's two notes were written on an older head: check them on d6 first.
+The cause to remove: when a window is lost, "did the person ask to quit?" is put together from separate sources by hand (close button, native menu, Finder), so each source not on the list is dropped. Give it one place: everything that can carry a quit in the pass that finds the loss and in the closing passes (keys by the person's own binding, native menu queue, close button, Finder, control channel and MCP) goes through one rule, and nothing else of that input is run. Prefer reusing the app's own way of reading input over a second reader. A control request gets an answer.
+Also from the notes: the panic path before the next pass, and a loss from another thread while the first frame's UI is still being built.
+Tests: a table over each source x (loss pass, closing pass, before the exit decision) and the control: no quit asked, the app starts again.
+Run the desktop app's tests, the ui-egui quit and close tests, gpu tests that run here, fmt, clippy -D warnings for Linux and the macOS check, wasm.
+
+## 7001-d1
+Pull request #7001 (git fetch upstream pull/7001/head, fd659d458). See MAINTAINER ROUND 12-27. MERGE main (it conflicts; the checks have not run on it). The note asks for a test through the desktop HTTP or MCP transport: the deferred reply reaches the caller, and what a timeout gives. Use the way other deferred commands are tested; if there is none, add the smallest one. If the test finds that the reply is lost or late, fix that at its cause.
+Run the ui-egui control, headless and export tests, the mcp tests, fmt, clippy -D warnings, layers, parity, wasm.
+
+## 5563-d1
+Pull request #5563 (git fetch upstream pull/5563/head, b7e873942). See MAINTAINER ROUND 12-27. MERGE main: keep the shipped process versions 32 to 37 (and any later on main) with their behaviour and tests, and make V40 the latest process; the fallback tests and documents cover only numbers still unassigned. If main has meanwhile used 40, take the next free number and say so. Check every place that says "latest process", "at least", or lists versions (CPU, shaders, presets, sidecars, web, docs), and that a photo of each old process renders the same bytes as on main.
+Run the develop, pipeline and engine tests of process versions, the shader equivalence tests (say plainly whether an adapter, also a software one, ran them), fmt, clippy -D warnings, layers, parity, wasm.
+
+## 6979-d1
+Pull request #6979 (git fetch upstream pull/6979/head, 59b5a57d9). See MAINTAINER ROUND 12-27. MERGE main (docs/whats-new.md conflicts). The Linux shard failed in a Missing Photos refresh test: find out whether this branch can cause it (run that test alone, in its group and repeated under load, on the merge and on main) and say what the cause is, with evidence. If it is main's own flaky test, do not change it here; describe the cause for an issue of its own.
+Run the catalogue import and crop tests, the Missing Photos tests, fmt, clippy -D warnings.
