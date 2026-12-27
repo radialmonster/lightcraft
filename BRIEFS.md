@@ -788,3 +788,11 @@ Pull request #7029, next step, as FIX.md says (neighbour list and half-right-fix
 Then the regression pass over the whole diff and the "outside reader's pass" of REVIEW.md over your own final diff; list what you checked.
 Run the engine's negative, paste, auto_wb and journal tests (also with --features sam), the ui-egui negative tests, fmt, clippy -D warnings, the wasm check.
 Report: ALL corrected reply lines in final wording (JGjMn, JHxlR, JGjMl and any other whose posted text is not true now), one REVIEW line for the commits since b7c4b73, a full PR body draft, checks run and not run.
+
+## 5582-d5
+Pull request #5582, next step, as FIX.md says. Exception to the header: new branch claude/5582-d5 = claude/5582-d4 (98a649dc6, which merges main) plus ONE commit; do not merge main again. Report claude/report-5582-d5. Read claude/report-5582-d4-review (finding 1, two nits) and claude/report-5582-d4.
+1. Main's rule: a new catalog format has a fixture. Write format 36's as main's test files say (fixture_ops arm with a mask holding inverted_prefixes, an accumulating stroke with a joins_previous piece and a from_stroke brush; the fixture arm; the two files written once by the ignored writer), WITHOUT_FIXTURE back to 10..=35, the module docs back to 10 to 35. The fixture holds made-up data only.
+2. The nits: the misplaced doc comment; same_shapes destructures.
+3. Half-right runs: a renamed or dropped field (inverted_prefixes, accumulate, joins_previous) must make the fixture test fail; say what each gave.
+Run the catalog and develop lib tests, the engine's persist, mask and preset tests, cargo check --workspace --all-targets, fmt, clippy -D warnings on the crates touched, the wasm check.
+Report: one REVIEW line for d4 and d5, the PR body sentences of report-5582-d4 checked against the final state, checks run and not run. Be quick: a maintainer waits for this head.
