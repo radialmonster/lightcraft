@@ -126,7 +126,8 @@ impl Component for HostTarget {
         // egui's drag_stopped is only set while the press is still down, so the pass of the release is read from the
         // press itself (as mask_controls' HitOutput does)
         let drag_ended = matches!(cx.press().phase, PressPhase::Release { click: false, .. } | PressPhase::Cancel { .. });
-        HostOutput { response: cx.response.clone(), clicks, by_key, drag_ended, arrows: self.taken }
+        let context = cx.context_requested();
+        HostOutput { response: cx.response.clone(), clicks, by_key, drag_ended, arrows: self.taken, context }
     }
 }
 
@@ -138,6 +139,7 @@ pub(crate) struct HostOutput {
     by_key: bool,
     drag_ended: bool,
     arrows: Vec<(NavMove, bool)>,
+    context: bool,
 }
 
 impl HostOutput {
@@ -160,6 +162,12 @@ impl HostOutput {
     /// The arrow moves a [`Target::arrows`] control took this pass, in order, each with whether Shift was held.
     pub fn arrows(&self) -> &[(NavMove, bool)] {
         &self.arrows
+    }
+
+    /// Its context menu was asked for this pass: a right click, the Menu key, Shift+F10 or the screen reader's
+    /// menu action.
+    pub fn context_requested(&self) -> bool {
+        self.context
     }
 }
 
@@ -301,6 +309,22 @@ pub(super) fn context_menu_with_badge(ui: &mut Ui, response: &Response, badge: O
     let menu = Menu::context(label.to_owned(), response).id_salt(("lc-context-menu", response.id));
     let menu = if let Some(badge) = badge { menu.opened_by(badge, Trigger::Context) } else { menu };
     menu.show(ui, |ui, _| body(ui));
+}
+
+/// [`context_menu`] of `response` with its open state in `open`: the caller opens it (a menu asked for by key while
+/// `response` was out of view, opened once it is shown) and reads in `open` whether it is still open.
+pub(crate) fn context_menu_open(ui: &mut Ui, response: &Response, label: &str, open: &mut bool, mut body: impl FnMut(&mut Ui)) {
+    if !live(ui) || crate::widgets::carrying(ui.ctx()) {
+        *open = false;
+        return;
+    }
+    let shown = Menu::context(label.to_owned(), response)
+        .id_salt(("lc-context-menu", response.id))
+        .open(craft::ui::contract::Bind::bound(open))
+        .show(ui, |ui, _| body(ui));
+    if shown.output.closed.is_some() {
+        *open = false;
+    }
 }
 
 /// LightCraft's own vector icon as the glyph of a framework button (a leading or trailing icon, 16 points).

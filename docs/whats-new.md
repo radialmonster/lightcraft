@@ -28,6 +28,10 @@
   has the keyboard focus, and the rating, flag and label keys act on the photo with the focus. In the grid the focus
   moves with the active photo, so a screen reader reads the photo you moved to; in Detail the new photo is announced.
   Before, these keys did nothing there (#5713).
+- Tab into a grid whose active photo the filter hides lands on the first photo shown and makes it the active photo,
+  so the keys act on the photo you hear; a selection of several photos is replaced by that one.
+- Shift+F10 or the Menu key on the focused photo after the page keys scrolled it away brings it back into view and
+  opens its menu there.
 - The photo in Detail shows a focus ring when Tab or Shift+Tab brings the keyboard focus to it (not after a click or
   when its menu closes).
 - Shift+Tab from a focused photo moves the focus back to the control before it. With nothing focused (after a click on

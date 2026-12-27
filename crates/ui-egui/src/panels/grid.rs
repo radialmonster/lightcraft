@@ -1163,6 +1163,9 @@ fn cell(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId, r: Rect, view: 
             ui.scroll_to_rect(r, None);
         }
         follow_focus(ui.ctx(), resp, id, app.session.active());
+        if stop {
+            ask_menu_out_of_view(ui, resp, id, r);
+        }
     }
     if far {
         // (still the focused photo's keys and menu, after a page key scrolled its row away)
@@ -1364,6 +1367,67 @@ fn follow_focus(ctx: &egui::Context, response: &egui::Response, id: PhotoId, act
     }
 }
 
+/// The grid photo's menu asked for by key (the Menu key, Shift+F10, the screen reader's menu action) on the focused
+/// photo while it was out of view: the photo is scrolled into view first, as Tab does, and its menu opens there. The
+/// framework closes a menu whose opener is not shown, so asked for out of view it would never open.
+#[derive(Clone, Copy)]
+struct KeyMenu {
+    /// The stop's widget and its photo.
+    widget: egui::Id,
+    photo: PhotoId,
+    /// The pass it was asked in, and the last pass the stop was drawn in since.
+    asked: u64,
+    seen: u64,
+    /// The menu is open.
+    open: bool,
+}
+
+fn key_menu_key() -> egui::Id {
+    egui::Id::unique("lc-grid-key-menu")
+}
+
+/// On the grid's stop `resp` (the cell of `id` at `r`): a context request with the focus on it while none of it is in
+/// view is a key's (a pointer cannot reach it there). It scrolls the photo into view and leaves the menu to open there.
+fn ask_menu_out_of_view(ui: &egui::Ui, resp: &host::HostOutput, id: PhotoId, r: Rect) {
+    if !resp.context_requested() || !resp.has_focus() || ui.clip_rect().intersects(r) {
+        return;
+    }
+    ui.scroll_to_rect(r, None);
+    let pass = ui.ctx().cumulative_pass_nr();
+    ui.ctx().data_mut(|d| d.insert_temp(key_menu_key(), KeyMenu { widget: resp.id, photo: id, asked: pass, seen: pass, open: false }));
+}
+
+/// Whether the photo menu of `resp`, the cell of `id`, is the one [`ask_menu_out_of_view`] asked for: `Some(true)` when
+/// it opens or stays open this pass, `Some(false)` while it waits for the photo to be shown, `None` for any other
+/// menu. It opens once the cell is as far in view as it fits, while the focus is still on it. It is dropped, never to
+/// open later, when the stop was not drawn in a pass since (another photo became the stop, the photo left the grid,
+/// the view changed), when the focus left it, or when a key, a press or the wheel came first.
+fn key_menu(ui: &egui::Ui, resp: &egui::Response, id: PhotoId) -> Option<bool> {
+    let ctx = ui.ctx();
+    let key = key_menu_key();
+    let menu = ctx.data(|d| d.get_temp::<KeyMenu>(key)).filter(|menu| menu.widget == resp.id)?;
+    let pass = ctx.cumulative_pass_nr();
+    let input_since = menu.asked != pass
+        && ctx.input(|i| {
+            i.events.iter().any(|e| {
+                matches!(
+                    e,
+                    egui::Event::Key { pressed: true, .. } | egui::Event::PointerButton { pressed: true, .. } | egui::Event::MouseWheel { .. }
+                )
+            })
+        });
+    let kept = menu.photo == id && menu.seen.saturating_add(1) >= pass;
+    if !kept || (!menu.open && (!resp.has_focus() || input_since)) {
+        ctx.data_mut(|d| d.remove::<KeyMenu>(key));
+        return None;
+    }
+    let clip = ui.clip_rect();
+    let shown = resp.rect.intersect(clip).height() >= resp.rect.height().min(clip.height()) - 0.5;
+    let open = menu.open || shown;
+    ctx.data_mut(|d| d.insert_temp(key, KeyMenu { seen: pass, open, ..menu }));
+    Some(open)
+}
+
 /// What a screen reader says for a photo's thumbnail, in the grid and in the filmstrip: the file,
 /// then rating / flag / label.
 pub(crate) fn photo_spoken(catalog: &lightcraft_catalog::Catalog, photo: &lightcraft_catalog::Photo) -> String {
@@ -1530,7 +1594,19 @@ fn cell_interaction(
     if resp.secondary_clicked() && !crate::widgets::carrying(ui.ctx()) && !app.session.selection.contains(id) {
         let _ = app.run("library.select", json!({"ids": [id.0]}));
     }
-    host::context_menu(ui, resp, crate::i18n::tr("Photo"), |ui| context_menu(app, ui, id));
+    match key_menu(ui, resp, id) {
+        // (asked for out of view: no menu until the photo is shown, or the framework would open and close it at once,
+        // taking the focus from the photo)
+        Some(false) => {}
+        Some(true) => {
+            let mut open = true;
+            host::context_menu_open(ui, resp, crate::i18n::tr("Photo"), &mut open, |ui| context_menu(app, ui, id));
+            if !open {
+                ui.ctx().data_mut(|d| d.remove::<KeyMenu>(key_menu_key()));
+            }
+        }
+        None => host::context_menu(ui, resp, crate::i18n::tr("Photo"), |ui| context_menu(app, ui, id)),
+    }
     // (the stack badge covers part of the cell: it opens the same menu)
     if let Some(badge) = badge {
         host::context_menu(ui, &badge, crate::i18n::tr("Photo"), |ui| context_menu(app, ui, id));

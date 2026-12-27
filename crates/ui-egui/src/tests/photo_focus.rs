@@ -16,10 +16,15 @@ const SETTLE: Duration = Duration::from_secs(120);
 const MAX_PRESSES: usize = 300;
 
 fn demo(view: &str) -> Headless {
+    demo_in(view, [1400.0, 900.0])
+}
+
+/// [`demo`] in a window of `size` points.
+fn demo_in(view: &str, size: [f32; 2]) -> Headless {
     let services = Services { png: None, ..Default::default() };
     let mut app = LightcraftApp::new(lightcraft_engine::Session::with_demo(), services);
     app.ui.settings.gpu = false;
-    let mut h = Headless::new(app, [1400.0, 900.0], 1.0);
+    let mut h = Headless::new(app, size, 1.0);
     h.view.ctx.enable_accesskit();
     h.step();
     assert!(h.app.run(view, json!({})).is_ok());
@@ -543,4 +548,174 @@ fn the_stop_far_out_of_view_keeps_its_place_in_the_list_and_asks_for_no_thumbnai
         assert!(tab_until(&mut h, false, on_a_thumbnail), "Tab never reached a photo of the grid");
         assert_eq!(focused_name(&h), thumb(stop), "({case})");
     }
+}
+
+/// The grid's view and the rect of the grid cell of `id`, as the control channel lists them.
+fn grid_and_cell(h: &Headless, id: lightcraft_catalog::PhotoId) -> (egui::Rect, Option<egui::Rect>) {
+    let view = h.app.widgets.iter().find(|(w, _)| w == "grid:scroll").map(|(_, r)| *r).expect("the grid");
+    (view, h.app.widgets.iter().find(|(w, _)| Some(w.clone()) == thumb(id)).map(|(_, r)| *r))
+}
+
+/// Whether the cell `r` is as far in the grid's `view` as it fits.
+fn in_view(view: egui::Rect, r: egui::Rect) -> bool {
+    r.intersect(view).height() >= r.height().min(view.height()) - 1.0
+}
+
+/// The menu key: Shift+F10, or the Menu key.
+fn menu_key(h: &mut Headless, shift_f10: bool) {
+    one_pass(h, &[if shift_f10 { (egui::Key::F10, true) } else { (egui::Key::Menu, false) }]);
+}
+
+/// Steps frames until `done` holds, at most as many as a scroll to a far photo takes (the headless settle stops at a
+/// quiet spell, which a scroll's easing is), and says whether it held.
+fn frames_until(h: &mut Headless, done: impl Fn(&Headless) -> bool) -> bool {
+    (0..MAX_PRESSES).any(|_| {
+        h.step();
+        done(h)
+    })
+}
+
+/// A grid with the first photo active and focused by Tab, thumbnails `size` and dates grouped by `group`. The smallest
+/// thumbnails get a small window, so the demo library is more than a page.
+fn focused_first_photo(size: f32, group: lightcraft_catalog::dates::GroupBy) -> (Headless, lightcraft_catalog::PhotoId) {
+    let window = if size < crate::state::THUMB_SIZE_MAX { [760.0, 380.0] } else { [1400.0, 900.0] };
+    let mut h = demo_in("view.photoGrid", window);
+    h.app.ui.thumb_size = size;
+    h.app.session.sort.group = group;
+    h.settle(SETTLE);
+    let first = visible(&mut h)[0];
+    activate(&mut h, 0);
+    assert!(tab_until(&mut h, false, on_a_thumbnail), "Tab never reached a photo of the grid");
+    assert_eq!(focused_name(&h), thumb(first), "Tab enters on the active photo");
+    (h, first)
+}
+
+/// Shift+F10 or the Menu key on the focused grid photo opens its menu wherever the photo is. In view, or partly in
+/// view, it opens at once and the grid stays where it is. Scrolled out of view by the page keys (one page: a built
+/// cell; far away: the far stop), the photo is scrolled into view first, as Tab does, and the menu opens there,
+/// beside it; Escape closes it and the photo keeps the focus. Smallest and largest thumbnails, dates grouped or not.
+#[test]
+fn the_menu_key_on_a_focused_grid_photo_out_of_view_scrolls_it_into_view_and_opens_its_menu_there() {
+    use crate::state::{THUMB_SIZE_MAX, THUMB_SIZE_MIN};
+    use lightcraft_catalog::dates::GroupBy;
+    // (thumbnail size, grouping, page downs, Shift+F10 or the Menu key)
+    let cases = [
+        (THUMB_SIZE_MAX, GroupBy::None, 0, true),
+        (THUMB_SIZE_MAX, GroupBy::None, 1, true),
+        (THUMB_SIZE_MAX, GroupBy::None, 6, false),
+        (THUMB_SIZE_MAX, GroupBy::Day, 1, false),
+        (THUMB_SIZE_MAX, GroupBy::Day, 6, true),
+        (THUMB_SIZE_MIN, GroupBy::None, 1, true),
+        (THUMB_SIZE_MIN, GroupBy::Day, 6, false),
+    ];
+    for (size, group, pages, shift_f10) in cases {
+        let case = format!("size {size}, {group:?}, {pages} pages, Shift+F10 {shift_f10}");
+        let (mut h, first) = focused_first_photo(size, group);
+        for _ in 0..pages {
+            key(&mut h, "PageDown", false);
+        }
+        h.settle(SETTLE);
+        assert_eq!(focused_name(&h), thumb(first), "the photo keeps the focus ({case})");
+        let (view, cell) = grid_and_cell(&h, first);
+        if pages == 0 {
+            assert!(cell.is_some_and(|r| in_view(view, r)), "the photo is in view ({case})");
+        } else {
+            assert!(cell.is_none_or(|r| !r.intersects(view)), "the page keys scrolled the photo out of view ({case})");
+        }
+        let top = h.app.grid_scroll;
+        menu_key(&mut h, shift_f10);
+        if pages == 0 {
+            assert!(menu_open(&h), "in view the menu opens at once ({case})");
+            assert_eq!(h.app.grid_scroll, top, "and the grid stays where it is ({case})");
+        }
+        assert!(frames_until(&mut h, menu_open), "the photo's menu opened ({case})");
+        h.settle(SETTLE);
+        assert!(menu_open(&h), "and stays open ({case})");
+        let (view, cell) = grid_and_cell(&h, first);
+        let cell = cell.expect("the photo's cell");
+        assert!(in_view(view, cell), "the photo is scrolled into view ({case}): {cell:?} in {view:?}");
+        let row = h.app.widgets.iter().find(|(w, _)| w == "button:contextSetRating").map(|(_, r)| *r).expect("a row of the menu");
+        assert!(
+            cell.x_range().contains(row.left()) && view.y_range().contains(row.center().y),
+            "the menu hangs beside the photo ({case}): {row:?}, {cell:?}"
+        );
+        key(&mut h, "Escape", false);
+        h.settle(SETTLE);
+        assert!(!menu_open(&h), "Escape closed the menu ({case})");
+        assert_eq!(focused_name(&h), thumb(first), "the photo keeps the focus ({case})");
+    }
+    // partly in view: the menu opens at once and the grid stays where it is
+    let (mut h, first) = focused_first_photo(THUMB_SIZE_MAX, GroupBy::None);
+    let (view, cell) = grid_and_cell(&h, first);
+    let cell = cell.expect("the photo's cell");
+    h.request("ui.move", json!({"x": view.center().x, "y": view.center().y}), T);
+    let r = h.request("ui.scroll", json!({"dy": -(cell.bottom() - view.top()) / 2.0}), T);
+    assert_eq!(r["ok"], true, "{r}");
+    h.settle(SETTLE);
+    let (view, cell) = grid_and_cell(&h, first);
+    assert!(cell.is_some_and(|r| r.intersects(view) && !in_view(view, r)), "the photo is partly in view: {cell:?} in {view:?}");
+    assert_eq!(focused_name(&h), thumb(first));
+    let top = h.app.grid_scroll;
+    menu_key(&mut h, true);
+    assert!(menu_open(&h), "partly in view the menu opens at once");
+    h.settle(SETTLE);
+    assert_eq!(h.app.grid_scroll, top, "and the grid stays where it is");
+}
+
+/// A menu asked for by key while the focused photo was out of view does not open when the photo leaves the grid
+/// before it is shown, nor later when the photo comes back; one that opened and lost its photo does not open again
+/// when the photo comes back.
+#[test]
+fn a_menu_asked_for_out_of_view_never_opens_once_its_photo_left_the_grid() {
+    let (mut h, first) = focused_first_photo(crate::state::THUMB_SIZE_MAX, lightcraft_catalog::dates::GroupBy::None);
+    // the first photo has one star, the others are shown by a two-star filter
+    key(&mut h, "1", false);
+    for _ in 0..6 {
+        key(&mut h, "PageDown", false);
+    }
+    h.settle(SETTLE);
+    assert_eq!(focused_name(&h), thumb(first));
+    let (view, cell) = grid_and_cell(&h, first);
+    assert!(cell.is_none_or(|r| !r.intersects(view)), "the photo is out of view");
+    // the key, then the filter in the next pass, before the photo has scrolled into view
+    h.events.extend([true, false].map(|pressed| egui::Event::Key {
+        key: egui::Key::F10,
+        physical_key: Some(egui::Key::F10),
+        pressed,
+        repeat: false,
+        modifiers: egui::Modifiers::SHIFT,
+    }));
+    h.step();
+    assert!(!menu_open(&h), "not open yet: the photo is scrolling into view");
+    assert!(h.app.run("library.filter", json!({"rating": 2})).is_ok());
+    h.settle(SETTLE);
+    assert!(!visible(&mut h).contains(&first), "the filter hides the photo");
+    assert!(!menu_open(&h), "no menu for a photo that left the grid");
+    // the photo back, active and with the keyboard focus again: still no menu
+    assert!(h.app.run("library.filter", json!({"rating": 0})).is_ok());
+    assert!(h.app.run("library.select", json!({"ids": [first.0], "active": first.0})).is_ok());
+    h.settle(SETTLE);
+    assert!(visible(&mut h).contains(&first), "the photo is back");
+    assert!(!menu_open(&h), "no menu when the photo comes back");
+    if !on_a_thumbnail(&h) {
+        assert!(tab_until(&mut h, false, |h| on_a_thumbnail(h) || menu_open(h)), "Tab never reached a photo of the grid");
+    }
+    assert!(!frames_until(&mut h, menu_open), "no menu when the photo has the focus again");
+    assert_eq!(focused_name(&h), thumb(first));
+    // the menu open, and the photo leaving the grid under it: it closes, and does not come back with the photo
+    for _ in 0..6 {
+        key(&mut h, "PageDown", false);
+    }
+    h.settle(SETTLE);
+    assert_eq!(focused_name(&h), thumb(first));
+    menu_key(&mut h, true);
+    assert!(frames_until(&mut h, menu_open), "the photo's menu opened");
+    assert!(h.app.run("library.filter", json!({"rating": 2})).is_ok());
+    h.settle(SETTLE);
+    assert!(!menu_open(&h), "the menu went with its photo");
+    assert!(h.app.run("library.filter", json!({"rating": 0})).is_ok());
+    assert!(h.app.run("library.select", json!({"ids": [first.0], "active": first.0})).is_ok());
+    h.settle(SETTLE);
+    assert!(visible(&mut h).contains(&first), "the photo is back");
+    assert!(!frames_until(&mut h, menu_open), "the menu does not come back with the photo");
 }
