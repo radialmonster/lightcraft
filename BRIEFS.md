@@ -760,3 +760,23 @@ Report: branch claude/report-6941-d7-review (orphan, REPORT.md only), first two 
 ## review-5582-d4
 Review pull request #5582 as a WHOLE at claude/5582-d4 (head 98a649dc6b2da70590f4972d166a95d5055d3dbf) against its merge base with upstream main, as REVIEW.md says; the header above about fixing does not apply. Do the REGRESSION PASS of REVIEW.md over the whole diff against main, then read the newest commits with care: they answer the reviews in threads/5582.md (and mrev/5582.md) and nobody has reviewed them; the author's report is on claude/report-5582-d4. Make your own neighbour list first. Is each point settled at its root, for every form and path, and does any new rule change an ordinary case? Do the tests fail on a half-right fix? Are the reply lines true? Read first; build and run targeted tests where reading can't settle a doubt. A conflict with main or a version number that main has taken is not a finding. This commit merges main: check the merge resolution file by file against both parents, and every version number.
 Report: branch claude/report-5582-d4-review (orphan, REPORT.md only), first two lines as REVIEW.md gives them, findings with file:line, a concrete scenario and the fix. A nit does not make it NOT CLEAN.
+
+## 7034-d4
+Pull request #7034, next step, as FIX.md says (neighbour list and half-right-fix tests included). Exception to the header: new branch claude/7034-d4 = claude/7034-d3 (5746b4816, on the PR) plus ONE commit; no merge of main. Report claude/report-7034-d4. Read threads/7034.md (one open thread) and claude/report-7034-d3-review.
+1. The thread: a queued Slot::Preview stand-in for the loupe survives leaving Detail. Go to the root: Slot by Slot, list every kind of job the renderer or the look-ahead can queue, which views ask for it, and whether leaving Detail drops it, keeps it (why) or can't have it queued. A match without a wildcard over all slots is better than two lists, so a slot added later can't be missed. A dropped stand-in is asked for again on return (quick_tried and any other "already asked" marker cleared), its finished picture stays; a photo shown in the second window or Compare keeps what it needs.
+2. The nits of the d3 review (redundant loop, long doc line).
+Tests that fail without the fix: the queued stand-in is gone after leaving Detail and asked again on return; a finished one stays; one the second window needs stays.
+Then the regression pass over the whole diff and the "outside reader's pass" of REVIEW.md over your own final diff; list what you checked.
+Run the preview_limit tests and those of the loupe and the second window, fmt, clippy -D warnings for the library, the wasm check.
+Report: the thread's reply line, one REVIEW line, PR body sentences if one changes, checks run and not run.
+
+## 7030-d5
+Pull request #7030, next step, as FIX.md says (neighbour list and half-right-fix tests included). Exception to the header: new branch claude/7030-d5 = claude/7030-d4 (c46a67513) plus ONE commit; no merge of main. Report claude/report-7030-d5. Read claude/report-7030-d4-review (CLEAN; its nits are settled here before the pull request is marked ready) and claude/report-7030-d4.
+1. Nit 2: nothing this pull request added makes the window wait: library.browse, folder sync and the control channel's import, when run on the window's thread, don't sleep for a claim another worker holds. Route them through the held-back way the import task uses, or answer "try again" at once where a wait has no place to live; say which and why. Headless keeps its bounded wait.
+2. Nit 3: a test with three held-back batches where a later one depends on an earlier one's decision (duplicate or owner), and one for RedundantCopy::finish after the library was retired.
+3. Nit 4: a caught panic counts what was really removed.
+4. Nit 1: the reply for PRRT_kwDOU1ac_M7JGWe7 and the doc comments say what is true: an original whose removal is already under way when the library closes still goes.
+5. Nit 5: one line under the body's limits.
+Each with a test that fails without its fix. Then the regression pass over the whole diff and the "outside reader's pass" of REVIEW.md over your own final diff (UI-thread waits, a success message after partial work, state taken from "now", a delayed job acting on something since reused); list what you checked.
+Run the engine's import tests, the ui-egui import tests, fmt, clippy -D warnings, the wasm check.
+Report: ALL reply lines for the seven threads in their final true wording (take them over from report-7030-d4, corrected), one REVIEW line for d4 and d5, the full PR body draft and title, checks run and not run.
