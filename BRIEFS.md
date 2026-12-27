@@ -928,3 +928,13 @@ Pull request #6997, next step, as FIX.md says (neighbour list and half-right-fix
 Then the regression pass over the whole diff and the "outside reader's pass" of REVIEW.md.
 Run the ui-egui spot_stroke and remove tests, engine spots, film_defects, dust, thumbnail_hash, pipeline film_dust and spots, web lib tests, fmt, clippy -D warnings, the wasm check.
 Report: the thread's reply line by its PRRT id at the start of the line, one REVIEW line (also answering both architecture findings), PR body sentences for the final state (say whether issue 7122's scenario is fixed by this, with its test), checks run and not run.
+
+## 7033-d4
+Pull request #7033, next step, as FIX.md says. Exception to the header: new branch claude/7033-d4 = claude/7033-d3 (47939d199) plus ONE commit; no merge of main. Report claude/report-7033-d4. Read claude/report-7033-d3-review (one finding, four nits), claude/report-7033-d3 (its open item is that finding) and threads/7033.md (one open thread by a maintainer; check it against the final code and answer it).
+1. The finding: Shift+F10 or the Menu key on a focused grid photo that is out of view opens its menu: the photo is scrolled into view first, as Tab does, then the menu opens there. In view it opens at once as on main. Cover: one page down (built cell, partly or fully outside the clip), far away (the far stop), the smallest and largest thumbnails, grouped by date, partly visible photo. If the photo leaves the grid before the menu opens (filter, removal), no menu and no later surprise menu.
+2. Look for the same class: everything else a focused photo out of view gets (Space, Enter, rating keys, drag, rename) and say what it does and whether the user can see it.
+3. Nits: doc line on thumb_asked; the parity row's date, place and wording (ring when Tab brings the focus); What's New says that Tab into a grid that hides the active photo selects the photo it lands on.
+Tests that fail without the fix and with half-right versions (scrolls but opens no menu; opens at the old place).
+Then the regression pass over the whole diff and the "outside reader's pass" of REVIEW.md.
+Run the photo_focus, shortcuts, scroll and grid tests, tests/it filters thumb_cells accessibility photo_name grid_names landmarks filmstrip_names, fmt, clippy -D warnings for the library, the wasm check.
+Report: the reply line for the open thread by its PRRT id at the start of the line, one REVIEW line for all commits since 43bb6fc09 (the head on the pull request), the full PR body draft for the final state (keep "Fixes #5713" and "Part of #5837"), checks run and not run.
