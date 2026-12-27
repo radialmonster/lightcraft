@@ -850,3 +850,7 @@ Tests that fail without each fix, and with half-right versions. A table test ove
 Then the regression pass over the whole diff and the "outside reader's pass" of REVIEW.md; list what you checked.
 Run panels::left::local, tests::unsaved, edit_in, once_saved, the mask-limit tests, fmt, clippy -D warnings for the library, the wasm check.
 Report: the thread's reply line, one REVIEW line (also answering the linked-issue remark), PR body sentences if one changes, checks run and not run.
+
+## review-6935-d4
+Review pull request #6935 as a WHOLE at claude/6935-d4 (head 4dd6fde0225f7a8ea49b44ed37a6b528a0d0b8b2) against its merge base with upstream main, as REVIEW.md says; the header above about fixing does not apply. Do the REGRESSION PASS of REVIEW.md over the whole diff against main, then read the newest commits with care: they answer the reviews in threads/6935.md (and mrev/6935.md) and nobody has reviewed them; the author's report is on claude/report-6935-d4. Make your own neighbour list first. Is each point settled at its root, for every form and path, and does any new rule change an ordinary case? Do the tests fail on a half-right fix? Are the reply lines true? Read first; build and run targeted tests where reading can't settle a doubt. A conflict with main or a version number that main has taken is not a finding. 
+Report: branch claude/report-6935-d4-review (orphan, REPORT.md only), first two lines as REVIEW.md gives them, findings with file:line, a concrete scenario and the fix. A nit does not make it NOT CLEAN.
