@@ -53,6 +53,9 @@ struct Taken {
     checking: Vec<String>,
     /// Checked, waiting to be handed on (behind a notice, or a quit being asked about).
     files: Vec<String>,
+    /// Opens a quit under way gave up (paths to check again, files already checked), kept in case
+    /// it is cancelled (issue #6948). Not handed to the app either, so a way out reads them too.
+    aside: (Vec<String>, Vec<String>),
 }
 
 impl FinderRecord {
@@ -87,6 +90,8 @@ impl FinderRecord {
             paths.append(&mut taken.paths);
             paths.append(&mut taken.checking);
             paths.append(&mut taken.files);
+            paths.append(&mut taken.aside.0);
+            paths.append(&mut taken.aside.1);
         }
         let mut quit = false;
         for request in self.0.intake.take() {
@@ -171,8 +176,22 @@ impl Finder {
 
     /// Publish pending opens before either native Quit or the viewport close handler can ask.
     pub(super) fn update(&mut self, app: &mut LightcraftApp, ctx: &egui::Context, menu_quit: bool) -> bool {
-        if app.host_import == HostImport::Discard {
-            *self.record.taken() = Taken::default();
+        match app.host_import {
+            HostImport::Discard => {
+                // (the batch being checked is let go: its late result finds `checking` empty)
+                let mut taken = self.record.taken();
+                let taken = &mut *taken;
+                taken.aside.0.append(&mut taken.checking);
+                taken.aside.0.append(&mut taken.paths);
+                taken.aside.1.append(&mut taken.files);
+            }
+            HostImport::Restore => {
+                let mut taken = self.record.taken();
+                let taken = &mut *taken;
+                taken.paths.append(&mut taken.aside.0);
+                taken.files.append(&mut taken.aside.1);
+            }
+            HostImport::Idle | HostImport::Pending => {}
         }
         self.receive();
         self.poll_probe(app, ctx);
@@ -392,8 +411,20 @@ mod tests {
             BehindANotice,
             HandedOn,
             HeldAtLaunch,
+            /// Given up by a quit under way, kept in case it is cancelled (issue #6948).
+            SetAsideWhileChecked,
+            SetAsideBehindANotice,
         }
-        let states = [State::InTheIntake, State::Taken, State::BeingChecked, State::BehindANotice, State::HandedOn, State::HeldAtLaunch];
+        let states = [
+            State::InTheIntake,
+            State::Taken,
+            State::BeingChecked,
+            State::BehindANotice,
+            State::HandedOn,
+            State::HeldAtLaunch,
+            State::SetAsideWhileChecked,
+            State::SetAsideBehindANotice,
+        ];
         for panicked in [false, true] {
             for state in states {
                 let case = format!("{state:?}, panicked: {panicked}");
@@ -408,14 +439,19 @@ mod tests {
                 match state {
                     State::InTheIntake => {}
                     State::Taken => finder.receive(),
-                    State::BeingChecked | State::BehindANotice => {
+                    State::BeingChecked | State::BehindANotice | State::SetAsideWhileChecked | State::SetAsideBehindANotice => {
                         app.notices.push(Notice::new(notices::SETTINGS_FILE_PROBLEM, "Test notice"));
                         finder.update(&mut app, &ctx, false);
                         assert!(finder.record.taken().checking.contains(&path), "{case}: checked on the worker");
-                        if matches!(state, State::BehindANotice) {
+                        if matches!(state, State::BehindANotice | State::SetAsideBehindANotice) {
                             finish_probe(&mut finder, &mut app);
                             finder.update(&mut app, &ctx, false);
                             assert!(finder.record.taken().files.contains(&path), "{case}: waits behind the notice");
+                        }
+                        if matches!(state, State::SetAsideWhileChecked | State::SetAsideBehindANotice) {
+                            app.host_import = HostImport::Discard;
+                            finder.update(&mut app, &ctx, false);
+                            assert!(!finder.has_files() && app.host_import == HostImport::Idle, "{case}: given up by the quit");
                         }
                     }
                     State::HandedOn => {
@@ -485,6 +521,39 @@ mod tests {
         for _ in 0..4 {
             h.step();
         }
+    }
+
+    #[test]
+    fn finder_opens_given_up_by_a_quit_come_back_when_it_is_cancelled() {
+        let (mut finder, sender) = Finder::new();
+        let mut app = LightcraftApp::new(Session::new(), Services::default());
+        let ctx = egui::Context::default();
+        app.notices.push(Notice::new(notices::SETTINGS_FILE_PROBLEM, "Test notice"));
+        let [held, checked] = ["held", "checked"].map(|name| std::env::temp_dir().join(format!("lightcraft-finder-back-{name}.dng")));
+        sender.open(vec![held.clone()]);
+        finder.update(&mut app, &ctx, false);
+        finish_probe(&mut finder, &mut app);
+        sender.open(vec![checked.clone()]);
+        finder.update(&mut app, &ctx, false);
+        app.host_import = HostImport::Discard;
+        finder.update(&mut app, &ctx, false);
+        assert!(!finder.has_files() && app.host_import == HostImport::Idle);
+        app.host_import = HostImport::Restore;
+        finder.update(&mut app, &ctx, false);
+        assert!(app.host_import == HostImport::Pending);
+        let unchecked = |finder: &Finder| {
+            let taken = finder.record.taken();
+            !(taken.paths.is_empty() && taken.checking.is_empty())
+        };
+        while unchecked(&finder) || finder.probe.is_some() {
+            // (the batch let go at Discard ends unread; the one restored is checked again)
+            if let Some(probe) = &finder.probe {
+                let result = probe.recv_timeout(TEST_LIMIT).ok().flatten();
+                finder.finish_probe(result, &mut app.notices);
+            }
+            finder.update(&mut app, &ctx, false);
+        }
+        assert_eq!(finder.record.taken().files, [held, checked].map(|p| p.to_string_lossy().into_owned()));
     }
 
     #[test]

@@ -634,6 +634,10 @@ pub fn run_ui_command(app: &mut LightcraftApp, id: &str, p: &Value) -> Option<Re
         // the files are read in the background (a raw's decode takes a second or more)
         return crate::reload::command(app, p);
     }
+    if id == "photo.readMetadataFromFile" {
+        // the packets are read and the originals probed in the background (a raw is read whole)
+        return crate::metadata_read::command(app, p);
+    }
     if id == "library.findSimilar" {
         // the photos are read in the background (the first search reads the whole library)
         return Some(crate::find_similar::command(app, p));
@@ -2428,6 +2432,11 @@ fn ui_commands_10(app: &mut LightcraftApp, ctx: &egui::Context, id: &str, p: &Va
                 None => Ok(Value::Null),
             }
         }
+        // the Immich browser (native only — the client crate does not exist in the web build)
+        #[cfg(not(target_arch = "wasm32"))]
+        "file.importImmich" => crate::immich::open(app, p),
+        #[cfg(target_arch = "wasm32")]
+        "file.importImmich" => Err("Import from Photo Server is not available in the browser build".into()),
         _ => return None,
     };
     Some(r)
