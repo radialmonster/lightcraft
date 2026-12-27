@@ -1441,3 +1441,12 @@ Tests: the review's probe (another folder at A's old path while A's release is s
 Then the regression pass over the whole diff against main, the "outside reader's pass", and the line count of non-test code against main before and after.
 Run the catalog tests; engine lock and library; ui-egui library; the CLI's lock tests; fmt; clippy -D warnings; the wasm check.
 Report: as MAINTAINER ROUND 12-27 says, plus a section "Root cause" and the pull request's text for this design.
+
+## 7029-d6
+Pull request #7029, next step, as FIX.md says, with its ROOT CAUSE part: new branch claude/7029-d6 = claude/7029-d5 (c95ef1839c204a0a24249edc00b897b3a88c7cef). See MAINTAINER ROUND 12-27. MERGE main first as its own commit (the pull request conflicts), then ONE small commit. Read claude/report-7029-d5-review: finding 1 and the first nit are the whole task; everything else is settled, don't rework it.
+1. Finding 1: "this run depends on the camera profiles" is derived from a read's success instead of from what was asked. Set it where that is decided: every raw read that is developed with profiles counts, whether it succeeded, was refused as stale or failed; a JPEG or TIFF scan doesn't. One place for scans and Auto reads. Then the same change of profiles gives the same answer whenever it lands (before the worker's load, during a decode, after it): refused, for paste, Convert and Roll. What of a raw read that failed for another reason (file gone) with the profiles moved? Say what happens and why that is right.
+2. Nit: no look-up that grows with the square of the selection on the window's thread (MeasurePlan::new, run).
+Tests: as the review asks (a stale raw read in a paste, a Convert and a Roll; the half-right version that counts only scans must fail).
+Then a regression pass over what the merge and this commit change, and the "outside reader's pass" over the whole diff.
+Run the engine tests negative, paste, auto_wb, journal (--features sam); ui-egui negative and kept_profile; fmt; clippy -D warnings; the wasm check.
+Report: as MAINTAINER ROUND 12-27 says (the review gives truthful lines for PRRT_kwDOU1ac_M7JQZKV and PRRT_kwDOU1ac_M7JQZKX; take them over if still true), plus a section "Root cause" and the pull request's text corrected where the review says it isn't true.
