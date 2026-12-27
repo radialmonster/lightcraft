@@ -26,4 +26,4 @@ Nits
 Out-of-scope follow-ups: none.
 
 Checks run: cargo test -p lightcraft-ui-egui --lib -- panels::left::local tests::unsaved edit_in once_saved at a60493b3f (46 passed; a 47th throwaway probe failed as described in finding 1, then passed with app.rs:1112 removed; both changes discarded); cargo fmt --all --check (clean); git diff --check (clean); commit messages and new prose checked for other vendors' names (none).
-Not run: clippy, wasm check (ui-egui only, not shared with web worker code), the full ui-egui suite, MCP/e2e tests, a windowed run.
+Not run: clippy, wasm check, the full ui-egui suite, MCP/e2e tests, a windowed run.
