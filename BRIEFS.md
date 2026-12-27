@@ -1923,3 +1923,14 @@ Tests: the review's two scenarios (pass 1 at 0, pass 2 at 0.3 with the built siz
 Then a regression pass over this commit. Update the docs, What's New, the reply line and the pull request's text: they must describe this rule.
 Run ui-egui window_place; the desktop app's tests; fmt; clippy -D warnings; the wasm check.
 Report: as MAINTAINER ROUND 12-27 says (a line for PRRT_kwDOU1ac_M7JQZA9), a section "Root cause", and the pull request's text and title.
+
+## 5593-d9
+Pull request #5593, a SHORT step, as FIX.md says, with its ROOT CAUSE part: new branch claude/5593-d9 = claude/5593-d8 (d7262dbb19611fb7bc4ac640cf0228f5396ca94d). See MAINTAINER ROUND 12-27. Merge main first as its own commit if it conflicts, then ONE commit. NEVER force-push, not even your own branch: a second commit is fine. Read claude/report-5593-d8-review: findings 1 and 2 are the whole task; import as on main and "Edit In decides for itself by bytes" are settled.
+DECISION, one list for both findings: at the start of an Edit In, take ONCE the records that could be this photo's copies: the name test first (export's own names, pure string), then for those few the folder identity, the original's folder looked at once. Live, trashed, virtual and gone ones are all in it. Then:
+1. Placement: a name is taken when a file is there OR a record of that list holds it (compared as the file system may fold it: letter case). So the render never lands on a path a record names, and no record is ever matched by its path. A gone copy's record stays exactly as it was (missing, or in Recently Deleted; Find Missing works on it), and the render is added beside it. The match by path in own_copy goes; bytes alone decide. A record outside the folder can't be hit by this placement: show it. Say what is different from main in the gone case and why main's hand-over was wrong (the review's probe).
+2. The next Edit In with unchanged edits then reuses the photo just added (same bytes): show there is no growth.
+3. Cost: no file system call for a photo whose name doesn't match: count the calls for a library of 200 photos in another folder (must be as on main plus the few you name), and on a folder without file ids.
+Tests: the review's probe (copy edited in the library, its file deleted, the original's edits changed; in the library and in Recently Deleted): stored hash equals the file's, the old record untouched; only trashed virtual copies left at the vacant name, twice in a row: added, no refusal; the call count; half-right versions must fail.
+Then a regression pass over the commit, and over Export (its placement is unchanged for everyone else).
+Run the engine tests xmp, import, export, missing, trash, convert, undo; mcp; fmt; clippy -D warnings; the wasm check.
+Report: as MAINTAINER ROUND 12-27 says (a line for PRRT_kwDOU1ac_M7JQY_E), a section "Root cause", What's New (lines near 118 characters), and the pull request's whole text and title.
