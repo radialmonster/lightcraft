@@ -64,7 +64,7 @@ impl QuitIntent {
     /// The window read a Quit from the menu's queue: from now on it is the window's to carry out.
     #[cfg(any(target_os = "macos", test))]
     pub(crate) fn menu_read(&self) {
-        let _ = self.0.menu.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1));
+        let _ = self.0.menu.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1));
     }
 
     /// The window took a quit from Finder.
