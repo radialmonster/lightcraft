@@ -1,0 +1,36 @@
+Reviewed: 731c0abe26aa80de59a8a7a6574ab1d259d5eb6b
+Verdict: CLEAN
+
+Regression pass over the whole diff of PR #5593 (claude/5593-d5, 29 commits) against merge base ee3ec8a06 (upstream main). This does not repeat claude/report-5593-d5-review, which was CLEAN and has three nits.
+
+Neighbour list (mine, made first): library.import add, copy and move modes and its new `staleContent` param (CLI and MCP); onDeleted restore, skip and fresh; the scan index (job.rs), commit's existing_hashes, prepared_hashes and fresh_replacement_targets; export placement (Placer numbering, the `exists` hook, folder_for); Edit In with one photo, several photos, a master plus its virtual copy, RAW+JPEG pairs with the same stem, demo photos with a relative `dir`; a copy that is unchanged, changed, unreadable, trashed, trashed with its file gone, renamed, in another folder, behind a linked folder; undo and redo of the run; partial failure (notMade) and its message; the app toast and its save follow-up (toast_once_saved); wasm.
+
+Inputs whose result differs from main, and whether the issue intends each:
+1. Ordinary library.import with no staleContent: no difference. All four new filters are empty-list no-ops, and the Placer's numbers are the same sequence (1, then 2..1e6).
+2. Undo: main left at least two steps per photo (Import, Stack). Now one run is one step, "Edit Copy for External Editor", or several steps where merge_undo refuses to fold. Intended. The app already said "one undo step".
+3. A copy unchanged since Edit In made it (`beach-Edit.tif` or `beach-Edit-N.tif` in the original's folder): reused as on main.
+4. A copy whose bytes changed behind a stale hash: main handed it to the editor again. Now its record is reloaded (photo.reload, after the render is in the library) and the render is added as `-2`. Intended (the issue).
+5. The same, but the copy can't be read: main reused it. Now the render is added, the record is kept, and an `unreadable` warning is given. Intended.
+6. A stale match that isn't this photo's copy (other folder or other name): main reused it when the name prefix matched, else refused. Now the render is added, the record is untouched and a `changed` warning is given. Intended.
+7. A trashed copy whose file still exists and is unchanged: restored on main by import, now by reused_copy (SetDeleted only, as import's restore_duplicate does). Same outcome.
+8. A trashed copy whose file changed: main restored it and relinked it to the render, which orphaned the changed file. Now it stays trashed, the render is added and a `trashed` warning is given. Intended.
+9. A trashed copy whose file is gone: main wrote the render at its old name and restored it by path. Now the render goes to a free name not held by any record (`-2`), and the copy is restored and relinked to that name only when it is the file's only record. Intended (held paths). It differs only in the file name the relinked copy gets.
+10. A trashed photo with the render's bytes that is not an edit copy (another folder, another name, a virtual copy): main's import restored it, then Edit In failed and left it restored. Now it stays in Recently Deleted (`onDeleted: skip`) and the error says so. Intended; this fixes a main bug.
+11. A library record whose file is missing at `<name>-Edit.tif` (any record, including Local and trashed ones, compared by folded name and folder): main wrote the render there and import took that record by path. Now the render gets the next free number and is its own photo, and the missing record stays missing. Intended.
+12. Copy names: main accepted any stem starting with `<stem>-Edit`. Now only the exact export name or `-N` with N≥2 counts. Lost: `beach-Editorial.tif`, `beach-Edit-final.tif`, `beach-Edit-1.tif`, `beach-Edit-0002.tif`, and a copy of another photo literally named `beach-Edit.jpg`. Gained: originals whose names export cleans (`a:b.jpg` → `a_b-Edit.tif`). Consequence: an unchanged copy the person renamed (`beach-Edit-final.tif`) was reopened on main. Now Edit In fails with "the library already has a photo with the same content … not an edit copy of this photo". This is intended by 2d6952db9 (never hand an unproven file to the editor), and safe, but it is a visible refusal where main worked.
+13. Copy folder: main compared strings after slash and trailing-slash normalisation. Now Path equality or the same folder on disk. Gained: `dir/./x`, a relative demo `dir` against the absolute recorded path, other letter case or Unicode form of the same folder. Lost: a folder reached through a linked `..` (intended, the previous round's fix), and a folder that no longer exists spelled differently (the earlier review's nit 2). Everything else is unchanged.
+14. Virtual copy matched: main reused whichever record import named, even a virtual copy. Now only the file's owner is reused; a trashed owner is never chosen. Intended (9888e9592).
+15. Multi-photo runs: the result gains `warnings` (and `restored` per copy). An error now carries the warnings gathered for the failing photo in its message. notMade ordering is unchanged.
+16. Toast: with notes, the toast lasts 15 s instead of 1.4 s (success) or 6 s (error). The text and styling are otherwise unchanged (one toast slot, no error colour exists), and the toast_once_saved swap still matches because it compares the text.
+17. library.import spec: `staleContent` documented; editExternal's schema lists warnings and restored. Both match the code.
+
+Findings: none.
+
+Nits
+1. crates/engine/src/import/commit.rs:712, 746, 813: three of the four staleContent filters (prepared_hashes, fresh_replacement_targets, existing_hashes) are not pinned by any test. I removed each in turn and all 30 stale_hash/stale_content/external_edit tests still pass. Only the job.rs:1080 filter fails them. A scratch copy-mode import with staleContent also passes with the prepared_hashes filter removed, so the job.rs filter carries copy mode too. Scenario a test would catch: `onDeleted: fresh` with a trashed photo named in staleContent should not be purged by hash alone. Edit In never uses fresh, so only a CLI or MCP caller could reach it. Fix: one test per filter, or drop the ones that can't be reached.
+2. crates/engine/src/cmd/convert.rs:696: the held-path index (fold_key over every catalog path) is rebuilt for each photo of a run, up to 50 times. On a very large library this adds time to an interactive, synchronous command. Not measured. It could be built once per run and extended with each new copy.
+
+Out-of-scope follow-ups: none new.
+
+Checks run (RUST_TEST_THREADS=2, head 731c0abe2): cargo fmt --all --check (ok); cargo clippy -p lightcraft-engine --all-targets -- -D warnings (clean); engine lib tests filtered external_edit, edit_copy, edit_in, staleContent, stale_content, import (553 passed, 1 ignored); revert runs: without the job.rs filter, 8 tests fail including import_does_not_take_a_file_for_a_copy_of_a_photo_with_a_stale_hash; without each of the other three filters, all pass (nit 1); a scratch copy-mode staleContent test (passes, removed). cargo xtask wasm (ok after adding the wasm32 target; its dead-code warnings are all in code from main, none in this diff).
+Not run: ui-egui clippy and tests (the earlier review ran edit_in_), full engine and ui-egui suites, cargo xtask ci, Windows and macOS.
