@@ -723,3 +723,13 @@ Settle ALL of them, plus every follow-up earlier rounds listed that is about cod
 Each with a test that fails without its fix. Then a regression pass over the whole diff (FIX.md step on changed conditions). Then read the final whole diff once more as an outside reviewer would, looking for: work on the UI thread, a success message after partial work, state taken from "now" instead of from when the job began, a delayed job acting on something since reused, a fixed wait in a test; fix what you find and list what you checked.
 Run the preview crate's lib tests, the engine and ui-egui thumbnail, clear and control tests, fmt, clippy -D warnings, the wasm check.
 Report: a reply line for each of the five threads, one REVIEW line that answers the four architecture findings, the PR body sentences (the limit "a folder that is there but can't be listed counts as empty" must go), all true for the final state; checks run and not run.
+
+## 7033-d3
+Pull request #7033, next step, as FIX.md says (neighbour list and half-right-fix tests included). Exception to the header: new branch claude/7033-d3 = claude/7033-d2 (07d442622) plus ONE commit; no merge of main. Report claude/report-7033-d3. Read claude/report-7033-d2r-review, claude/report-7033-d2-review and threads/7033.md if it is there.
+1. Finding 1: nobody who never presses Tab sees a new ring. The Detail photo's ring follows the framework's own focus-visible rule; right-click (or Shift+F10) then Escape gives no ring, Tab gives it, arrows after either move the photo.
+2. The dead move_focus line goes. The always-built far stop: it must not appear out of order to a screen reader; either in its place in the grid's order or hidden from the list while it is off screen, yet Tab still reaches it. No extra thumbnail request for it while it is off screen. With no active photo the same.
+3. The earlier nits 2 to 4 as far as they concern code (the stop_at scan's cost per frame on a very large library: give the number of steps, not a guess).
+4. A test for right-click, Escape, ArrowRight in Detail and in the grid.
+Each with a test that fails without its fix. Then the regression pass over the whole diff, then the "outside reader's pass" of REVIEW.md over your own final diff; list what you checked.
+Run the photo_focus and accessibility tests, fmt, clippy -D warnings for the library, the wasm check.
+Report: reply lines for open threads if any, one REVIEW line, a full PR body draft if a sentence of the present one is no longer true (the present body: see body7033.md in this branch if it is there), checks run and not run.
