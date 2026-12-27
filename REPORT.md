@@ -55,3 +55,26 @@ Not run
 - The wasm check (no shared non-test code beyond catalog lock.rs changed in d6; the author ran it).
 - cargo xtask ci.
 - Windows, macOS, and real FAT, exFAT, NFS and SMB volumes.
+
+Root cause
+Answer: the fixes remove the cause. Verdict unchanged (CLEAN).
+
+The cause, found before reading the author's report or the earlier review: on main, a refused open (crates/catalog/src/lock.rs on ed55d2f8, the WouldBlock arm of LibraryLock::acquire) decides who holds the lock from the owner note alone. It knows nothing about the locks this process holds. This process holds a library's lock after leaving it in two ways, both on purpose: close_library keeps it, and a trash lease keeps an Arc of it (crates/engine/src/trash_job.rs:54/69). Opening that library again then hits WouldBlock, and the note, written by this process, is reported as another program. Probe on main (a throwaway test, not committed): the second acquire in one process gives "already open in LightCraft 0.24.0 (process <own pid> on this computer)", and after removing the note it gives "another LightCraft program". The cause is therefore missing information at the place that decides. A message tweak (such as "if the note's pid is mine") would have been a symptom fix: it fails when the note is missing, stale or copied.
+
+What the pull request does at that place: it keeps a process-wide list of held locks (HELD), keyed by the locked file's identity (device and inode, or volume and file ID). The list is changed under one mutex together with taking the lock and writing its note, and with removing the note and unlocking. The refusal consults this list first. The note is used only to tell apart files that share one number (Beside, may_have) and, where identity is unknown, to recognise this process's lock by its token. These are not special cases at one caller. They are the only extra information there is on systems whose numbers are not unique. Every caller goes through LibraryLock::acquire: lock_in (engine library.rs:677), the check_library probe (library.rs:1020) and the CLI, so no path keeps the old answer.
+
+Other paths and orders that reach the same fault, all probed on the head with a throwaway test:
+- Second acquire in the same thread, note present: InThisProcess.
+- Note deleted while held: InThisProcess (main: "another LightCraft program").
+- catalog.lock hard-linked into a second folder that has no note: InThisProcess (same file, truthful).
+- Lock held by another thread, refused on the main thread, then released: InThisProcess while held, and the acquire succeeds after the release (no entry left behind).
+- The lock lives on after the session (trash lease, close_library): covered by the engine test release_library_lock_removes_the_owner_note, which now expects InThisProcess.
+- Two threads racing take and refuse: the HELD mutex covers take, note write, push, and the refusal's lookup and note read. A refusal cannot see a lock half taken.
+- Another process: tests use a real child process (fixtures lock_as_another_process), and the refusal names it. The earlier in-process stand-ins would now be told as this process, which is correct.
+
+Not removed, and why that is acceptable:
+- If an unlock fails while a spawning child still has a copy of the descriptor, the entry leaves HELD but the OS still holds the lock. The refusal then says "can't be identified". Main says "another LightCraft program" here, so nothing gets worse. The leftover copy is the #680 case and is outside this issue.
+- A sync service that drops another computer's note into a library this process holds: the refusal names that computer, as on main (the earlier review's nit 2). The other computer really does have the library open there.
+- NFS on Linux emulates flock with per-process POSIX locks. A second acquire in the same process then succeeds instead of being refused, so the library opens twice in one process, and the first unlock drops the lock for both. This is a different fault from #2683: nothing is refused and nothing is misnamed. Main does the same, and the pull request's change to the Ok arm (pushing to HELD) does not change what it does. Follow-up, already listed: in acquire's Ok arm (crates/catalog/src/lock.rs, Ok(()) of try_lock), a HELD entry with the same identity means the OS let a per-process lock through. Refuse with InThisProcess and release. HELD now carries the data needed for that. Not verified here: there is no NFS mount.
+
+Checks for this section: cargo test -p lightcraft-catalog --lib lock on 9f29387d1 (28 passed, 1 ignored helper). Throwaway probe tests on main ed55d2f8 and on the head, as described above. Not run: Windows, macOS, real FAT/exFAT/NFS/SMB volumes, and the ui-egui suites.
