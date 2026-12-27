@@ -321,8 +321,9 @@ impl App {
         let asked = self.0.quit_asked_while_closing(ctx) || close_button;
         #[cfg(target_os = "macos")]
         let asked = {
-            // (a quit Finder sent counts in the record once taken; its opens wait for the retry)
-            if let Some(window) = self.2.as_mut() {
+            // (a quit Finder sent counts in the record of quits once taken; its opens wait in the
+            // record of Finder's opens, which every way out reads)
+            if let Some(window) = self.2.as_ref() {
                 window.finder.receive();
             }
             self.4.as_ref().is_some_and(native_menu::NativeMenu::take_quit) || asked
@@ -379,8 +380,8 @@ impl App {
             return;
         };
         // (a quit asked for counts whether the window read it or not, until the person took it
-        // back, and opens it took but had not handed to the app: the retry is given them)
-        let (finder_paths, finder_quit) = window.finder.retry_requests();
+        // back; Finder's opens the app was not handed are given to the retry, as `main` does)
+        let (finder_paths, quit) = window.finder.record().take_for_retry(Vec::new());
         let app = &self.0;
         let in_memory = MEMORY_SESSION.load(std::sync::atomic::Ordering::Relaxed);
         // files the app holds already (at the library chooser, waiting to be imported, or handed
@@ -390,7 +391,7 @@ impl App {
         let unsaved = start.watch.unsaved();
         let after = window_gpu::after_loss(window_gpu::Loss {
             first_frame: before_first_frame,
-            quit: finder_quit || start.quit.asked(),
+            quit,
             unsaved: unsaved.is_some(),
             too_soon: lost_again_too_soon(window_gpu::relaunched_after_gpu_lost(), running_for),
             in_memory,
@@ -966,8 +967,9 @@ fn main() -> eframe::Result {
     }
     #[cfg(target_os = "macos")]
     let (mut finder, _finder_events) = finder::install();
+    // what Finder sent that the app was not handed, which every way out reads (issue #6901)
     #[cfg(target_os = "macos")]
-    let finder_intake = finder.intake.clone();
+    let finder_record = finder.record();
     // whether the person asked to quit, still known after the window is gone (issue #6901): the
     // menu bar's Quit and Finder's count in it until the window carries them out, and the window
     // notes what it carries out
@@ -1198,13 +1200,16 @@ fn main() -> eframe::Result {
         if closed_on_loss.is_some() {
             window_lost = window_lost.or_else(|| window_watch.reason()).or_else(|| Some("the window's GPU device was lost".into()));
         }
-        // Finder opens and a quit request the window had not taken yet
+        // Finder opens the app was not handed, taken by the window or not (the window and its
+        // Finder may be gone: a renderer panic), and every quit asked for and not taken back:
+        // chosen in the menu bar or sent by Finder and never read, or one the window was carrying
+        // out
         #[cfg(target_os = "macos")]
-        let (finder_paths, finder_quit) = finder::collect_retry_paths(&finder_intake, retry_paths);
+        let (finder_paths, quit) = finder_record.take_for_retry(retry_paths);
         #[cfg(not(target_os = "macos"))]
-        let (finder_paths, finder_quit) = (Vec::<String>::new(), false);
-        // Launch files waiting for the library chooser (and, on macOS, files the window took from
-        // Finder): a restart would drop them, and choosing a library afterwards would import
+        let (finder_paths, quit) = (Vec::<String>::new(), quit_record.asked());
+        // Launch files waiting for the library chooser (and, on macOS, Finder opens handed to
+        // the app): a restart would drop them, and choosing a library afterwards would import
         // nothing. A renderer retry is handed the launch arguments again, which hold them, except
         // on macOS, where the window that held them is gone.
         let files_held = LAUNCH_FILES_HELD.load(std::sync::atomic::Ordering::Relaxed);
@@ -1213,9 +1218,7 @@ fn main() -> eframe::Result {
         let after = window_lost.is_some().then(|| {
             window_gpu::after_loss(window_gpu::Loss {
                 first_frame: closed_on_loss == Some(true),
-                // (and every quit asked for and not taken back: chosen in the menu bar or taken
-                // from Finder and never read, or one the window was carrying out)
-                quit: finder_quit || quit_record.asked(),
+                quit,
                 unsaved: window_watch.unsaved().is_some(),
                 too_soon: lost_again_too_soon(relaunch_env.after_gpu_lost, running_for),
                 in_memory,
@@ -1295,7 +1298,7 @@ fn main() -> eframe::Result {
         let finish = || nightly_session::finish_once(&session_state, notice_shown.load(std::sync::atomic::Ordering::Relaxed));
         let args: Vec<_> = std::env::args_os().skip(1).collect();
         #[cfg(target_os = "macos")]
-        let (finder_paths, quit_requested) = finder::collect_retry_paths(&finder_intake, retry_paths);
+        let (finder_paths, quit_requested) = finder_record.take_for_retry(retry_paths);
         #[cfg(not(target_os = "macos"))]
         let (finder_paths, quit_requested) = ([], false);
         // asked to quit while the renderer was starting: no other renderer and no error box
@@ -1316,7 +1319,7 @@ fn main() -> eframe::Result {
 
 /// This is a `--memory` session: it writes nothing to the settings folder.
 static MEMORY_SESSION: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-/// Launch or Finder files are still waiting to be imported.
+/// Launch files, or Finder opens handed to the app, are still waiting to be imported.
 static LAUNCH_FILES_HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// The library a GPU-loss restart opens: the launch's choice until a library is open on disk,
@@ -1348,9 +1351,8 @@ fn with_unsaved(what: String, unsaved: Option<&str>) -> String {
 /// problem is up, the library stays as it was.
 fn note_for_restart(host: &App) {
     let app = &host.0;
+    // (not Finder's opens the app was not handed yet: their own record gives them to a retry)
     let held = launch_files_held(app, LAUNCH_FILES_HELD.load(std::sync::atomic::Ordering::Relaxed));
-    #[cfg(target_os = "macos")]
-    let held = held || app.host_import == notices::HostImport::Pending;
     LAUNCH_FILES_HELD.store(held, std::sync::atomic::Ordering::Relaxed);
     if app.library_problem.is_none() {
         let open = app.session.library.as_ref().filter(|l| l.on_disk).map(|l| l.dir.as_path());

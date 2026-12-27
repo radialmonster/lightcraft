@@ -259,7 +259,10 @@ or the agent link (answered; any other request is answered with an error and not
 Finder, and the close button in the pass that finds the loss. Changes the close could not write to disk start nothing (a new copy would open the library without them), and the message names them;
 a loss within two minutes of a GPU-loss restart starts nothing again, not even the next renderer, and shows
 the message; launch files, held for the library chooser or imported straight away, keep the restart from
-starting until their import has finished; Finder opens the window had taken go to the retry. A
+starting until their import has finished, and so do Finder opens once handed to the app. Finder opens not
+handed to the app yet (waiting in Finder's queue, taken by the window, being checked, or waiting behind a
+notice) are kept in one record the window and `main` share (`finder::FinderRecord`), so every way out gives
+them to the retry once, also after a renderer panic took the window with it. A
 renderer chosen after such a failed start is remembered like any other, even when the memory was short
 only for a moment: `LIGHTCRAFT_GPU_BACKEND=dx12` (or `vulkan`, `gl`) picks one by hand.
 

@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 use craft::host::Wake;
@@ -18,37 +18,87 @@ use crate::quit_intent::QuitIntent;
 
 const RECHECK: Duration = Duration::from_millis(250);
 
+/// The window's end of what Finder sends: it takes opens and quits from the [`FinderRecord`],
+/// checks the opens on a worker and hands them to the app.
 pub(super) struct Finder {
-    pub(super) intake: Arc<FileIntake>,
+    record: FinderRecord,
     context: Arc<OnceLock<egui::Context>>,
-    paths: Vec<String>,
-    probe: Option<Probe>,
-    files: Vec<String>,
-    /// A quit was asked for and [`Self::update`] has not handed it to the app yet: counted in the
-    /// host's record of quits, which still needs to know after the window is gone (issue #6901).
+    /// The worker checking the batch in [`Taken::checking`]. On discard the batch is let go and
+    /// only the receiver is kept, until the worker is done and the slot is free.
+    probe: Option<Receiver<Option<LaunchArgs>>>,
+}
+
+/// What Finder sent that the app has not been handed yet, in one record that the window and the
+/// host share (issue #6901): the intake Finder writes to, the opens the window took from it, and
+/// the host's [`QuitIntent`], where a quit taken counts. The window fills it where it reads the
+/// intake and empties it where it hands a file to the app, and nothing of it is kept anywhere
+/// else: so every way out ([`FinderRecord::take_for_retry`]: macOS `App::on_exit`, and `main`
+/// after the event loop, after a renderer panic or a renderer that failed to start) sees each
+/// open the app does not hold, whether the window is still there or not.
+#[derive(Clone)]
+pub(super) struct FinderRecord(Arc<Shared>);
+
+struct Shared {
+    intake: FileIntake,
+    taken: Mutex<Taken>,
     quit: QuitIntent,
 }
 
-struct Probe {
-    // Keep the input for a failed worker. On discard, keep only the receiver until the slot is free.
-    paths: Option<Arc<[String]>>,
-    result: Receiver<Option<LaunchArgs>>,
+/// Opens taken from the intake and not handed to the app yet, by how far they got.
+#[derive(Default)]
+struct Taken {
+    /// Taken, not checked yet.
+    paths: Vec<String>,
+    /// Being checked on the worker ([`Finder::probe`]).
+    checking: Vec<String>,
+    /// Checked, waiting to be handed on (behind a notice, or a quit being asked about).
+    files: Vec<String>,
 }
 
-/// The app creator can be dropped before it sees the Apple events, and the window can stop before
-/// it takes them. Drain the retained inbox on the main thread: the paths stay in the Finder launch
-/// flow, including on subsequent retries, and the flag says a quit was asked for (don't relaunch).
-pub(super) fn collect_retry_paths(intake: &FileIntake, mut paths: Vec<String>) -> (Vec<String>, bool) {
-    let mut quit = false;
-    for request in intake.take() {
-        if matches!(request, Intake::Quit) {
-            quit = true;
-        } else if let Some(batch) = open_paths(request) {
-            paths.extend(batch);
+impl FinderRecord {
+    fn taken(&self) -> MutexGuard<'_, Taken> {
+        self.0.taken.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Take what Finder sent: opens wait in the record to be handed on, a quit counts in the
+    /// host's record of quits.
+    fn receive(&self) {
+        let requests = self.0.intake.take();
+        let mut taken = self.taken();
+        for request in requests {
+            if matches!(request, Intake::Quit) {
+                self.0.quit.finder_taken();
+            } else if let Some(paths) = open_paths(request) {
+                taken.paths.extend(paths);
+            }
         }
     }
-    dedup(&mut paths, &[]);
-    (paths, quit)
+
+    /// For a way out after the window is gone or never came (a renderer retry, macOS
+    /// `App::on_exit`, `main` after the event loop): `earlier` (opens from the previous launch
+    /// not handed on yet), then every open the app was not handed, taken by the window or still in
+    /// the intake, once each; and whether a quit was asked for and not taken back, here or
+    /// anywhere else the host counts one. Emptied as it is read: an open is given to one way out.
+    pub(super) fn take_for_retry(&self, earlier: Vec<String>) -> (Vec<String>, bool) {
+        let mut paths = earlier;
+        {
+            let mut taken = self.taken();
+            let taken = &mut *taken;
+            paths.append(&mut taken.paths);
+            paths.append(&mut taken.checking);
+            paths.append(&mut taken.files);
+        }
+        let mut quit = false;
+        for request in self.0.intake.take() {
+            if matches!(request, Intake::Quit) {
+                quit = true;
+            } else if let Some(batch) = open_paths(request) {
+                paths.extend(batch);
+            }
+        }
+        dedup(&mut paths, &[]);
+        (paths, quit || self.0.quit.asked())
+    }
 }
 
 fn open_paths(request: Intake) -> Option<impl Iterator<Item = String>> {
@@ -79,10 +129,17 @@ impl Finder {
                 ctx.request_repaint();
             }
         }));
-        (Self { intake: Arc::new(intake), context, paths: Vec::new(), probe: None, files: Vec::new(), quit: QuitIntent::default() }, sender)
+        let record = FinderRecord(Arc::new(Shared { intake, taken: Mutex::default(), quit: QuitIntent::default() }));
+        (Self { record, context, probe: None }, sender)
     }
 
-    /// The launch event can arrive before egui exists. Drain it before deciding whether to seed demo photos.
+    /// The record the host reads on its way out, shared with this Finder ([`FinderRecord`]).
+    pub(super) fn record(&self) -> FinderRecord {
+        self.record.clone()
+    }
+
+    /// The launch event can arrive before egui exists. Drain it before deciding whether to seed
+    /// demo photos. What is found is handed on with the launch files: the app holds it from here.
     pub(super) fn launch(
         &mut self,
         ctx: &egui::Context,
@@ -91,50 +148,35 @@ impl Finder {
         retry_paths: Vec<String>,
     ) -> (Vec<String>, Vec<Notice>) {
         let _ = self.context.set(ctx.clone());
-        self.paths = retry_paths;
-        self.receive();
-        dedup(&mut self.paths, &[]);
-        if !self.paths.is_empty() {
-            let found = super::launch_imports(&std::mem::take(&mut self.paths));
+        self.record.taken().paths = retry_paths;
+        self.record.receive();
+        let mut paths = std::mem::take(&mut self.record.taken().paths);
+        dedup(&mut paths, &[]);
+        if !paths.is_empty() {
+            let found = super::launch_imports(&paths);
             self.accept(found, &mut notices);
         }
-        dedup(&mut self.files, &files);
-        files.append(&mut self.files);
+        let mut found = std::mem::take(&mut self.record.taken().files);
+        dedup(&mut found, &files);
+        files.append(&mut found);
         (files, notices)
-    }
-
-    /// The window is closing before [`Self::update`] handed on what is waiting (issue #6901): the
-    /// opens not read yet, those read or being checked but not handed to the app yet, and whether a
-    /// quit was asked for, read or not.
-    pub(super) fn retry_requests(&self) -> (Vec<String>, bool) {
-        let mut taken = self.paths.clone();
-        if let Some(batch) = self.probe.as_ref().and_then(|probe| probe.paths.as_ref()) {
-            taken.extend(batch.iter().cloned());
-        }
-        taken.extend(self.files.iter().cloned());
-        let (paths, quit) = collect_retry_paths(&self.intake, taken);
-        (paths, quit || self.quit.asked())
     }
 
     /// The host's record of quits ([`QuitIntent`]), which counts the one this takes from Finder
     /// until it is handed to the app; the menu and the window count theirs in it too.
     #[cfg(target_os = "macos")]
     pub(super) fn quit_intent(&self) -> QuitIntent {
-        self.quit.clone()
+        self.record.0.quit.clone()
     }
 
     /// Publish pending opens before either native Quit or the viewport close handler can ask.
     pub(super) fn update(&mut self, app: &mut LightcraftApp, ctx: &egui::Context, menu_quit: bool) -> bool {
         if app.host_import == HostImport::Discard {
-            self.paths.clear();
-            self.files.clear();
-            if let Some(probe) = &mut self.probe {
-                probe.paths = None;
-            }
+            *self.record.taken() = Taken::default();
         }
         self.receive();
         self.poll_probe(app, ctx);
-        let quit = self.quit.finder_handed_on();
+        let quit = self.record.0.quit.finder_handed_on();
         if !(quit || menu_quit || app.ui.quit || app.quit_confirmed || ctx.input(|i| i.viewport().close_requested())) {
             self.dispatch(app, ctx);
         }
@@ -142,32 +184,30 @@ impl Finder {
         quit
     }
 
-    /// Take what Finder sent: opens wait to be handed on, a quit counts in the host's record.
-    pub(super) fn receive(&mut self) {
-        for request in self.intake.take() {
-            if matches!(request, Intake::Quit) {
-                self.quit.finder_taken();
-            } else if let Some(paths) = open_paths(request) {
-                self.paths.extend(paths);
-            }
-        }
+    /// Take what Finder sent ([`FinderRecord::receive`]).
+    pub(super) fn receive(&self) {
+        self.record.receive();
     }
 
     fn poll_probe(&mut self, app: &mut LightcraftApp, ctx: &egui::Context) {
         if let Some(probe) = &self.probe {
-            match probe.result.try_recv() {
+            match probe.try_recv() {
                 Ok(result) => self.finish_probe(result, &mut app.notices),
                 Err(TryRecvError::Empty) => return,
                 Err(TryRecvError::Disconnected) => self.finish_probe(None, &mut app.notices),
             }
         }
-        if self.paths.is_empty() {
-            return;
-        }
-        // A single worker keeps the launch classifier's filesystem probes off the frame loop.
-        dedup(&mut self.paths, &[]);
-        let paths: Arc<[String]> = std::mem::take(&mut self.paths).into();
-        let batch = paths.clone();
+        let batch: Arc<[String]> = {
+            let mut taken = self.record.taken();
+            if taken.paths.is_empty() {
+                return;
+            }
+            // A single worker keeps the launch classifier's filesystem probes off the frame loop.
+            let mut paths = std::mem::take(&mut taken.paths);
+            dedup(&mut paths, &[]);
+            taken.checking.clone_from(&paths);
+            paths.into()
+        };
         let repaint = ctx.clone();
         let (send, result) = mpsc::channel();
         let started = std::thread::Builder::new().name("finder-open".into()).spawn(move || {
@@ -175,7 +215,7 @@ impl Finder {
             let _ = send.send(found);
             repaint.request_repaint();
         });
-        self.probe = Some(Probe { paths: Some(paths), result });
+        self.probe = Some(result);
         if let Err(e) = started {
             log::warn!("Finder: could not start the open-path check: {e}");
             self.finish_probe(None, &mut app.notices);
@@ -183,7 +223,12 @@ impl Finder {
     }
 
     fn finish_probe(&mut self, result: Option<LaunchArgs>, notices: &mut Vec<Notice>) {
-        let Some(paths) = self.probe.take().and_then(|probe| probe.paths) else { return };
+        self.probe = None;
+        let paths = std::mem::take(&mut self.record.taken().checking);
+        // (none: the batch was discarded while it was checked)
+        if paths.is_empty() {
+            return;
+        }
         if let Some(found) = result {
             self.accept(found, notices);
         } else {
@@ -193,7 +238,7 @@ impl Finder {
     }
 
     fn accept(&mut self, found: LaunchArgs, notices: &mut Vec<Notice>) {
-        self.files.extend(found.files);
+        self.record.taken().files.extend(found.files);
         notices.extend(found.notices);
         if let Some(library) = found.library {
             notices.push(Notice::new(
@@ -204,11 +249,13 @@ impl Finder {
     }
 
     fn has_files(&self) -> bool {
-        !self.paths.is_empty() || self.probe.as_ref().is_some_and(|probe| probe.paths.is_some()) || !self.files.is_empty()
+        let taken = self.record.taken();
+        !(taken.paths.is_empty() && taken.checking.is_empty() && taken.files.is_empty())
     }
 
+    /// Hand the checked opens to the app: from here on the app holds them, not the record.
     fn dispatch(&mut self, app: &mut LightcraftApp, ctx: &egui::Context) {
-        if self.files.is_empty() {
+        if self.record.taken().files.is_empty() {
             return;
         }
         if library_problem::blocks_queued_import(app, ctx) {
@@ -221,7 +268,7 @@ impl Finder {
         } else {
             app.waiting_import.files.as_slice()
         };
-        let mut files = std::mem::take(&mut self.files);
+        let mut files = std::mem::take(&mut self.record.taken().files);
         dedup(&mut files, existing);
         if let Some(files) = library_problem::hold_dropped(app, ctx, files) {
             app.waiting_import.files.extend(files);
@@ -238,7 +285,7 @@ mod tests {
     const TEST_LIMIT: Duration = Duration::from_secs(60);
 
     fn finish_probe(finder: &mut Finder, app: &mut LightcraftApp) {
-        let result = finder.probe.as_ref().and_then(|probe| probe.result.recv_timeout(TEST_LIMIT).ok());
+        let result = finder.probe.as_ref().and_then(|probe| probe.recv_timeout(TEST_LIMIT).ok());
         assert!(matches!(result, Some(Some(_))), "Finder classification should complete");
         finder.finish_probe(result.flatten(), &mut app.notices);
     }
@@ -246,7 +293,7 @@ mod tests {
     #[test]
     fn successive_renderer_retries_keep_open_batches_for_launch() {
         let (finder, sender) = Finder::new();
-        let retained = finder.intake.clone();
+        let retained = finder.record();
         let first = std::env::temp_dir().join("lightcraft-finder-retry-a.dng");
         let second = first.with_file_name("lightcraft-finder-retry-b.dng");
         let third = first.with_file_name("lightcraft-finder-retry-c.dng");
@@ -254,12 +301,12 @@ mod tests {
         sender.open(vec![first.clone(), second.clone()]);
         drop(finder); // renderer failed before eframe called the app creator
 
-        let (paths, quit) = collect_retry_paths(&retained, Vec::new());
+        let (paths, quit) = retained.take_for_retry(Vec::new());
         assert!(!quit);
         let (mut finder, sender) = Finder::new();
         sender.quit();
         sender.open(vec![second.clone(), third.clone()]);
-        let (paths, quit) = collect_retry_paths(&finder.intake, paths);
+        let (paths, quit) = finder.record().take_for_retry(paths);
         assert!(quit, "a queued quit must stop the relaunch");
         assert_eq!(paths, [&second, &first, &third].map(|p| p.to_string_lossy().into_owned()));
         let (files, notices) = finder.launch(&egui::Context::default(), vec![first.to_string_lossy().into_owned()], Vec::new(), paths);
@@ -293,54 +340,106 @@ mod tests {
         sender.quit();
         let ctx = egui::Context::default();
         let _ = finder.launch(&ctx, Vec::new(), Vec::new(), Vec::new());
-        assert_eq!(collect_retry_paths(&finder.intake, Vec::new()), (Vec::new(), false), "launch took the quit");
+        assert!(finder.record.0.intake.take().is_empty(), "launch took the quit");
         let late = std::env::temp_dir().join("lightcraft-finder-late.dng");
         sender.open(vec![late.clone()]);
-        assert_eq!(finder.retry_requests(), (vec![late.to_string_lossy().into_owned()], true));
+        assert_eq!(finder.record().take_for_retry(Vec::new()), (vec![late.to_string_lossy().into_owned()], true));
     }
 
     /// #6901: a window closing on a lost device takes what Finder sent without handing anything
     /// on: a quit counts in the host's record from then on (a pass that finds the loss or a
     /// closing pass), one sent after the last pass is found when the exit decides, opens wait for
-    /// the retry. Nothing sent: no quit.
+    /// the retry. Nothing sent: no quit. Read as `App::on_exit` reads it (the window still there)
+    /// and as `main` reads it after a renderer panic took the window and its Finder.
     #[test]
     fn a_closing_window_takes_finder_quits_and_keeps_opens() {
         let open = std::env::temp_dir().join("lightcraft-finder-closing.dng");
         let path = open.to_string_lossy().into_owned();
-        for (case, quit, taken_in_a_pass) in [("nothing", false, true), ("in a pass", true, true), ("before the exit", true, false)] {
-            let (mut finder, sender) = Finder::new();
-            let record = finder.quit.clone();
-            sender.open(vec![open.clone()]);
-            if quit {
-                sender.quit();
+        for panicked in [false, true] {
+            for (case, quit, taken_in_a_pass) in [("nothing", false, true), ("in a pass", true, true), ("before the exit", true, false)] {
+                let (finder, sender) = Finder::new();
+                let quits = finder.record.0.quit.clone();
+                let record = finder.record();
+                sender.open(vec![open.clone()]);
+                if quit {
+                    sender.quit();
+                }
+                if taken_in_a_pass {
+                    finder.receive();
+                    assert!(record.0.intake.take().is_empty(), "{case}: taken");
+                    assert_eq!(quits.asked(), quit, "{case}: in the record");
+                }
+                if panicked {
+                    drop(finder);
+                }
+                assert_eq!(record.take_for_retry(Vec::new()), (vec![path.clone()], quit), "{case}, panicked: {panicked}");
             }
-            if taken_in_a_pass {
-                finder.receive();
-                assert!(finder.intake.take().is_empty(), "{case}: taken");
-                assert_eq!(record.asked(), quit, "{case}: in the record");
-            }
-            assert_eq!(finder.retry_requests(), (vec![path.clone()], quit), "{case}");
         }
     }
 
-    /// #6901: opens the window took from the intake but had not handed to the app yet (being
-    /// checked, or waiting behind a notice) go to a renderer retry too.
+    /// #6901: every state a Finder open can be in, on every way out (macOS `App::on_exit` with the
+    /// window still there; `main` after a renderer panic took the window and its Finder, and a try
+    /// with the next renderer: all read [`FinderRecord::take_for_retry`]). An open the app was not
+    /// handed is given to the way out once, and a second reading gives it to no one; one the app
+    /// was handed is not given (the app holds it, which stops a restart instead).
     #[test]
-    fn a_window_closing_keeps_the_opens_it_took() {
-        let (mut finder, sender) = Finder::new();
-        let mut app = LightcraftApp::new(Session::new(), Services::default());
-        let ctx = egui::Context::default();
-        app.notices.push(Notice::new(notices::SETTINGS_FILE_PROBLEM, "Test notice"));
-        let open = std::env::temp_dir().join("lightcraft-finder-taken.dng");
-        let path = open.to_string_lossy().into_owned();
-        sender.open(vec![open]);
-        finder.update(&mut app, &ctx, false);
-        assert!(finder.intake.take().is_empty(), "taken from the intake");
-        assert_eq!(finder.retry_requests(), (vec![path.clone()], false), "being checked");
-        finish_probe(&mut finder, &mut app);
-        finder.update(&mut app, &ctx, false);
-        assert!(finder.has_files(), "waits behind the notice");
-        assert_eq!(finder.retry_requests(), (vec![path], false), "checked, not handed on");
+    fn every_finder_open_is_given_to_a_way_out_once_or_held_by_the_app() {
+        #[derive(Clone, Copy, Debug)]
+        enum State {
+            InTheIntake,
+            Taken,
+            BeingChecked,
+            BehindANotice,
+            HandedOn,
+            HeldAtLaunch,
+        }
+        let states = [State::InTheIntake, State::Taken, State::BeingChecked, State::BehindANotice, State::HandedOn, State::HeldAtLaunch];
+        for panicked in [false, true] {
+            for state in states {
+                let case = format!("{state:?}, panicked: {panicked}");
+                let (mut finder, sender) = Finder::new();
+                let record = finder.record();
+                let mut app = LightcraftApp::new(Session::new(), Services::default());
+                let ctx = egui::Context::default();
+                let open = std::env::temp_dir().join(format!("lightcraft-finder-way-out-{state:?}.dng"));
+                let path = open.to_string_lossy().into_owned();
+                sender.open(vec![open]);
+                let mut launch_files = Vec::new();
+                match state {
+                    State::InTheIntake => {}
+                    State::Taken => finder.receive(),
+                    State::BeingChecked | State::BehindANotice => {
+                        app.notices.push(Notice::new(notices::SETTINGS_FILE_PROBLEM, "Test notice"));
+                        finder.update(&mut app, &ctx, false);
+                        assert!(finder.record.taken().checking.contains(&path), "{case}: checked on the worker");
+                        if matches!(state, State::BehindANotice) {
+                            finish_probe(&mut finder, &mut app);
+                            finder.update(&mut app, &ctx, false);
+                            assert!(finder.record.taken().files.contains(&path), "{case}: waits behind the notice");
+                        }
+                    }
+                    State::HandedOn => {
+                        finder.update(&mut app, &ctx, false);
+                        finish_probe(&mut finder, &mut app);
+                        finder.update(&mut app, &ctx, false);
+                        assert_eq!(app.waiting_import.files, [path.clone()], "{case}: handed to the app");
+                    }
+                    State::HeldAtLaunch => launch_files = finder.launch(&ctx, Vec::new(), Vec::new(), Vec::new()).0,
+                }
+                let handed = matches!(state, State::HandedOn | State::HeldAtLaunch);
+                if panicked {
+                    drop(finder);
+                }
+                let given = record.take_for_retry(Vec::new()).0;
+                let held = crate::launch_files_held(&app, false) || launch_files.contains(&path);
+                if handed {
+                    assert!(given.is_empty() && held, "{case}: the app holds it, the way out is not given it: {given:?}");
+                } else {
+                    assert!(given == [path.clone()] && !held, "{case}: given once, not held: {given:?}");
+                }
+                assert!(record.take_for_retry(Vec::new()).0.is_empty(), "{case}: never given twice");
+            }
+        }
     }
 
     #[test]
@@ -411,7 +510,7 @@ mod tests {
 
         finder.update(&mut h.app, &ctx, false);
         if let Some(probe) = &finder.probe {
-            let result = probe.result.recv_timeout(TEST_LIMIT).ok().flatten();
+            let result = probe.recv_timeout(TEST_LIMIT).ok().flatten();
             finder.finish_probe(result, &mut h.app.notices);
         }
         finder.update(&mut h.app, &ctx, false);
