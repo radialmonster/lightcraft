@@ -81,3 +81,77 @@ Checks run (worktree at 80b50d71, RUST_TEST_THREADS default and 2)
 - cargo fmt --all --check: ok. cargo clippy -p lightcraft-engine -p lightcraft-catalog --lib --tests -D warnings: ok.
 Not run: mcp and ui-egui tests (crates unchanged by the newest commit), wasm check, cargo xtask ci, Windows/macOS,
 a build of the merge base.
+
+Root cause
+Done over the whole pull request (all ten commits from abbe8f20 to 80b50d71). I found each cause from the code before
+reading the author's report or the review above. Then I tried to reach the same fault another way. No code changed.
+
+1. Batch stopped partway (abbe8f20, 5f27f88d). Cause: look_profiles::add saved the preferences with `?` inside the
+   profile step, so a failed save returned before the .dcp, preset and effect steps. Fix: add() no longer saves.
+   profile.import and preset.import each save once at the end and put `notSaved` beside the rows. That removes the
+   cause. Other paths tried: dcp_profiles::import_files has no save of its own (its only save_prefs is in delete,
+   dcp_profiles.rs:204). mask_effect_files::add_found no longer saves. The desktop file.importProfiles runs the two
+   commands one after the other, and each reports notSaved. mask.importEffects (mask_effect_files.rs:499-502) still
+   returns an error after the effects are in the session. It has one step, so nothing is skipped, and main does the
+   same. Follow-up below.
+2. Reimported Look reopened with its old settings and the new colour table (abbe8f20, ad280bd5, 023c5954, 5f27f88d,
+   83c3d6ba). Cause: the copy file was changed in place before the prefs.json entry that describes it was saved, so
+   the two could not be committed together. Fix: every changed copy goes to a new file, and the old one is deleted
+   only after a prefs save lands (look_profiles.rs write_copy; library.rs save_prefs and
+   remove_copies_after_prefs_save). Because saved prefs only ever name a file that is never changed, prefs.json
+   stays the one commit point. That removes the cause; it is not a guard at one caller. Other paths tried: no other
+   code writes a Look copy. write_profile_copy is only called by XMP, .cube and .dcp import. .cube and .dcp copies are
+   only written for newly minted ids, so they are never a changed version of a copy the prefs name. Rename, move and
+   group changes only edit prefs. The lists replaced_copies and unsaved_copies are what deferred deletion needs, not
+   lists kept in step by hand: each is filled at one point (the import's write) and emptied at one point (a landed
+   save). The lock condition comes with a reason: a library opened without its lock may also be open in another
+   process whose prefs name the old copy. Deleting safely there would need coordination between processes.
+3. A replacement deleted a copy another profile names under an alias (cda46cd9, b5a9a7d1, 72cbbeb4, 80b50d71). Cause:
+   whether a file was still in use was decided by comparing path strings. Fix: one place decides, NamedFiles::names
+   (lut_profiles.rs ~916-950): the path first, then the file's identity on disk. An identity or metadata that can't be
+   read keeps the file. It is used by every LUT/Look removal: the cleanup after a save, the immediate removal of a
+   copy no save named, deleteImported and deleteGroup. That removes the cause. Other path tried:
+   profile.deleteCamera (dcp_profiles.rs:189-199) deletes a .dcp copy by its own path without that check. Main does
+   the same and this pull request doesn't touch it, so it is a follow-up (already listed above).
+4. Prefs unreadable at open (cda46cd9, b5a9a7d1). Cause: the session cannot know which copies the prefs on disk name,
+   and the copy writer replaced any file under the name it chose. Fix at the writer: a copy never takes a name that
+   already exists (write_profile_copy). The prefs_unread flag only delays the "never saved" shortcut. It is needed
+   because the prefs' contents cannot be known, and it can only delay a deletion, never cause one.
+5. Two sessions writing the same copy name (80b50d71). Cause: the free name was checked, then written with a rename
+   that replaces. Fix in the shared writer: publish without replacing (write_new_group_durable: a hard link, or an
+   exclusive create) and take the next name on AlreadyExists. That covers all three kinds of copy. Other paths tried:
+   save_prefs's write_atomic returns an error only when the rename itself fails (safe_file.rs replace_with; a
+   directory sync error is ignored). So a save reported as failed never left the new prefs on disk, and the
+   "never saved" shortcut can't delete a copy that the prefs on disk name.
+6. An imported preset named a profile prefs.json never got (80b50d71). Cause: presets.json keeps the id its
+   profile.look resolved to, and it is saved separately from prefs.json, so the stored id is a cache that can go
+   stale. Fix: the reference is resolved again against the loaded profiles at open (library.rs after presets.json,
+   profile_refs::refresh). This treats the stored id as derived data, which fits every order of saves and older
+   files, so it removes the cause for presets that carry a reference. Other path tried: a preset with only an id
+   (preset.create from a photo, or any preset after preset.update, which drops profile.look). Through it,
+   a preset (or a photo's develop settings in the catalog) can still name an imported profile that prefs.json never
+   got: import a profile whose save fails, create or update a preset with it, close, reopen. refresh skips it
+   (profile_refs.rs:171, the same as apply() returning None). mint_id (lut_profiles.rs:690, look_profiles.rs:666)
+   reuses the id for the next import with the same group and name. Main does the same: it also kept the profile in
+   the session after a failed save. Preset creation, preset.update and catalog edits are not touched here. It is a
+   follow-up, not a finding. The new comment at library.rs ~1363 says "a preset never applies a profile the library
+   doesn't hold", which is true only for presets with a reference (nit).
+7. Toast and batch runners (83c3d6ba, 2eeef514). The toast uses unsaved_seen and toast_once_saved, the mechanism main
+   already uses for Edit In (menus/files.rs:311-371). result_not_saved extends main's list of result shapes with
+   `imported` and the nested `profiles`. I checked every command result that carries notSaved: only map.rs results
+   have it besides these, and none of them has an `imported` array, so nothing is counted wrongly. Main already keeps
+   this as a list of shapes; that is not new here.
+
+Conclusion: every fix is made where its cause is, and the flags and lists each come with a reason why the cause
+can't be removed. Verdict unchanged: CLEAN.
+New follow-ups:
+- mask.importEffects reports a failed save as an error after its effects are in the session
+  (crates/engine/src/cmd/mask_effect_files.rs:499-502). Scenario: read-only prefs.json, import effects: the effects are
+  usable and the save is retried, but the agent gets an error and no rows. It would answer with notSaved like its two
+  sibling commands.
+- A preset or photo that names an imported profile only by id (no profile.look) keeps an id that prefs.json never got
+  (crates/engine/src/profile_refs.rs:171, crates/engine/src/cmd/lut_profiles.rs:690). Scenario above; a later import
+  with the same group and name takes the id.
+Checks for this section: code reading of the diff 47d9fef1..80b50d71 and the paths named. No build or test run (there
+is no build cache here and a first build takes about 35 minutes; the probes in 6 are traced through the code, not run).
+The test runs listed above are the earlier review's.
