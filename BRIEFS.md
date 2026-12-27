@@ -583,3 +583,12 @@ Report: one REVIEW line and the PR body sentences for the final state (d6's and 
 
 ## regress-6997-d2
 Regression pass only (REVIEW.md) over the whole diff of pull request #6997 at claude/6997-d2 (c1126445b) against its merge base with upstream main: photos with few, many and too many spots, plain and brushed, on the CPU, the GPU, the web worker, smart previews, thumbnails, exports, the CLI and MCP: which picture, stored list, refusal, message, cache key, undo step or timing differs from main? Photos and presets people already have count most. An earlier review was CLEAN (claude/report-6997-d2-review); don't repeat it. Report: branch claude/report-6997-d2r-review (orphan, REPORT.md only), first two lines as REVIEW.md gives them, the list, findings.
+
+## 6941-d7
+Pull request #6941, next step, as FIX.md says (neighbour list and half-right-fix tests included). Exception to the header: new branch claude/6941-d7 = claude/6941-d6 (5e24387f4) plus ONE commit (run the tests before the first push so one commit is enough); no merge of main. Report claude/report-6941-d7. Read claude/report-6941-d6-review.
+1. Its finding 1: Convert to DNG finds and reuses a DNG converted before this change (neutral colour tags) as the import probe already does. One shared rule for "this DNG is an earlier conversion of this raw" if the two places can share it; the second encode runs only when the first comparison failed and an older file of that raw is there. Say which colour the reused file has afterwards and why that is right for the photo. Go through every other place that compares or looks up DNGs, tags or colours written by an older version (Export's reuse, merges, Smart Previews, verify after convert, re-import of duplicates, sidecars) and list each as covered, changed or not affected.
+2. Its first nit: where the web drops dcp, send the choice as decoded without a profile, if it stays a small change.
+3. The two needless re-decodes stay follow-ups.
+Tests: the neutral DNG beside the raw is reused; a DNG of another picture or with other sensor data isn't; the new colour's own DNG still is.
+Run the convert, dng, import::job and infrared tests of the engine, the web lib tests if touched, fmt, clippy -D warnings, the wasm check.
+Report: the reply line for PRRT_kwDOU1ac_M7JLUOa for the final state (it corrects an earlier reply), one REVIEW line for d6 and d7 together, the PR body sentences, checks run and not run.
