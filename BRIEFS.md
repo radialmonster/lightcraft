@@ -1108,3 +1108,9 @@ Pull request #7019: new branch claude/7019-d7 = claude/7019-d6 (b2d74b147). See 
 3. The follow-up in the review (a photo's or a preset's kept reference is never resolved when the profile is imported later): only if it falls out of item 1; else leave it.
 Tests: the review's probe (DOCTYPE; a second crs:Look; an odd Amount form); a sidecar without UUID, then a reference with one, save over, read again; each writer; a reference over the size bound; an old library and an old sidecar.
 Run the develop, catalog and engine tests of sidecar, profile_refs, presets, paste, sync, export, convert, fmt, clippy -D warnings, layers, parity, wasm.
+
+## 7002-d8
+Pull request #7002: new branch claude/7002-d8 = claude/7002-d7 (718b1a4a1) plus ONE small commit. No merge of main. Read claude/report-7002-d7-review (finding 1 and the two nits) and claude/report-7002-d7.
+Finding 1 is about words that promise more than the code does: a row opened by the expansion keeps its slot when the person collapses it later, as on main. That budget rule is not what this pull request is about, so don't change it here: make the doc of folder_branch_command, the test's name and doc, the reply and the body say exactly what holds (a row collapsed before the expansion reaches it uses none; one it opened keeps its slot). Check every sentence about the limit in the diff (toast, docs/library-shortcuts.md, command help, ui.inspect) against that. Use tr_format! as the crate does.
+Tests: the changed test, panels::left::local, tests::unsaved, mask_limit; fmt; clippy -D warnings for the crate.
+Report: a line each for PRRT_kwDOU1ac_M7JPNP- and PRRT_kwDOU1ac_M7JQZFw (each starting with its id; the second says the same is settled in the commit of d7), the linked-issue reply corrected, one REVIEW line, the FULL PR body draft, checks run and not run.
