@@ -1,0 +1,12 @@
+## REVIEW wanikhawar 2026-12-27T16:18:56Z 39facb932
+Review against `storytold/lightcraft:main@d646a0da8f67` at head `39facb932c27`.
+
+**Verdict.** Refresh against main. No new standalone code finding verified.
+
+- Head `39facb932c274d2b88ce4c9198076820c7fe744e`. Base `main`, diff base `b51c8c56f6901ddbf58f998a14db821113f86b4f`. Git simulation reports a What's New conflict only. No unresolved thread. [PR #7013](https://github.com/storytold/lightcraft/pull/7013) [Issue #6262](https://github.com/storytold/lightcraft/issues/6262)
+- The initial join is retained if its smoothed result preserves own knots. Otherwise the held join starts at the last own knot and is validated against the smoothed curve that the renderer will use. The DRO path lowers the two curves before joining. Tests exercise both cases and the extended shoulder. The known V1–V4 shoulder difference and lack of a real RAW comparison are disclosed. The older concern that the version bump forces a download of online-only originals was preexisting on the PR's branch. #7148 is closed and current main checks placeholders on refresh; preserve that guard in integration. Look 43 and render cache 107 are free on pinned main and shared with queued PRs, so recheck both before the final integration. [Join validation](https://github.com/storytold/lightcraft/blob/39facb932c274d2b88ce4c9198076820c7fe744e/crates/engine/src/camera_preview/proxy.rs#L787) [DRO and fallback](https://github.com/storytold/lightcraft/blob/39facb932c274d2b88ce4c9198076820c7fe744e/crates/engine/src/camera_preview/look_fit.rs#L99) [Tests](https://github.com/storytold/lightcraft/blob/39facb932c274d2b88ce4c9198076820c7fe744e/crates/engine/src/camera_preview/tests.rs) [Issue #7148](https://github.com/storytold/lightcraft/issues/7148) [Main's placeholder check](https://github.com/storytold/lightcraft/blob/d646a0da8f672cd97b7deb21e74e4579ed895307/crates/engine/src/cmd/previews.rs#L2094)
+- **CI.** pinned Linux lint and four shards passed, SonarCloud scan and CodeRabbit passed. The Windows workflow was green but the gate was skipped by scope. Nightly macOS was skipped. [Linux](https://github.com/storytold/lightcraft/actions/runs/52101132930) [Windows scope](https://github.com/storytold/lightcraft/actions/runs/52101132781) [SonarCloud](https://github.com/storytold/lightcraft/actions/runs/52101132706)
+
+<!-- reviewer:radialmonster:7013:39facb932c274d2b88ce4c9198076820c7fe744e -->
+
+

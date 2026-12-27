@@ -1,0 +1,12 @@
+## REVIEW wanikhawar 2026-12-27T16:18:30Z d30a11426
+Review against `storytold/lightcraft:main@d646a0da8f67` at head `d30a11426697`.
+
+Reviewed head `d30a11426697f4a6f5913ae7adcd737ba533961a`. GitHub-associated `main` SHA `189649f6b42843a3a7377b3ec07ecb1056f53492`.
+
+**Resolve the frame conflict, then recheck integration.** No remaining code finding on the pinned head. Conflict is `crates/ui-egui/src/app/frame.rs`. The previous torn-marker finding is fixed by bounded append records. Reading the last newline-terminated entry preserves the earlier stage if the newest record tears. The watchdog refreshes the timestamp and reports it as last recorded. Verified renderer reset clears its first-view state and the People view waits for initial ordering. Tests cover torn writes, hung-stage timing, hidden-window input, completion and a renderer reset. [issue #260](https://github.com/storytold/lightcraft/issues/260) · [apps/lightcraft/src/startup_stages.rs:156](https://github.com/storytold/lightcraft/blob/d30a11426697f4a6f5913ae7adcd737ba533961a/apps/lightcraft/src/startup_stages.rs#L156) · [apps/lightcraft/src/startup_stages.rs:196](https://github.com/storytold/lightcraft/blob/d30a11426697f4a6f5913ae7adcd737ba533961a/apps/lightcraft/src/startup_stages.rs#L196) · [apps/lightcraft/src/startup_stages.rs:349](https://github.com/storytold/lightcraft/blob/d30a11426697f4a6f5913ae7adcd737ba533961a/apps/lightcraft/src/startup_stages.rs#L349) · [apps/lightcraft/src/startup_stages.rs:975](https://github.com/storytold/lightcraft/blob/d30a11426697f4a6f5913ae7adcd737ba533961a/apps/lightcraft/src/startup_stages.rs#L975) · [crates/ui-egui/src/render/thumbnail_tests.rs:3810](https://github.com/storytold/lightcraft/blob/d30a11426697f4a6f5913ae7adcd737ba533961a/crates/ui-egui/src/render/thumbnail_tests.rs#L3810) · [discussion](https://github.com/storytold/lightcraft/pull/6933#discussion_r5064878817).
+
+Linux and Windows lint and four shards passed for this head. Linux checkout was `1b9f58cbfb30ba340e557857c3886d307439c1b3` against `189649f6b42843a3a7377b3ec07ecb1056f53492`. The current frame conflict is on newer main. No real native launch or macOS run was available. [Linux CI](https://github.com/storytold/lightcraft/actions/runs/52103572510) · [Windows CI](https://github.com/storytold/lightcraft/actions/runs/52103572568).
+
+<!-- reviewer:radialmonster:6933:d30a11426697f4a6f5913ae7adcd737ba533961a -->
+
+

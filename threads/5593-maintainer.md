@@ -1,0 +1,13 @@
+## REVIEW wanikhawar 2026-12-27T16:18:28Z 731c0abe2
+Review against `storytold/lightcraft:main@d646a0da8f67` at head `731c0abe26aa`.
+
+**Verdict.** Keep draft. The existing P3 toast finding reproduces by inspection. No independent blocker verified.
+
+- Head `731c0abe26aa80de59a8a7a6574ab1d259d5eb6b`. Base `main`, diff base `ee3ec8a06b8e43e049bb3c6b5a711d85705d3422`. Conflicts in `cmd/library/specs.rs` and `tests/import.rs`. Latest GitHub review decision is changes requested. [PR #5593](https://github.com/storytold/lightcraft/pull/5593) [Issue #4252](https://github.com/storytold/lightcraft/issues/4252) [Issue #6114](https://github.com/storytold/lightcraft/issues/6114) [Issue #6115](https://github.com/storytold/lightcraft/issues/6115)
+- **P3, new, existing unresolved thread.** At `crates/ui-egui/src/menus/files.rs:419`, an Edit In that succeeds in launching and stacking and has a stale-match warning or a Recently Deleted restoration notice sets no recovery text when only the save is pending. When the transient save error clears, `app.rs:1004` replaces the still-running notice with “Library saved.” Treat nonempty `notes` as a reason to retain the post-save text even when every photo was stacked. This is the same finding already on GitHub and should be referenced once. [Existing thread](https://github.com/storytold/lightcraft/pull/5593#discussion_r5064878837) [Success branch](https://github.com/storytold/lightcraft/blob/731c0abe26aa80de59a8a7a6574ab1d259d5eb6b/crates/ui-egui/src/menus/files.rs#L409) [Save recovery](https://github.com/storytold/lightcraft/blob/731c0abe26aa80de59a8a7a6574ab1d259d5eb6b/crates/ui-egui/src/app.rs#L1000)
+- The patched import uses `onDeleted: skip`, and `prove_match` checks bytes and matching names and resolves the record that owns the file before `reused_copy` restores it. The stale-match limit returns before restore, tests exercise older copy names, unrelated and virtual matches, and file restoration. Renamed originals remain a known limitation. An initial nested import error after export also still leaves the published output, matching the base path. [Proof and owner resolution](https://github.com/storytold/lightcraft/blob/731c0abe26aa80de59a8a7a6574ab1d259d5eb6b/crates/engine/src/cmd/convert.rs#L887) [Tests](https://github.com/storytold/lightcraft/blob/731c0abe26aa80de59a8a7a6574ab1d259d5eb6b/crates/engine/src/tests/xmp.rs) [Issue #6138](https://github.com/storytold/lightcraft/issues/6138)
+- **CI.** CodeRabbit skipped. No pinned Actions run or other commit status upstream, and no pinned fork Actions run. The earlier AutoCraft lint patch failure cited in discussion does not establish a failure at this head.
+
+<!-- reviewer:radialmonster:5593:731c0abe26aa80de59a8a7a6574ab1d259d5eb6b -->
+
+

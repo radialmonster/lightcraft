@@ -1,0 +1,14 @@
+## REVIEW wanikhawar 2026-12-27T16:18:25Z 0718aeb5a
+Review against `storytold/lightcraft:main@d646a0da8f67` at head `0718aeb5ac62`.
+
+Reviewed head `0718aeb5ac623e3fdd69c76e4844358b34dc4354`. GitHub-associated `main` SHA `076d19650933996359858a773f952f6a782fac80`.
+
+**Ready on code review. Mergeable.** No current code finding. The old render-cache collision is fixed. The PR uses 107 and pinned main uses 106. The legacy Restore branch keys off the absence of a recorded white even when the new estimator declines, taking valid derived white from the copy while still comparing sensor samples. Header fallback, offline proxy behavior, and camera-profile format separation are covered by synthetic tests. The full raw proxy rebuild and the single color change on edited raws without recorded WB are disclosed. No real-corpus assessment was performed. [crates/raw/src/convert.rs:19](https://github.com/storytold/lightcraft/blob/0718aeb5ac623e3fdd69c76e4844358b34dc4354/crates/raw/src/convert.rs#L19) · [crates/engine/src/import/job.rs:1063](https://github.com/storytold/lightcraft/blob/0718aeb5ac623e3fdd69c76e4844358b34dc4354/crates/engine/src/import/job.rs#L1063) · [crates/engine/src/import/job/tests.rs:218](https://github.com/storytold/lightcraft/blob/0718aeb5ac623e3fdd69c76e4844358b34dc4354/crates/engine/src/import/job/tests.rs#L218) · [crates/engine/src/tests/import.rs:5214](https://github.com/storytold/lightcraft/blob/0718aeb5ac623e3fdd69c76e4844358b34dc4354/crates/engine/src/tests/import.rs#L5214) · [crates/engine/src/camera_profiles.rs:1318](https://github.com/storytold/lightcraft/blob/0718aeb5ac623e3fdd69c76e4844358b34dc4354/crates/engine/src/camera_profiles.rs#L1318) · [crates/engine/src/media/source.rs:29](https://github.com/storytold/lightcraft/blob/0718aeb5ac623e3fdd69c76e4844358b34dc4354/crates/engine/src/media/source.rs#L29) · [crates/engine/src/media/source.rs:28](https://github.com/storytold/lightcraft/blob/d646a0da8f672cd97b7deb21e74e4579ed895307/crates/engine/src/media/source.rs#L28).
+
+**Tracking mismatch, P3.** The PR still says `Fixes #1273`. The linked six-camera issue is already closed because main reads the actual maker-note values. This PR acts when the decoder supplies no recorded white or matrix and adds an estimator for that separate case. Refresh the issue reference or describe #1273 as background. [Closing explanation](https://github.com/storytold/lightcraft/issues/1273#issuecomment-7938044310) · [Related verification PR](https://github.com/storytold/lightcraft/pull/5686).
+
+Linux and Windows lint and four shards passed for the exact head. Linux checkout was `80abb5e869c38ff3d79f24962840454c227bc4ce` against `076d19650933996359858a773f952f6a782fac80`. [Linux CI](https://github.com/storytold/lightcraft/actions/runs/52116430600) · [Windows CI](https://github.com/storytold/lightcraft/actions/runs/52116430406).
+
+<!-- reviewer:radialmonster:5558:0718aeb5ac623e3fdd69c76e4844358b34dc4354 -->
+
+

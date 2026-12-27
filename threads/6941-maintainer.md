@@ -1,0 +1,13 @@
+## REVIEW wanikhawar 2026-12-27T16:18:34Z cdc0f23bc
+Review against `storytold/lightcraft:main@d646a0da8f67` at head `cdc0f23bc005`.
+
+**Verdict.** Refresh against main. No new standalone code finding verified.
+
+- Head `cdc0f23bc00569417d6b89bba9fddd7f7efc94cc`. Base `main`, diff base `9ec9a60371e75a0b60c5f9bf82d1d057d0085b4e`. Git simulation reports a What's New conflict only. No unresolved thread. [PR #6941](https://github.com/storytold/lightcraft/pull/6941) [Issue #2307](https://github.com/storytold/lightcraft/issues/2307)
+- Eligibility checks for a black-and-white camera JPEG with sufficient light, a recorded white the samples can use, and no infrared choice. A fit or measured colour wins first. The newer patch distinguishes estimated ERF/MEF white, the stored infrared choice under a DCP, and the active infrared look. Ordinary source, cache, DNG export and conversion paths carry that distinction. Legacy DNG restore retries against the neutral fallback only when it can differ, without holding a third decoded mosaic concurrently. [Colour selection](https://github.com/storytold/lightcraft/blob/cdc0f23bc00569417d6b89bba9fddd7f7efc94cc/crates/engine/src/camera_preview/colour.rs#L195) [White provenance guard](https://github.com/storytold/lightcraft/blob/cdc0f23bc00569417d6b89bba9fddd7f7efc94cc/crates/raw/src/spectral.rs#L129) [DCP retained tone](https://github.com/storytold/lightcraft/blob/cdc0f23bc00569417d6b89bba9fddd7f7efc94cc/crates/engine/src/files/load.rs#L185) [Legacy restore and tests](https://github.com/storytold/lightcraft/blob/cdc0f23bc00569417d6b89bba9fddd7f7efc94cc/crates/engine/src/import/job.rs)
+- Known interpretation change across existing RAWs is limited to qualifying files. Recheck look 43 and cache 107 at actual merge because #7013 uses both and #6997 uses cache 107. The original issue's real Panasonic image was unverified in this review. [Look version](https://github.com/storytold/lightcraft/blob/cdc0f23bc00569417d6b89bba9fddd7f7efc94cc/crates/engine/src/camera_preview.rs#L124) [Cache version](https://github.com/storytold/lightcraft/blob/cdc0f23bc00569417d6b89bba9fddd7f7efc94cc/crates/engine/src/media/source.rs#L30)
+- **CI.** Linux lint and all four test shards passed, Windows lint, build and all four test shards passed, and SonarCloud scan passed. CodeRabbit and nightly macOS were skipped. [Linux](https://github.com/storytold/lightcraft/actions/runs/52099295265) [Windows](https://github.com/storytold/lightcraft/actions/runs/52099295155) [SonarCloud](https://github.com/storytold/lightcraft/actions/runs/52099295141)
+
+<!-- reviewer:radialmonster:6941:cdc0f23bc00569417d6b89bba9fddd7f7efc94cc -->
+
+
