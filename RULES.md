@@ -9,3 +9,6 @@
 - A bug fix has a test that fails without it (run it reverted and say so). Tests assert relations, not exact chosen values; no shared ids/globals that race at RUST_TEST_THREADS=2. Never weaken or ignore a test.
 - Say which checks ran and which did not; never report an unrun check as passed.
 - Be economical: grep before reading, read only the parts needed, keep the final report short, plain text, no tables.
+
+## Code for other systems (added 12-27, after a Windows build failed on GitHub)
+Your machine compiles Linux only. When you change a function's parameters, a type, a field or an enum, search the WHOLE repository for its uses with plain text search, code and tests under `cfg(windows)`, `cfg(target_os = "macos")` and `cfg(target_arch = "wasm32")` included, and read each one against the new form. A fix lane lists these places in its report; a review lane searches by itself and does not take the list over.
