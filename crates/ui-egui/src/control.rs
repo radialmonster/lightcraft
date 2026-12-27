@@ -655,9 +655,13 @@ fn execute(app: &mut LightcraftApp, ctx: &egui::Context, req: &ControlRequest) -
     }
     // a Redo of Convert to DNG that must read the DNG again first is answered when the redo is done or refused,
     // not with `pending` before the catalog has changed (the task that checks the DNG takes the reply). So is an Undo
-    // or Redo of Move Files to Trash, once its files have moved. So is Edit In or Open Original once it is known
-    // whether the editor started (in the Flatpak that shows a moment after the start, #4609)
-    let later = matches!(id, "edit.undo" | "edit.redo" | "photo.editInPhotoCraft" | "photo.editInExternal" | "photo.openOriginalInExternal");
+    // or Redo of Move Files to Trash, once its files have moved. Export with Previous to a saved folder is answered
+    // when the folder has been checked, with what the export then gave or the error. Edit In or Open Original is
+    // answered once it is known whether the editor started (in the Flatpak that shows a moment after the start, #4609)
+    let later = matches!(
+        id,
+        "edit.undo" | "edit.redo" | "app.exportPrevious" | "photo.editInPhotoCraft" | "photo.editInExternal" | "photo.openOriginalInExternal"
+    );
     if later {
         app.tasks.reply_later = Some(req.reply.clone());
     }
