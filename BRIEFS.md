@@ -1151,3 +1151,11 @@ The note: on a first launch where the default size reaches the screen on one sid
 Tests: a table of those; a saved size on the same screens; repeated launches settle on one size.
 Run the ui-egui window_place and prefs tests, the app's start tests, fmt, clippy -D warnings.
 Report: a line for the thread starting with its id, one REVIEW line, a section "Root cause", the FULL PR body draft, checks run and not run.
+
+## 6942-d10
+Pull request #6942: new branch claude/6942-d10 = claude/6942-d9 (b0c5b1444) plus ONE commit. No merge of main. Read threads/6942.md (one new maintainer note, written on 6384dcbb0), claude/report-6942-d9 and claude/report-6942-d8-review.
+The note: when a HEIF primary is admitted, the codec may still decode an embedded thumbnail, which is held only to the codec's general pixel limit, not to the process's limit. The cause to look for: admission prices one picture, and the decoder then picks another. Admission and decoding must be about the same picture: choose the picture once, price it, and decode that one; every alternate the decoder may fall back to is priced before it is decoded. Look for the same fault in every other loader that picks among pictures (JPEG and raw previews, DNG previews and proxies, AVIF, TIFF pages, PSD composites, video posters if any), and say for each how the pick and the price are tied.
+If the codec can't be told which picture to take without a change in the pinned library, say so and give the smallest safe form here; don't change the pin.
+Tests: primary admitted and thumbnail over budget (the primary is shown); primary refused and thumbnail admitted; both refused; an ordinary file unchanged, with the same number of decodes as main.
+Run the engine tests memory, files, heif, merge; the codecs tests with heif; fmt; clippy -D warnings with and without heif; wasm if its target is there.
+Report: a line for the thread starting with its id, one REVIEW line for all commits since 6384dcbb0, a section "Root cause", the FULL PR body draft for the final state (under 6000 characters), checks run and not run.
