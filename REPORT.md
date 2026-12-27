@@ -143,5 +143,5 @@ Checks run
 - d7's line trash_job.rs:408 removed: both new Trash tests fail, the probe passes (so the tests guard the change, and
   the hang comes from it). Line restored.
 - cargo clippy -p lightcraft-engine --all-targets -- -D warnings: clean.
-- cargo test -p lightcraft-ui-egui --lib -- dialogs::import: still building when this was first pushed (see below).
+- cargo test -p lightcraft-ui-egui --lib -- dialogs::import (RUST_TEST_THREADS=2): 45 passed, 0 failed (the four move_cancel_tests included).
 Not run: the full engine and ui-egui suites, cargo xtask ci, the wasm check, Windows/macOS, the desktop app by hand.
