@@ -32,7 +32,7 @@ pub(super) struct Finder {
 /// host share (issue #6901): the intake Finder writes to, the opens the window took from it, and
 /// the host's [`QuitIntent`], where a quit taken counts. The window fills it where it reads the
 /// intake and empties it where it hands a file to the app, and nothing of it is kept anywhere
-/// else: so every way out ([`FinderRecord::take_for_retry`]: macOS `App::on_exit`, and `main`
+/// else: so every way out ([`FinderRecord::for_retry`]: macOS `App::on_exit`, and `main`
 /// after the event loop, after a renderer panic or a renderer that failed to start) sees each
 /// open the app does not hold, whether the window is still there or not.
 #[derive(Clone)]
@@ -80,29 +80,20 @@ impl FinderRecord {
     /// For a way out after the window is gone or never came (a renderer retry, macOS
     /// `App::on_exit`, `main` after the event loop): `earlier` (opens from the previous launch
     /// not handed on yet), then every open the app was not handed, taken by the window or still in
-    /// the intake, once each; and whether a quit was asked for and not taken back, here or
-    /// anywhere else the host counts one. Emptied as it is read: an open is given to one way out.
-    pub(super) fn take_for_retry(&self, earlier: Vec<String>) -> (Vec<String>, bool) {
+    /// the intake (which this takes as the window would), once each; and whether a quit was asked
+    /// for and not taken back, here or anywhere else the host counts one. Read, not emptied: each
+    /// way out ends the process, and a second reading gives the same answer.
+    pub(super) fn for_retry(&self, earlier: Vec<String>) -> (Vec<String>, bool) {
+        self.receive();
         let mut paths = earlier;
         {
-            let mut taken = self.taken();
-            let taken = &mut *taken;
-            paths.append(&mut taken.paths);
-            paths.append(&mut taken.checking);
-            paths.append(&mut taken.files);
-            paths.append(&mut taken.aside.0);
-            paths.append(&mut taken.aside.1);
-        }
-        let mut quit = false;
-        for request in self.0.intake.take() {
-            if matches!(request, Intake::Quit) {
-                quit = true;
-            } else if let Some(batch) = open_paths(request) {
-                paths.extend(batch);
+            let taken = self.taken();
+            for list in [&taken.paths, &taken.checking, &taken.files, &taken.aside.0, &taken.aside.1] {
+                paths.extend(list.iter().cloned());
             }
         }
         dedup(&mut paths, &[]);
-        (paths, quit || self.0.quit.asked())
+        (paths, self.0.quit.asked())
     }
 }
 
@@ -320,12 +311,12 @@ mod tests {
         sender.open(vec![first.clone(), second.clone()]);
         drop(finder); // renderer failed before eframe called the app creator
 
-        let (paths, quit) = retained.take_for_retry(Vec::new());
+        let (paths, quit) = retained.for_retry(Vec::new());
         assert!(!quit);
         let (mut finder, sender) = Finder::new();
         sender.quit();
         sender.open(vec![second.clone(), third.clone()]);
-        let (paths, quit) = finder.record().take_for_retry(paths);
+        let (paths, quit) = finder.record().for_retry(paths);
         assert!(quit, "a queued quit must stop the relaunch");
         assert_eq!(paths, [&second, &first, &third].map(|p| p.to_string_lossy().into_owned()));
         let (files, notices) = finder.launch(&egui::Context::default(), vec![first.to_string_lossy().into_owned()], Vec::new(), paths);
@@ -362,7 +353,7 @@ mod tests {
         assert!(finder.record.0.intake.take().is_empty(), "launch took the quit");
         let late = std::env::temp_dir().join("lightcraft-finder-late.dng");
         sender.open(vec![late.clone()]);
-        assert_eq!(finder.record().take_for_retry(Vec::new()), (vec![late.to_string_lossy().into_owned()], true));
+        assert_eq!(finder.record().for_retry(Vec::new()), (vec![late.to_string_lossy().into_owned()], true));
     }
 
     /// #6901: a window closing on a lost device takes what Finder sent without handing anything
@@ -391,16 +382,16 @@ mod tests {
                 if panicked {
                     drop(finder);
                 }
-                assert_eq!(record.take_for_retry(Vec::new()), (vec![path.clone()], quit), "{case}, panicked: {panicked}");
+                assert_eq!(record.for_retry(Vec::new()), (vec![path.clone()], quit), "{case}, panicked: {panicked}");
             }
         }
     }
 
     /// #6901: every state a Finder open can be in, on every way out (macOS `App::on_exit` with the
     /// window still there; `main` after a renderer panic took the window and its Finder, and a try
-    /// with the next renderer: all read [`FinderRecord::take_for_retry`]). An open the app was not
-    /// handed is given to the way out once, and a second reading gives it to no one; one the app
-    /// was handed is not given (the app holds it, which stops a restart instead).
+    /// with the next renderer: all read [`FinderRecord::for_retry`]). An open the app was not
+    /// handed is given to the way out once, and a second reading gives the same; one the app was
+    /// handed is not given (the app holds it, which stops a restart instead).
     #[test]
     fn every_finder_open_is_given_to_a_way_out_once_or_held_by_the_app() {
         #[derive(Clone, Copy, Debug)]
@@ -466,14 +457,14 @@ mod tests {
                 if panicked {
                     drop(finder);
                 }
-                let given = record.take_for_retry(Vec::new()).0;
+                let given = record.for_retry(Vec::new()).0;
                 let held = crate::launch_files_held(&app, false) || launch_files.contains(&path);
                 if handed {
                     assert!(given.is_empty() && held, "{case}: the app holds it, the way out is not given it: {given:?}");
                 } else {
                     assert!(given == [path.clone()] && !held, "{case}: given once, not held: {given:?}");
                 }
-                assert!(record.take_for_retry(Vec::new()).0.is_empty(), "{case}: never given twice");
+                assert_eq!(record.for_retry(Vec::new()).0, given, "{case}: read, not emptied");
             }
         }
     }

@@ -381,7 +381,7 @@ impl App {
         };
         // (a quit asked for counts whether the window read it or not, until the person took it
         // back; Finder's opens the app was not handed are given to the retry, as `main` does)
-        let (finder_paths, quit) = window.finder.record().take_for_retry(Vec::new());
+        let (finder_paths, quit) = window.finder.record().for_retry(Vec::new());
         let app = &self.0;
         let in_memory = MEMORY_SESSION.load(std::sync::atomic::Ordering::Relaxed);
         // files the app holds already (at the library chooser, waiting to be imported, or handed
@@ -1205,7 +1205,7 @@ fn main() -> eframe::Result {
         // chosen in the menu bar or sent by Finder and never read, or one the window was carrying
         // out
         #[cfg(target_os = "macos")]
-        let (finder_paths, quit) = finder_record.take_for_retry(retry_paths);
+        let (finder_paths, quit) = finder_record.for_retry(retry_paths);
         #[cfg(not(target_os = "macos"))]
         let (finder_paths, quit) = (Vec::<String>::new(), quit_record.asked());
         // Launch files waiting for the library chooser (and, on macOS, Finder opens handed to
@@ -1298,7 +1298,7 @@ fn main() -> eframe::Result {
         let finish = || nightly_session::finish_once(&session_state, notice_shown.load(std::sync::atomic::Ordering::Relaxed));
         let args: Vec<_> = std::env::args_os().skip(1).collect();
         #[cfg(target_os = "macos")]
-        let (finder_paths, quit_requested) = finder_record.take_for_retry(retry_paths);
+        let (finder_paths, quit_requested) = finder_record.for_retry(retry_paths);
         #[cfg(not(target_os = "macos"))]
         let (finder_paths, quit_requested) = ([], false);
         // asked to quit while the renderer was starting: no other renderer and no error box
