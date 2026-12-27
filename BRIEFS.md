@@ -1377,3 +1377,13 @@ Pull request #1425, next step, as FIX.md says, with its ROOT CAUSE part: new bra
 Tests: the review's probe for a link, a ./ spelling, a case spelling on a case-insensitive volume if a test can make one, in Add, Copy and Move mode; the review dialog lists it as a path duplicate and it can't be ticked. Half-right versions must fail.
 Run the engine tests import, import_move, merge, reload, convert, sync; ui-egui dialogs::import; mcp; fmt; clippy -D warnings; the wasm check.
 Report: as MAINTAINER ROUND 12-27 says (a line for each of the eight threads), plus a section "Root cause".
+
+## 7015-d8
+Pull request #7015, next step, as FIX.md says, with its ROOT CAUSE part: new branch claude/7015-d8 = claude/7015-d7 (698e256785dc0f24eaee09a60f49ce015d954f59) plus ONE commit. See MAINTAINER ROUND 12-27. No merge of main. Read claude/report-7015-d7-review: finding 1 and 2 are the task; threads/7015.md too.
+1. The cause: what the window took from Finder and hasn't handed on lives only in the app's own Finder, which a renderer panic takes with it; quits already have one record shared with main (QuitIntent). Give the opens the same: one shared record of "taken, not handed on yet", filled where the intake is read, emptied where a file is handed to the app; every way out (on_exit, the panic path, a try with the next renderer) reads that one record. Then remove what becomes needless (retry_requests' own collection, the separate reading of the intake in main). Count the ways out and the states an open can be in (waiting in the intake, taken, being checked, waiting behind a notice, handed on, held at launch) in a table: in each, on each way out, an open is restored once, never twice, never lost.
+2. Look for the same shape once more: any other request or state that a pass takes out of a queue shared with main and that a panic would then drop (menu, control, launch files, imports waiting). Say for each why it is safe or fix it with the same record.
+3. Say in the body only what was checked: the macOS lines were read, not compiled. Correct the test's doc and docs/gpu-pipeline.md if they claim more than is proved.
+Tests: the review's probe; the table of 1 as far as Linux can run it (the parts of Finder that are plain Rust); half-right versions must fail.
+Then the regression pass and a slow reading of every macOS-only line as a compiler would.
+Run the desktop app's tests, ui-egui quit_unsaved, trash_files, panels::notices, control; fmt; clippy -D warnings.
+Report: as MAINTAINER ROUND 12-27 says, plus a section "Root cause".
