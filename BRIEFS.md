@@ -1032,3 +1032,23 @@ Pull request #5593, next step, as FIX.md says, with its ROOT CAUSE part (this ha
 Then the regression pass over the whole diff and the "outside reader's pass" of REVIEW.md. The command's documentation and any generated command list must match.
 Run the engine tests import, convert, edit_external, edit_in, export::place, the ui-egui Edit In and import tests, the mcp tests that list commands, fmt, clippy -D warnings, cargo xtask layers, parity and wasm.
 Report: a line for each thread in threads/5593.md starting with its id, one REVIEW line, the FULL PR body draft for the final state (under 6000 characters), checks run and not run.
+
+## MAINTAINER ROUND 12-27 (read this if your section names it)
+A maintainer reviewed every pull request of ours at 06:27Z. The notes are in threads/<pr>.md (their threads start with "[wanikhawar 12-27T06:2"). Judge each note on the code: a true one is fixed at its cause, with a test that fails without the fix; a wrong one is answered with evidence. For each note also look for the same fault on other paths. Do NOT merge main unless your section says so. Where it does: merge current upstream main as its own commit first, keep both sides' meaning, and take the next free numbers main leaves (today catalog format 36, look version 43, render cache 107; look at main when you merge), with the history lines, guards and fixtures.
+Common to all these sections: new branch claude/<section name>; report claude/report-<section name>; read the earlier reports and reviews of the same pull request (git ls-remote the claude/report-<pr>-* branches); the regression pass over the whole diff and the "outside reader's pass" of REVIEW.md; report a line per thread starting with its id, one REVIEW line, the FULL PR body draft for the final state (under 6000 characters), checks run and not run.
+
+## 6933-d2
+Pull request #6933 (git fetch upstream pull/6933/head, d6020c74d). See MAINTAINER ROUND 12-27. No merge of main. The note: a kill between truncating the stage marker and writing the next record loses the last stage. The cause is that the record is replaced in place; the last complete record must exist at every moment. Choose the simplest file format that gives this on Windows, macOS and Linux without slowing the start, bounded in size, and check what an older version makes of it. Test torn and empty final records, and a full disk.
+Run the desktop app's startup tests, fmt, clippy -D warnings for the crate.
+
+## 6934-d2
+Pull request #6934 (git fetch upstream pull/6934/head, d69c1c692). See MAINTAINER ROUND 12-27. No merge of main. The note: crash recovery renames an aside over whatever file now has the name. This pull request's purpose is that no file that isn't ours is ever deleted; so list EVERY place in the smart previews move and recovery that renames over, writes over or deletes a name, and give them one rule for "this is ours", used by all. An unknown file stays and is reported. Tests for each place with a foreign file there.
+Run the engine tests smart and previews, fmt, clippy -D warnings.
+
+## 6977-d8
+Pull request #6977 (git fetch upstream pull/6977/head, 80b50d715). See MAINTAINER ROUND 12-27. No merge of main. The note: a Look copy's file is missing, the preferences still name it, and the new copy takes that free name while the save fails. The rule "saved preferences only name a file that never changes" must hold for names, not only for files that exist: a name that saved preferences (or the session's not yet saved ones) hold is taken. Put it where names are chosen, for all three kinds of copy; say what happens when the preferences could not be read. Test: missing copy, reimport with a failed save, reopen.
+Run the engine tests look_profiles, lut_profiles, dcp_profiles, profile_refs, presets, fmt, clippy -D warnings.
+
+## 7025-d2
+Pull request #7025 (git fetch upstream pull/7025/head, 204d2c3a0). See MAINTAINER ROUND 12-27. MERGE main (conflict in media/source.rs; render cache takes the next free number). Second note: the pupil detector still scores dark signed raw noise as red. The cause is that a red score is computed from samples at the noise level, by the detector and by the correction separately: give both one rule for "bright enough to judge its colour". Check it on synthetic linear raw patches: real pupil alone, noise alone, both, a very dark pupil, a scaled exposure. If the detector's result changes for eyes main finds correctly, say so with numbers. If this does close #5638, the body says "Fixes #5638", else "Part of #5638" and what is left.
+Run the pipeline and engine tests red eye, the shader equivalence tests that run here, fmt, clippy -D warnings, wasm.
