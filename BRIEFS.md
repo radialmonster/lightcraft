@@ -580,3 +580,6 @@ Pull request #6980, next step, as FIX.md says (neighbour list and half-right-fix
 Then list once more every import report field and setting that differs from main, and fix what isn't intended.
 Run lightroom_catalog, presets and sidecar tests of the engine, fmt, clippy -D warnings, the wasm check.
 Report: one REVIEW line and the PR body sentences for the final state (d6's and this step's together), checks run and not run.
+
+## regress-6997-d2
+Regression pass only (REVIEW.md) over the whole diff of pull request #6997 at claude/6997-d2 (c1126445b) against its merge base with upstream main: photos with few, many and too many spots, plain and brushed, on the CPU, the GPU, the web worker, smart previews, thumbnails, exports, the CLI and MCP: which picture, stored list, refusal, message, cache key, undo step or timing differs from main? Photos and presets people already have count most. An earlier review was CLEAN (claude/report-6997-d2-review); don't repeat it. Report: branch claude/report-6997-d2r-review (orphan, REPORT.md only), first two lines as REVIEW.md gives them, the list, findings.
