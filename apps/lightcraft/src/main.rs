@@ -524,9 +524,11 @@ impl eframe::App for App {
         if let Err(e) = &closed {
             log::error!("saving the library failed: {e}");
         }
-        // the catalog's last write: what it left unsaved is what both ways out decide on
-        let left = lightcraft_ui_egui::panels::notices::unsaved_after_close(&mut self.0, closed);
+        // the catalog's last write: on a window closed on a lost device, what it left unsaved is
+        // what both ways out decide on. An ordinary quit decides nothing on it, and does not wait
+        // for the catalog log a second time
         if let Some(watch) = &watch {
+            let left = if self.closing_on_loss() { lightcraft_ui_egui::panels::notices::unsaved_after_close(&mut self.0, closed) } else { Ok(()) };
             watch.last_save(left.err().map(|u| u.message()));
         }
         // a default library whose catalog only the save above put on disk is remembered now

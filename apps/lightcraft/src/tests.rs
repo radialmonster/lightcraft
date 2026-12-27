@@ -1965,15 +1965,19 @@ fn a_window_device_lost_before_the_first_pass_closes_the_window_as_a_failed_star
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Every write fails while `fail` is set (an unplugged drive).
+/// Every write fails while `fail` is set (an unplugged drive), and panics while `panic` is set;
+/// `flushes` counts the waits for the log.
 #[derive(Clone, Default)]
 struct Unplugged {
     files: lightcraft_catalog::MemStore,
     fail: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    panic: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    flushes: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl Unplugged {
     fn check(&self) -> std::io::Result<()> {
+        assert!(!self.panic.load(std::sync::atomic::Ordering::SeqCst), "the store panics");
         if self.fail.load(std::sync::atomic::Ordering::SeqCst) { Err(std::io::Error::other("drive unplugged")) } else { Ok(()) }
     }
 }
@@ -1995,6 +1999,10 @@ impl lightcraft_catalog::Store for Unplugged {
     }
     fn describe(&self) -> String {
         "unplugged".into()
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.flushes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(())
     }
 }
 
@@ -2195,6 +2203,78 @@ fn a_change_the_exit_writes_after_a_failed_first_save_lets_a_lost_window_start_a
     assert!(app.0.session.unsaved().is_none());
     let after = window_gpu::after_loss(window_gpu::Loss { quit: false, unsaved: watch.unsaved().is_some(), ..Default::default() });
     assert!(after.restart, "nothing is left unsaved: LightCraft starts again");
+}
+
+/// An app over `store`'s library, with a window watched by `watch` when given.
+#[cfg(not(target_os = "macos"))]
+fn app_over(store: &Unplugged, watch: Option<&window_gpu::WindowWatch>) -> App {
+    let mut session = Session::new();
+    let stores = lightcraft_engine::library::LibraryStores {
+        dir: "unplugged".into(),
+        catalog: Box::new(store.clone()),
+        files: Box::new(lightcraft_catalog::MemStore::new()),
+        on_disk: false,
+    };
+    session.open_library_in(stores, false).unwrap();
+    let start = watch.map(|watch| WindowStart {
+        watch: watch.clone(),
+        files: std::sync::Arc::new(window_gpu::Files::new(None)),
+        renderer: lightcraft_engine::gpu::backend::WindowRenderer::Glow,
+        quit: Default::default(),
+    });
+    App(
+        LightcraftApp::new(session, Services::default()),
+        PrefsWriter::default(),
+        Some(HostWindow { ctx: egui::Context::default(), textures: None, start }),
+        NightlyExit::none(),
+    )
+}
+
+/// #6901: the exit's last save stops part way (a panic in the store as the library closes) after
+/// the pass that found the loss saved everything: what that save did not write may be lost, so
+/// LightCraft does not start a copy over the library on disk.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn an_exit_that_stops_while_saving_keeps_a_lost_window_from_starting_again() {
+    use std::sync::atomic::Ordering;
+    let store = Unplugged::default();
+    let watch = window_gpu::WindowWatch::default();
+    let mut app = app_over(&store, Some(&watch));
+    let ctx = app.2.as_ref().unwrap().ctx.clone();
+    watch.record_loss(eframe::wgpu::DeviceLostReason::Unknown, "out of memory");
+    assert!(!app.watch_window(&ctx), "closing on the loss");
+    assert_eq!(watch.unsaved(), None, "the close's save in the pass that found the loss wrote everything");
+    store.fail.store(true, Ordering::SeqCst);
+    let _ = app.0.session.execute("album.create", &serde_json::json!({"name": "Kept"}));
+    assert!(app.0.session.unsaved().is_some(), "a change only in memory");
+    store.panic.store(true, Ordering::SeqCst);
+    let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| eframe::App::on_exit(&mut app, None)));
+    assert!(stopped.is_err(), "the exit stopped while saving");
+    store.panic.store(false, Ordering::SeqCst);
+    assert!(watch.unsaved().is_some(), "a save that did not finish counts as unsaved");
+    let after = window_gpu::after_loss(window_gpu::Loss { quit: false, unsaved: watch.unsaved().is_some(), ..Default::default() });
+    assert!(!after.restart, "no copy opens the library without the change");
+}
+
+/// #6901: an ordinary quit (a watched window, no lost device) waits for the catalog log no more
+/// often than one without the watch, and leaves no answer for a restart.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn an_ordinary_quit_waits_for_the_log_as_often_as_without_the_watch() {
+    use std::sync::atomic::Ordering;
+    let flushes = |watched: bool| {
+        let store = Unplugged::default();
+        let watch = window_gpu::WindowWatch::default();
+        let mut app = app_over(&store, watched.then_some(&watch));
+        let _ = app.0.session.execute("album.create", &serde_json::json!({"name": "Kept"}));
+        let before = store.flushes.load(Ordering::SeqCst);
+        eframe::App::on_exit(&mut app, None);
+        assert_eq!(watch.unsaved(), None, "nothing is left for a restart to decide on");
+        store.flushes.load(Ordering::SeqCst) - before
+    };
+    let plain = flushes(false);
+    assert!(plain > 0, "the quit waits for the log at least once");
+    assert_eq!(flushes(true), plain, "the watch adds no wait");
 }
 
 /// #6901: launch files keep the restart guard up from the library chooser to the end of their
