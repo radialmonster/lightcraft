@@ -2169,3 +2169,10 @@ Report: branch claude/report-7029-d8-review (orphan, REPORT.md only), first two 
 ## review-7019-d10
 Review pull request #7019 at claude/7019-d10 (head eb0f392e228d26a46c85836c6039946265b9e128) as the FINISH NOW part of REVIEW.md says; the header above about fixing does not apply. Look at the commits since the last review (the newest claude/report-7019-dN-review names the head it judged) and at its findings; the author's report is on claude/report-7019-d10, the open threads in threads/7019.md, the maintainer's review in threads/7019-maintainer.md if there. The report needs the heading 'Root cause' (a push is refused without it). Conflicts with main and version numbers are not findings; never merge main. 
 Report: branch claude/report-7019-d10-review (orphan, REPORT.md only), first two lines as REVIEW.md gives them, findings with file:line, a concrete scenario and the fix. A nit does not make it NOT CLEAN.
+
+## 7015-d12
+Pull request #7015, branch from claude/7015-d11 (ab539900b). LAST step for this pull request: smallest change only, then stop. The d11 review (branch claude/report-7015-d11-review, file REPORT) found no wrong behaviour, only these:
+1. The "stopped before it finished saving" mark that on_exit writes first (apps/lightcraft/src/main.rs:507-510) has no test. Add the one test the review describes: a catalog Store double that panics during close_library after a loss pass that saved everything; the app must not start again. It must fail with the mark removed.
+2. An ordinary quit must not wait for the log twice: read the unsaved answer after close_library without a second flush, or only when the watch has a loss (main.rs:528, crates/ui-egui/src/panels/notices.rs:389). Ordinary quits as on main.
+3. Only if it is a one-line change each: the Trash test's dependence on the 100 ms wait (tests.rs:2144-2147).
+Nothing else: no new cases, no redesign; anything else you notice goes under "New issues" in the report. Don't merge main. Checks: fmt, clippy -p lightcraft -p lightcraft-ui-egui, tests of lightcraft (--bins). Report: short, with "Root cause" (one paragraph is enough) and the pull request text whole.
