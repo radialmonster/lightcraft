@@ -1638,3 +1638,17 @@ Tests: the review's two probes; every path in one table (read, write, prune, siz
 Then the regression pass over the whole diff against main: a library with no chosen folder behaves exactly as on main. And the "outside reader's pass". Say how many non-test lines went and came.
 Run the preview tests; the engine tests thumb, clear, previews, prefs, smart; ui-egui thumbs_folder and performance; mcp; fmt; clippy -D warnings; the wasm check.
 Report: as MAINTAINER ROUND 12-27 says, with a line for EACH thread in threads/6935.md, checked on this head, that a maintainer understands without step names and without naming another thread's id, plus a section "Root cause" and the pull request's text.
+
+## 7019-d9
+Pull request #7019, next step, as FIX.md says, with its ROOT CAUSE part: new branch claude/7019-d9 = claude/7019-d8 (9cf6de4af4905eafa8c693243f8038ec3213b3ea). See MAINTAINER ROUND 12-27. MERGE main first as its own commit, then ONE commit. Read claude/report-7019-d8-review: both findings are the task.
+DECISION, less code: the review shows that the maintainer's fault (PRRT_kwDOU1ac_M7JQZKU) comes from the READER, not from the save. So:
+1. Finding 2 at its place: a Look in the file that names the same profile as the reference in the same packet's own settings never replaces that reference; only another profile's Look does. A file with only a Look (another app's) gives its reference as now. Check both orders: LightCraft saved last, the other app saved last (it changed the amount or the profile; whose amount wins, as on main?).
+2. With that, REMOVE the editor of the file's Look (sidecar/look_edit.rs, about 300 lines, and quick-xml as a direct dependency). A save over goes back to main's rules: a Look naming the same profile this library doesn't have stays as the file has it, with all its members; a resolved profile's Look is written as main writes it; a Look of another profile is replaced when the settings carry a reference (settled earlier). The settings beside it say our name, group, UUID and amount. The issue asks for the packets that had NO Look: a fresh sidecar, exports, conversions, virtual copies; these keep writing the four values. Say in the docs what the other app then sees: the kept Look with its old amount, as on main.
+   If something the issue or a maintainer's thread asks can't hold this way, say which, with a test that shows it, before keeping any part of the editor.
+3. Finding 1 at its cause: text is put into upper case first and escaped last, in one place for all writers. Test & < > " in all three through every writer: a strict reader accepts the file, and it reads back the same.
+4. The nit on matching by name and group when only the file has a UUID: decide once, say it.
+Tests: the review's two probes; the maintainer's case; the round trips again and again without a change; half-right versions must fail.
+Then the regression pass over the whole diff against main (shorter now), and the "outside reader's pass". Give the line count against main before and after.
+Run the engine tests look_profiles, profile_refs, sidecar, auto_sync, preset, export, convert; the develop and catalog lib tests; fmt; clippy -D warnings; the wasm check.
+Catalog format 36 unless main has taken it.
+Report: as MAINTAINER ROUND 12-27 says (a line for each of the two threads), plus a section "Root cause" and the pull request's text.
