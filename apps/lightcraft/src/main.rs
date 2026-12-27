@@ -284,13 +284,14 @@ impl App {
                 if let Err(e) = self.0.save_unfinished_edits(ctx) {
                     log::error!("window: text being typed was not saved: {e}");
                 }
-                // the close's own save, retried as the close button's is; what it still cannot
-                // write stays in the catalog log and the message, and nothing starts a copy that
-                // would open the library without it (nobody can answer the close's question now)
-                if let Err(unsaved) = lightcraft_ui_egui::panels::notices::save_for_close(&mut self.0) {
+                // the close's own save, retried as the close button's is (nobody can answer the
+                // close's question now). Not the verdict: the exit's last close replaces it
+                // (`on_exit`); it stands only when the renderer panics before the exit runs
+                let saved = lightcraft_ui_egui::panels::notices::save_for_close(&mut self.0);
+                if let Err(unsaved) = &saved {
                     log::error!("window: closing on a lost GPU device: {}", unsaved.message());
-                    start.watch.could_not_save(unsaved.message());
                 }
+                start.watch.last_save(saved.err().map(|u| u.message()));
                 // a quit the window was carrying out (asked, waiting for Trash work, closing) is
                 // still the person's: what follows the loss obeys it
                 start.quit.note_window(self.0.quitting());
@@ -500,6 +501,13 @@ impl eframe::App for App {
         self.watch_handoff(ui.ctx());
     }
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        // Whether anything is left only in memory is asked once, after the last step that can
+        // change the catalog (below); until then a stop (a panic in this hook) counts as unsaved,
+        // so neither way out starts a copy over a library that may lack a change (issue #6901).
+        let watch = self.2.as_ref().and_then(|w| w.start.as_ref()).map(|s| s.watch.clone());
+        if let Some(watch) = &watch {
+            watch.last_save(Some(lightcraft_ui_egui::i18n::tr("LightCraft stopped before it finished saving the library").to_string()));
+        }
         if let Some(window) = &self.2 {
             let ctx = window.ctx.clone();
             self.0.drain_ui_completions(&ctx);
@@ -509,10 +517,17 @@ impl eframe::App for App {
                 self.note_quit_while_closing(&ctx, false);
             }
         }
+        // (Trash work the worker finished is written to the catalog here)
         self.0.finish_background_file_work_at_exit();
         self.save_settings_at_exit();
-        if let Err(e) = self.0.session.close_library() {
+        let closed = self.0.session.close_library();
+        if let Err(e) = &closed {
             log::error!("saving the library failed: {e}");
+        }
+        // the catalog's last write: what it left unsaved is what both ways out decide on
+        let left = lightcraft_ui_egui::panels::notices::unsaved_after_close(&mut self.0, closed);
+        if let Some(watch) = &watch {
+            watch.last_save(left.err().map(|u| u.message()));
         }
         // a default library whose catalog only the save above put on disk is remembered now
         if self.1.default_library.is_some()

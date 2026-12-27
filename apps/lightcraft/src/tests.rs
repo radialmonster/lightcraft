@@ -2051,6 +2051,152 @@ fn a_window_closed_on_a_lost_device_does_not_start_again_over_unsaved_changes() 
     }
 }
 
+/// A Trash that is a folder; each move waits for `go` after saying it `arrived`, and says when it
+/// `moved` the file.
+struct HeldBin {
+    dir: std::path::PathBuf,
+    arrived: std::sync::Mutex<std::sync::mpsc::Sender<()>>,
+    go: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+    moved: std::sync::Mutex<std::sync::mpsc::Sender<()>>,
+}
+
+impl lightcraft_engine::trash::Bin for HeldBin {
+    fn trash(&self, path: &std::path::Path) -> Result<Option<std::path::PathBuf>, lightcraft_engine::trash::BinError> {
+        let _ = self.arrived.lock().unwrap().send(());
+        let _ = self.go.lock().unwrap().recv();
+        let to = self.dir.join(path.file_name().unwrap());
+        std::fs::rename(path, &to).map_err(|e| lightcraft_engine::trash::BinError::Failed(e.to_string()))?;
+        let _ = self.moved.lock().unwrap().send(());
+        Ok(Some(to))
+    }
+
+    fn trash_here(&self, _folder: &std::path::Path) -> lightcraft_engine::trash::TrashHere {
+        lightcraft_engine::trash::TrashHere::Unknown
+    }
+}
+
+/// #6901: whether LightCraft starts again after its window closed on a lost device is decided on
+/// what the exit's last save left unsaved, not on the close's save in the pass that found the
+/// loss. Trash work that the worker hands back only as the app exits is written to the catalog
+/// then; when the drive has gone meanwhile, the change is not on disk, and nothing starts a copy
+/// that would open the library without it (the file has moved already): the message says why.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn a_trash_result_the_exit_cannot_write_keeps_a_lost_window_from_starting_again() {
+    use lightcraft_ui_egui::headless::Headless;
+    use serde_json::json;
+    use std::sync::atomic::Ordering;
+    const T: std::time::Duration = std::time::Duration::from_secs(30);
+    let dir = std::env::temp_dir().join(format!("lightcraft-exit-trash-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("bin")).unwrap();
+    std::fs::create_dir_all(dir.join("photos")).unwrap();
+    let photo = dir.join("photos/a.jpg");
+    std::fs::write(&photo, "x").unwrap();
+
+    let store = Unplugged::default();
+    let mut session = Session::new();
+    let stores = lightcraft_engine::library::LibraryStores {
+        dir: dir.join("lib"),
+        catalog: Box::new(store.clone()),
+        files: Box::new(lightcraft_catalog::MemStore::new()),
+        on_disk: false,
+    };
+    session.open_library_in(stores, false).unwrap();
+    let (arrived_tx, arrived) = std::sync::mpsc::channel();
+    let (go, go_rx) = std::sync::mpsc::channel();
+    let (moved_tx, moved) = std::sync::mpsc::channel();
+    session.trash = std::sync::Arc::new(HeldBin {
+        dir: dir.join("bin"),
+        arrived: std::sync::Mutex::new(arrived_tx),
+        go: std::sync::Mutex::new(go_rx),
+        moved: std::sync::Mutex::new(moved_tx),
+    });
+    let id = session.catalog.alloc_photo_id();
+    let source = lightcraft_catalog::Source::File { path: photo.to_string_lossy().into_owned() };
+    let p = lightcraft_catalog::Photo::new(id, source, "a.jpg", "JPEG", 60, 40, "2026-01-01T10:00:00");
+    session.catalog.apply(lightcraft_catalog::Op::AddPhoto { photo: Box::new(p) }).unwrap();
+
+    let mut h = Headless::new(LightcraftApp::new(session, Services { png: None, ..Default::default() }), [1400.0, 900.0], 1.0);
+    let ok = |r: serde_json::Value| assert_eq!(r["ok"], true, "{r}");
+    ok(h.request("ui.set", json!({"view": "photoGrid"}), T));
+    ok(h.request("engine.execute", json!({"command": "library.select", "params": {"ids": [id.0]}}), T));
+    ok(h.request("engine.execute", json!({"command": "dialog.trashFiles", "params": {}}), T));
+    h.settle(T);
+    ok(h.request("ui.clickWidget", json!({"id": "button:dialogOk"}), T));
+    // the worker holds the file; no pass takes its result from here on
+    assert!(h.step_until(T, |_| arrived.try_recv().is_ok()), "the move started");
+
+    let ctx = h.view.ctx.clone();
+    let watch = window_gpu::WindowWatch::default();
+    let files = std::sync::Arc::new(window_gpu::Files::new(None));
+    let start =
+        WindowStart { watch: watch.clone(), files, renderer: lightcraft_engine::gpu::backend::WindowRenderer::Glow, quit: Default::default() };
+    let inner = std::mem::replace(&mut h.app, LightcraftApp::new(Session::new(), Services::default()));
+    let mut app = App(inner, PrefsWriter::default(), Some(HostWindow { ctx: ctx.clone(), textures: None, start: Some(start) }), NightlyExit::none());
+    watch.record_loss(eframe::wgpu::DeviceLostReason::Unknown, "out of memory");
+    assert!(!app.watch_window(&ctx), "closing on the loss");
+    assert_eq!(watch.unsaved(), None, "the close's save in the pass that found the loss wrote everything");
+    assert!(app.0.trash_run.is_some(), "the Trash work is still under way");
+
+    // the drive goes; the file moves, and its result reaches the catalog only as the app exits
+    store.fail.store(true, Ordering::SeqCst);
+    go.send(()).unwrap();
+    moved.recv_timeout(T).expect("the file moved");
+    eframe::App::on_exit(&mut app, None);
+    assert!(!photo.exists() && app.0.session.catalog.photo(id).is_none(), "the move was applied at exit");
+
+    let after =
+        |quit| window_gpu::after_loss(window_gpu::Loss { first_frame: false, quit, unsaved: watch.unsaved().is_some(), ..Default::default() });
+    let unsaved = watch.unsaved().expect("what the exit could not write is the answer");
+    assert!(unsaved.contains("drive unplugged"), "{unsaved}");
+    assert!(!after(false).restart, "no copy opens the library without the change");
+    assert!(!after(true).quiet, "a quit is told what was not saved");
+    let what = with_unsaved(window_gpu::lost_window_stop(false).into(), watch.unsaved().as_deref());
+    assert!(what.contains("drive unplugged"), "{what}");
+    drop(app);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #6901: the other way round: a change the close could not write in the pass that found the loss,
+/// written by the exit's last save once the drive is back, keeps nothing from starting again.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn a_change_the_exit_writes_after_a_failed_first_save_lets_a_lost_window_start_again() {
+    use std::sync::atomic::Ordering;
+    let store = Unplugged::default();
+    let mut session = Session::new();
+    let stores = lightcraft_engine::library::LibraryStores {
+        dir: "unplugged".into(),
+        catalog: Box::new(store.clone()),
+        files: Box::new(lightcraft_catalog::MemStore::new()),
+        on_disk: false,
+    };
+    session.open_library_in(stores, false).unwrap();
+    let watch = window_gpu::WindowWatch::default();
+    let ctx = egui::Context::default();
+    let files = std::sync::Arc::new(window_gpu::Files::new(None));
+    let start =
+        WindowStart { watch: watch.clone(), files, renderer: lightcraft_engine::gpu::backend::WindowRenderer::Glow, quit: Default::default() };
+    let mut app = App(
+        LightcraftApp::new(session, Services::default()),
+        PrefsWriter::default(),
+        Some(HostWindow { ctx: ctx.clone(), textures: None, start: Some(start) }),
+        NightlyExit::none(),
+    );
+    store.fail.store(true, Ordering::SeqCst);
+    let _ = app.0.session.execute("album.create", &serde_json::json!({"name": "Kept"}));
+    watch.record_loss(eframe::wgpu::DeviceLostReason::Unknown, "out of memory");
+    assert!(!app.watch_window(&ctx), "closing on the loss");
+    assert!(watch.unsaved().is_some(), "the first save could not write it");
+    store.fail.store(false, Ordering::SeqCst);
+    eframe::App::on_exit(&mut app, None);
+    assert_eq!(watch.unsaved(), None, "the exit's last save wrote it");
+    assert!(app.0.session.unsaved().is_none());
+    let after = window_gpu::after_loss(window_gpu::Loss { quit: false, unsaved: watch.unsaved().is_some(), ..Default::default() });
+    assert!(after.restart, "nothing is left unsaved: LightCraft starts again");
+}
+
 /// #6901: launch files keep the restart guard up from the library chooser to the end of their
 /// import: handed on to the waiting queue, then accepted by the importer (both queues are empty
 /// then, but reopening the library would not resume the import). An import the person started

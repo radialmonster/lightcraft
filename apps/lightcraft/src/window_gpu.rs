@@ -368,7 +368,7 @@ struct WatchState {
     drawn_told: std::sync::atomic::AtomicBool,
     lost_before_first_frame: std::sync::atomic::AtomicBool,
     closing: std::sync::atomic::AtomicBool,
-    /// Changes the close's save could not write to disk as the window closed on the loss.
+    /// What the last save on the way out left only in memory ([`WindowWatch::last_save`]).
     unsaved: Mutex<Option<String>>,
 }
 
@@ -428,9 +428,9 @@ pub struct Loss {
     /// The person asked to quit and did not take it back ([`crate::quit_intent::QuitIntent`]),
     /// whether the window read it or not.
     pub quit: bool,
-    /// Changes applied in memory could not be written to disk as the window closed (the close's
-    /// own save, [`lightcraft_ui_egui::panels::notices::save_for_close`]): nothing may start a
-    /// copy that opens the library as it is on disk, without them, and a quit is not quiet.
+    /// Changes applied in memory are not on disk after the last save as the app exited
+    /// ([`WindowWatch::last_save`]): nothing may start a copy that opens the library as it is on
+    /// disk, without them, and a quit is not quiet.
     pub unsaved: bool,
     /// Lost again soon after a restart made for a lost GPU ([`crate::gpu_crash::lost_again_too_soon`],
     /// measured to when this loss was heard).
@@ -595,13 +595,15 @@ impl WindowWatch {
         self.0.lost.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map(|l| l.at.saturating_duration_since(started))
     }
 
-    /// The close's save could not write changes to disk as the window closed on the loss
-    /// (`message` says which and why): [`after_loss`] starts nothing ([`Loss::unsaved`]).
-    pub fn could_not_save(&self, message: String) {
-        *self.0.unsaved.lock().unwrap_or_else(PoisonError::into_inner) = Some(message);
+    /// What the last save on the way out left only in memory (`None`: everything is on disk),
+    /// replacing what an earlier one said: the exit's last close is the answer [`after_loss`]
+    /// reads ([`Loss::unsaved`]), and a save still under way when a panic ends the app (marked as
+    /// unsaved as it starts) counts as one that failed.
+    pub fn last_save(&self, unsaved: Option<String>) {
+        *self.0.unsaved.lock().unwrap_or_else(PoisonError::into_inner) = unsaved;
     }
 
-    /// What [`Self::could_not_save`] was told.
+    /// What [`Self::last_save`] was told.
     pub fn unsaved(&self) -> Option<String> {
         self.0.unsaved.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }

@@ -376,6 +376,24 @@ pub fn save_for_close(app: &mut LightcraftApp) -> Result<(), Unsaved> {
             log::error!("quit: library not saved: {e}");
         }
     }
+    left_unsaved(app, flushed, closed)
+}
+
+/// What the library's close left unsaved, read after it (`closed`, [`Session::close_library`]'s
+/// result): what the catalog log's thread was handed is written first, as [`save_for_close`]
+/// does. For the last close as the app exits, after which nothing changes the catalog: a window
+/// closed on a lost GPU device decides from this whether LightCraft may start again over the
+/// library on disk (issue #6901).
+///
+/// [`Session::close_library`]: lightcraft_engine::Session::close_library
+pub fn unsaved_after_close(app: &mut LightcraftApp, closed: lightcraft_engine::Result<()>) -> Result<(), Unsaved> {
+    let flushed = app.session.flush_log();
+    left_unsaved(app, flushed, closed)
+}
+
+/// The one rule for "is anything still only in memory?" once the library was saved: `flushed`, the
+/// catalog log's flush, and `closed`, the snapshot of everything (`Ok` when none was needed).
+fn left_unsaved(app: &LightcraftApp, flushed: lightcraft_engine::Result<()>, closed: lightcraft_engine::Result<()>) -> Result<(), Unsaved> {
     match (app.session.unsaved(), flushed, closed) {
         (None, Ok(()), _) | (None, _, Ok(())) => Ok(()),
         (Some((n, e)), _, _) => Err(Unsaved { count: n, error: e.to_string() }),

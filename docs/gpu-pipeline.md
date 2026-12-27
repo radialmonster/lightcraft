@@ -256,7 +256,10 @@ Trash work, or closing; Cancel takes it back). The closing window runs nothing m
 have read is still heard, by one rule from the pass that finds the loss to the exit
 (`App::note_quit_while_closing`): the Quit key as the person bound it, `app.quit` over the control channel
 or the agent link (answered; any other request is answered with an error and not run), the menu bar's queue,
-Finder, and the close button in the pass that finds the loss. Changes the close could not write to disk start nothing (a new copy would open the library without them), and the message names them;
+Finder, and the close button in the pass that finds the loss. Changes still not on disk once the exit's last
+save has run, after Trash work handed back at exit and the library's close (`notices::unsaved_after_close`),
+start nothing (a new copy would open the library without them), and the message names them; a panic before
+that save finished counts as unsaved;
 a loss within two minutes of a GPU-loss restart starts nothing again, not even the next renderer, and shows
 the message; launch files, held for the library chooser or imported straight away, keep the restart from
 starting until their import has finished, and so do Finder opens once handed to the app. Finder opens not
