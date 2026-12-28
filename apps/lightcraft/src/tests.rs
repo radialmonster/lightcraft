@@ -2060,7 +2060,8 @@ fn a_window_closed_on_a_lost_device_does_not_start_again_over_unsaved_changes() 
 }
 
 /// A Trash that is a folder; each move waits for `go` after saying it `arrived`, and says when it
-/// `moved` the file.
+/// `moved` the file. Only where this build has a Trash ([`lightcraft_engine::trash::available`]).
+#[cfg(all(unix, not(target_os = "macos")))]
 struct HeldBin {
     dir: std::path::PathBuf,
     arrived: std::sync::Mutex<std::sync::mpsc::Sender<()>>,
@@ -2068,6 +2069,7 @@ struct HeldBin {
     moved: std::sync::Mutex<std::sync::mpsc::Sender<()>>,
 }
 
+#[cfg(all(unix, not(target_os = "macos")))]
 impl lightcraft_engine::trash::Bin for HeldBin {
     fn trash(&self, path: &std::path::Path) -> Result<Option<std::path::PathBuf>, lightcraft_engine::trash::BinError> {
         let _ = self.arrived.lock().unwrap().send(());
@@ -2088,7 +2090,8 @@ impl lightcraft_engine::trash::Bin for HeldBin {
 /// loss. Trash work that the worker hands back only as the app exits is written to the catalog
 /// then; when the drive has gone meanwhile, the change is not on disk, and nothing starts a copy
 /// that would open the library without it (the file has moved already): the message says why.
-#[cfg(not(target_os = "macos"))]
+/// Needs a Trash, which Windows builds do not have yet.
+#[cfg(all(unix, not(target_os = "macos")))]
 #[test]
 fn a_trash_result_the_exit_cannot_write_keeps_a_lost_window_from_starting_again() {
     use lightcraft_ui_egui::headless::Headless;
