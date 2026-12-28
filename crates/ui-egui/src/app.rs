@@ -198,6 +198,7 @@ impl LightcraftApp {
             quit_waiting_for_trash: None,
             quit_closing: false,
             quit_force_trash: false,
+            exit_file_work_wait: std::time::Duration::from_secs(60),
             quit_warned_of_opens: false,
             egui_ctx: None,
             dock_revealed: None,

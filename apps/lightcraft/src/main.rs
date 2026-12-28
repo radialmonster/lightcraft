@@ -517,8 +517,9 @@ impl eframe::App for App {
                 self.note_quit_while_closing(&ctx, false);
             }
         }
-        // (Trash work the worker finished is written to the catalog here; on a lost device, the
-        // file work of an Undo or Redo is waited for first, as an ordinary close waits for it)
+        // (Trash work is written to the catalog here; on a lost device, a Move Files to Trash run
+        // is stopped after the file in hand, and it and the file work of an Undo or Redo are
+        // waited for first, as an ordinary close waits for them)
         let unfinished = self.0.finish_background_file_work_at_exit();
         self.save_settings_at_exit();
         let closed = self.0.session.close_library();

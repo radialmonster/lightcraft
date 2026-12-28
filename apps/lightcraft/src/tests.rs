@@ -2169,6 +2169,81 @@ fn a_trash_result_the_exit_cannot_write_keeps_a_lost_window_from_starting_again(
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Trash work that does not end (a share that stopped answering) holds the exit after a lost
+/// window only until its limit: the library still closes, the message says what to look for, and
+/// no copy starts again over files left half moved.
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn trash_work_the_exit_gives_up_on_keeps_a_lost_window_from_starting_again() {
+    use lightcraft_ui_egui::headless::Headless;
+    use serde_json::json;
+    const T: std::time::Duration = std::time::Duration::from_secs(30);
+    let dir = std::env::temp_dir().join(format!("lightcraft-exit-trash-limit-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("bin")).unwrap();
+    std::fs::create_dir_all(dir.join("photos")).unwrap();
+    let photo = dir.join("photos/a.jpg");
+    std::fs::write(&photo, "x").unwrap();
+
+    let mut session = Session::new();
+    let stores = lightcraft_engine::library::LibraryStores {
+        dir: dir.join("lib"),
+        catalog: Box::new(lightcraft_catalog::MemStore::new()),
+        files: Box::new(lightcraft_catalog::MemStore::new()),
+        on_disk: false,
+    };
+    session.open_library_in(stores, false).unwrap();
+    let (arrived_tx, arrived) = std::sync::mpsc::channel();
+    let (go, go_rx) = std::sync::mpsc::channel();
+    let (moved_tx, _moved) = std::sync::mpsc::channel();
+    session.trash = std::sync::Arc::new(HeldBin {
+        dir: dir.join("bin"),
+        arrived: std::sync::Mutex::new(arrived_tx),
+        go: std::sync::Mutex::new(go_rx),
+        moved: std::sync::Mutex::new(moved_tx),
+    });
+    let id = session.catalog.alloc_photo_id();
+    let source = lightcraft_catalog::Source::File { path: photo.to_string_lossy().into_owned() };
+    let p = lightcraft_catalog::Photo::new(id, source, "a.jpg", "JPEG", 60, 40, "2026-01-01T10:00:00");
+    session.catalog.apply(lightcraft_catalog::Op::AddPhoto { photo: Box::new(p) }).unwrap();
+
+    let mut h = Headless::new(LightcraftApp::new(session, Services { png: None, ..Default::default() }), [1400.0, 900.0], 1.0);
+    let ok = |r: serde_json::Value| assert_eq!(r["ok"], true, "{r}");
+    ok(h.request("ui.set", json!({"view": "photoGrid"}), T));
+    ok(h.request("engine.execute", json!({"command": "library.select", "params": {"ids": [id.0]}}), T));
+    ok(h.request("engine.execute", json!({"command": "dialog.trashFiles", "params": {}}), T));
+    h.settle(T);
+    ok(h.request("ui.clickWidget", json!({"id": "button:dialogOk"}), T));
+    assert!(h.step_until(T, |_| arrived.try_recv().is_ok()), "the move started");
+
+    let ctx = h.view.ctx.clone();
+    let watch = window_gpu::WindowWatch::default();
+    let files = std::sync::Arc::new(window_gpu::Files::new(None));
+    let start =
+        WindowStart { watch: watch.clone(), files, renderer: lightcraft_engine::gpu::backend::WindowRenderer::Glow, quit: Default::default() };
+    let mut inner = std::mem::replace(&mut h.app, LightcraftApp::new(Session::new(), Services::default()));
+    inner.exit_file_work_wait = std::time::Duration::from_millis(200);
+    let mut app = App(inner, PrefsWriter::default(), Some(HostWindow { ctx: ctx.clone(), textures: None, start: Some(start) }), NightlyExit::none());
+    watch.record_loss(eframe::wgpu::DeviceLostReason::Unknown, "out of memory");
+    assert!(!app.watch_window(&ctx), "closing on the loss");
+    assert_eq!(watch.unsaved(), None);
+    // the move never ends
+    eframe::App::on_exit(&mut app, None);
+    assert!(app.0.session.trash_busy() && photo.exists(), "the work is still held");
+
+    let after =
+        |quit| window_gpu::after_loss(window_gpu::Loss { first_frame: false, quit, unsaved: watch.unsaved().is_some(), ..Default::default() });
+    let told = watch.unsaved().expect("the half-done work is told");
+    assert!(told.contains("Trash") && told.contains("missing"), "{told}");
+    assert!(!after(false).restart, "no copy opens the library over it");
+    assert!(!after(true).quiet);
+    // (the app's end takes the result)
+    app.0.exit_file_work_wait = std::time::Duration::from_secs(60);
+    go.send(()).unwrap();
+    drop(app);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// #6901: the other way round: a change the close could not write in the pass that found the loss,
 /// written by the exit's last save once the drive is back, keeps nothing from starting again.
 #[cfg(not(target_os = "macos"))]

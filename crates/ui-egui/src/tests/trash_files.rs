@@ -974,6 +974,7 @@ fn forced_exit_puts_the_file_in_hand_back() {
     }
     assert_eq!(h.app.session.library_generation(), generation);
     assert!(!other.exists());
+    h.app.quit_force_trash = true;
     h.app.finish_background_file_work_at_exit();
     assert!(h.app.trash_run.is_none());
     gate.open();
@@ -981,6 +982,72 @@ fn forced_exit_puts_the_file_in_hand_back() {
     assert!(h.step_until(T, |h| Arc::strong_count(&h.app.session.trash) == 1));
     assert!(paths.iter().all(|p| exists(p)) && ids.iter().all(|id| in_library(&h, *id)));
     assert_eq!(std::fs::read_dir(dir.0.join("bin")).unwrap().count(), 0);
+}
+
+/// The exit after a lost window device ([`LightcraftApp::finish_background_file_work_at_exit`],
+/// then the library closes) with Move Files to Trash at work, a file held at the gate until a
+/// moment after the exit began; `stopped`: the person had already stopped it with the row's ✕.
+/// The exit stops the run after the file in hand and waits for it: the file that moved is
+/// recorded as trashed, the one not reached stays, and the Trash lease is free before the library
+/// closes.
+fn exit_waits_for_a_run(stopped: bool) {
+    let dir = Scratch::new(if stopped { "exit-run-stopped" } else { "exit-run" });
+    let (mut h, ids, paths, gate) = app_gated(&dir, &["slow/a.jpg", "slow/b.jpg"]);
+    run(&mut h, "library.select", json!({"ids": ids}));
+    run(&mut h, "dialog.trashFiles", json!({}));
+    confirm_and_go(&mut h);
+    assert!(wait_arrived(&mut h, &gate, 1), "the first file is on its way");
+    if stopped {
+        let r = h.request("engine.execute", json!({"command": "activity.cancel", "params": {"all": true}}), T);
+        assert_eq!(r["ok"], true, "{r}");
+    }
+    // the window is gone: nothing runs frames from here
+    let opener = std::thread::spawn({
+        let gate = Arc::clone(&gate.0);
+        move || {
+            std::thread::sleep(Duration::from_millis(300));
+            gate.open();
+        }
+    });
+    assert_eq!(h.app.finish_background_file_work_at_exit(), None, "the run ended within the limit");
+    assert!(h.app.trash_run.is_none() && !h.app.session.trash_busy(), "the lease is free before the library closes");
+    assert!(!in_library(&h, ids[0]) && !exists(&paths[0]), "the file in hand went and is recorded as trashed");
+    assert!(in_library(&h, ids[1]) && exists(&paths[1]), "the photo not reached stays with its file");
+    assert_eq!(std::fs::read_dir(dir.0.join("bin")).unwrap().count(), 1);
+    h.app.session.close_library().unwrap();
+    opener.join().unwrap();
+}
+
+#[test]
+fn the_exit_after_a_lost_window_waits_for_a_move_to_trash_run() {
+    exit_waits_for_a_run(false);
+}
+
+#[test]
+fn the_exit_after_a_lost_window_waits_for_a_run_already_stopped() {
+    exit_waits_for_a_run(true);
+}
+
+/// Work that does not end (a share that stopped answering) holds the exit only until its limit:
+/// then the exit says what to look for, and the library still closes.
+#[test]
+fn the_exit_after_a_lost_window_gives_up_on_trash_work_at_its_limit() {
+    let dir = Scratch::new("exit-limit");
+    let (mut h, ids, paths, gate) = app_gated(&dir, &["slow/a.jpg"]);
+    run(&mut h, "library.select", json!({"ids": ids}));
+    run(&mut h, "dialog.trashFiles", json!({}));
+    confirm_and_go(&mut h);
+    assert!(wait_arrived(&mut h, &gate, 1));
+    h.app.exit_file_work_wait = Duration::from_millis(200);
+    let t0 = std::time::Instant::now();
+    let told = h.app.finish_background_file_work_at_exit().expect("the person is told");
+    assert!(t0.elapsed() >= Duration::from_millis(200) && t0.elapsed() < Duration::from_secs(10), "{:?}", t0.elapsed());
+    assert!(told.contains("Trash") && told.contains("missing"), "{told}");
+    assert!(h.app.session.trash_busy() && exists(&paths[0]), "the work is still held");
+    h.app.session.close_library().unwrap();
+    // (the app's end takes the result once the gate opens)
+    h.app.exit_file_work_wait = Duration::from_secs(60);
+    gate.open();
 }
 
 /// The exit after a lost window device ([`LightcraftApp::finish_background_file_work_at_exit`],
