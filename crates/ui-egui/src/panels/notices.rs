@@ -408,7 +408,7 @@ fn left_unsaved(app: &LightcraftApp, flushed: lightcraft_engine::Result<()>, clo
 pub(crate) fn poll_trash_quit(app: &mut LightcraftApp) {
     const STALL_SECONDS: f64 = 5.0;
     let Some(since) = app.quit_waiting_for_trash else { return };
-    if app.trash_run.is_none() && !app.session.trash_busy() {
+    if !crate::trash_run::file_work_running(app) {
         app.quit_waiting_for_trash = None;
         if matches!(app.quit_prompt, Some(QuitPrompt::TrashStalled(_))) {
             app.quit_prompt = None;

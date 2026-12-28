@@ -517,8 +517,9 @@ impl eframe::App for App {
                 self.note_quit_while_closing(&ctx, false);
             }
         }
-        // (Trash work the worker finished is written to the catalog here)
-        self.0.finish_background_file_work_at_exit();
+        // (Trash work the worker finished is written to the catalog here; on a lost device, the
+        // file work of an Undo or Redo is waited for first, as an ordinary close waits for it)
+        let unfinished = self.0.finish_background_file_work_at_exit();
         self.save_settings_at_exit();
         let closed = self.0.session.close_library();
         if let Err(e) = &closed {
@@ -529,7 +530,13 @@ impl eframe::App for App {
         // for the catalog log a second time
         if let Some(watch) = &watch {
             let left = if self.closing_on_loss() { lightcraft_ui_egui::panels::notices::unsaved_after_close(&mut self.0, closed) } else { Ok(()) };
-            watch.last_save(left.err().map(|u| u.message()));
+            // file work left half done is told as what could not be saved is: no restart opens
+            // the library over it, and the message says what to look for
+            let left = match (left.err().map(|u| u.message()), unfinished.filter(|_| self.closing_on_loss())) {
+                (Some(unsaved), Some(files)) => Some(format!("{unsaved} {files}")),
+                (unsaved, files) => unsaved.or(files),
+            };
+            watch.last_save(left);
         }
         // a default library whose catalog only the save above put on disk is remembered now
         if self.1.default_library.is_some()
