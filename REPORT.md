@@ -48,7 +48,6 @@ Notes
 - PR sentence and reply 5076848136: "an unchanged file added without a content hash" is true only for photos with a
   header-probe record (catalog format 37 and later). Suggest "an unchanged file added headers-only (with its
   header-probe record)".
-- Reply texts 5076848148 and 5076848161 match the code (unchanged by this commit).
 
 Checks run
 - cargo fmt -p lightcraft-engine --check: ok.
@@ -58,5 +57,4 @@ Checks run
   affected by this commit, as the author says).
 - cargo +stable clippy (rustc 1.101.0, after rustup update stable) -p lightcraft-engine -p lightcraft --all-targets
   -D warnings: clean.
-Not run: whole engine suite, ui-egui and mcp suites, wasm check (the changed code is cfg(not wasm32)), Windows/macOS
-builds. No cfg(windows)/macos/wasm32 uses of PromotionCheck, unchanged_unhashed_source or facts_for (searched).
+Not run: whole engine suite, ui-egui/mcp suites, wasm check, Windows/macOS builds (no cfg'd uses of the changed code).
