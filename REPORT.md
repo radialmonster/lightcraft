@@ -37,8 +37,7 @@ call sites plus three direct History writers); comparing settings with the curre
   lc:edited (sidecar.rs:1371) covered, tested; Clear History `nobodys` (develop.rs:2212) covered (the forced update
   also sets the photo's word, so an emptied History still reads nobody's); Duplicate (convert.rs:1397) covered by the
   rule; packet on import look (lightroom_catalog.rs:2248) covered by the rule; `edited_here` (model.rs) same rule.
-- photo.inspect (query.rs:516) changed; MCP/CLI/control channel use the same command. develop.get not affected (no
-  provenance).
+- photo.inspect (query.rs:516) changed (MCP/CLI/control channel share it); develop.get not affected.
 - History ops/trim not affected (the field rides along); Go to History Step covered via the cursor, tested; the
   History panel shows the step "Lightroom catalog"; the first-edit Import step not affected (History isn't empty).
 - Format: the field is left out when false, listed under format 37 (journal.rs, docs/catalog-persistence.md); an older
@@ -46,7 +45,6 @@ call sites plus three direct History writers); comparing settings with the curre
 - Undo/redo: the import's SetHistory/SetHistoryCursor inverses, tested; repeated rows of one photo compose (the step on
   top takes the later row's settings); virtual copies clear History as before.
 - Every HistoryStep literal in the repository gained `by_no_one: false` (whole-tree text search; no cfg-gated users).
-- CPU/GPU/web worker: no render change; wasm check: see Checks.
 
 ## Tests
 - lightroom_catalog::tests::a_forced_update_says_the_catalogue_made_the_settings: manual edit (Person, sidecar
@@ -68,8 +66,7 @@ lightcraft-catalog lib tests: 627 passed, 5 ignored; lightcraft-engine lib tests
 sidecar, settings_by, inspect: 467 passed (and earlier lightroom_catalog/history/sidecar/lens_choice/convert: all
 passed), RUST_TEST_THREADS=2; cargo +stable check --target wasm32-unknown-unknown -p lightcraft-catalog -p
 lightcraft-engine: ok.
-Not run: the full engine and ui-egui test suites, cargo xtask ci, the web app's wasm build, and the ui-egui tests whose
-HistoryStep literals changed (compiled under clippy --all-targets only).
+Not run: full engine/ui-egui suites (ui-egui tests only compiled, via clippy), cargo xtask ci, the web app's wasm build.
 
 ## Replies
 PRRT_kwDOU1ac_M7J8AzN: Fixed: History's current step now says who made the settings, and an updateExisting import puts a step of the catalogue's on top of the person's History (kept below for undo and Go to History Step), so the next default import follows the catalogue without counting a kept edit and the saved sidecar says not edited; undoing the import makes them the person's again. Tested manual edit -> forced update -> default re-import with the sidecar marker checked in between.
@@ -80,7 +77,4 @@ PRRT_kwDOU1ac_M7Jf9SD: Not part of this change; the format number is still set w
 Add: "Who made a photo's settings is answered by History's current step; an Update existing import that replaces a
 person's settings adds a step of the catalog's on top of their History, which stays below to go back to, and undoing
 the import makes the settings theirs again. photo.inspect reports that answer."
-Format note: format 37 now also covers `HistoryStep.by_no_one`.
-
-## New issues
-None found.
+New issues: none found. CPU/GPU/web: no render change. Format 37 now also covers `HistoryStep.by_no_one`.
