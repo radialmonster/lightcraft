@@ -1,0 +1,114 @@
+From f564b01b01039aecb7bd2d32b22f4b3fab80d9e5 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 29 Dec 2026 04:06:24 +0000
+Subject: [PATCH] audio: count a final AC-3 BlockDuration from before its front
+ padding
+
+A final BlockDuration covers the block's stored samples from its first
+one, front padding included, so the samples it presents are its own
+length minus that padding. The start was kept as an unsigned position
+in presented samples, which clamped to zero when the block was the
+first of the track: a lone block with front padding kept the padding's
+length too many samples, and a duration shorter than the padding still
+left audio. Take the padding off the duration's own length instead, so
+the block keeps the same samples wherever it starts.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Fnx9MvJ5goM86kcdqUKYAQ
+---
+ crates/audio/src/read/native/ac3_mkv.rs       | 20 ++++++-----
+ crates/audio/src/read/native/ac3_mkv_tests.rs | 35 +++++++++++++++++++
+ 2 files changed, 46 insertions(+), 9 deletions(-)
+
+diff --git a/crates/audio/src/read/native/ac3_mkv.rs b/crates/audio/src/read/native/ac3_mkv.rs
+index 1627f4f2983b50036ee1833c82cf9e58742c21c6..236529faffc0f41536065be0c74feecc094ad2c2 100644
+--- a/crates/audio/src/read/native/ac3_mkv.rs
++++ b/crates/audio/src/read/native/ac3_mkv.rs
+@@ -106,9 +106,10 @@ pub(super) fn index(src: &Src<'_>, t: &matroska::Track, rate: u32, tag_ns: Optio
+             // never taken off twice. Compare at the duration's own resolution.
+             let (num, mut den) = t.timebase;
+             let Some(mut scale) = rate64.checked_mul(num) else { return Ok(None) };
+-            // (samples the duration describes, where they start in `frames`, whether it
+-            // is a track-level tag that can be stale)
+-            let (measured, from, tagged) = if ticks == 0
++            // (samples the duration describes, where in `frames` they start, how many of
++            // its first samples come before that start, whether it is a track-level tag
++            // that can be stale)
++            let (measured, from, lead, tagged) = if ticks == 0
+                 && let Some(ns) = tag_ns
+             {
+                 // A track DURATION tag is the presentation: from the first sample
+@@ -129,17 +130,18 @@ pub(super) fn index(src: &Src<'_>, t: &matroska::Track, rate: u32, tag_ns: Optio
+                     den = 1_000_000_000;
+                 }
+                 let skip = rescale_round(t.codec_delay_ns, 1_000_000_000, rate64);
+-                (frames.saturating_sub(skip), skip, true)
++                (frames.saturating_sub(skip), skip, 0, true)
+             } else {
+-                // BlockDuration spans this block's stored samples from its first one.
+-                // Either reading of it, with or without the padding, ends no later
+-                // than the padding-adjusted count.
++                // BlockDuration spans this block's stored samples from its first one,
++                // so its front padding comes first and is not presented. Either
++                // reading of it, with or without the padding, ends no later than the
++                // padding-adjusted count.
+                 let front = if padding < 0 { discard } else { 0 };
+-                (total, base.saturating_sub(front), false)
++                (total, base, front, false)
+             };
+             let expected = rescale_round(measured, scale, den);
+             if ticks > 0 && ticks < expected {
+-                let end = from.saturating_add(rescale_round(ticks, den, scale));
++                let end = from.saturating_add(rescale_round(ticks, den, scale).saturating_sub(lead));
+                 // A tag ending before the final block is stale. A BlockDuration
+                 // shorter than its front padding leaves nothing of the block.
+                 if end > base {
+diff --git a/crates/audio/src/read/native/ac3_mkv_tests.rs b/crates/audio/src/read/native/ac3_mkv_tests.rs
+index 4cc8a7fb1fdc82b536da9e248ee1d0536d602aa0..f81f11e62ae56705cd4508020e1c0fdb724a32ae 100644
+--- a/crates/audio/src/read/native/ac3_mkv_tests.rs
++++ b/crates/audio/src/read/native/ac3_mkv_tests.rs
+@@ -216,6 +216,41 @@ fn final_padding_and_a_presented_duration_trim_once() -> TestResult {
+     Ok(())
+ }
+ 
++/// A final BlockDuration counts from the block's first stored sample, front padding
++/// included (`MkvWriter` does not adjust it for the padding), so the block keeps the
++/// same samples whether it is the only block or the last of several.
++#[test]
++fn a_final_block_keeps_the_same_samples_after_front_padding_wherever_it_starts() -> TestResult {
++    let mut enc = Encoder::new(Config { codec: Codec::Ac3, sample_rate: 48_000, bitrate_kbps: 192, mode: CodingMode::Mono, lfe: false })?;
++    let packets = enc.push(&[&vec![0.1; 6000]])?;
++    let frames = |blocks: i64, last: u64| -> Result<Option<u64>, Box<dyn std::error::Error>> {
++        let mut spec = TrackSpec::new(TrackKind::Audio, "A_AC3");
++        spec.audio = Some((48000., 1, None));
++        let mut w = MkvWriter::new(Cursor::new(Vec::new()), vec![spec], MuxOptions::default())?;
++        for i in 0..blocks {
++            if i == blocks - 1 {
++                w.write_frame_with_discard_padding(0, i * 32_000_000, true, &packets[0].data, Some(last), -2_000_000)?;
++            } else {
++                w.write_frame(0, i * 32_000_000, true, &packets[0].data, None)?;
++            }
++        }
++        let bytes = w.finish()?.into_inner();
++        let indexed = craft_media::matroska::open(&bytes[..])?;
++        Ok(super::ac3_mkv::index(&super::Src::Slice(&bytes), &indexed.tracks[0], 48_000, None)?.map(|t| t.frames))
++    };
++    let earlier = frames(2, 32_000_000)?.ok_or("two blocks")? - frames(1, 32_000_000)?.ok_or("one block")?;
++    for ms in [30, 3, 2, 1] {
++        let alone = frames(1, ms * 1_000_000)?.ok_or("one block")?;
++        let after = frames(3, ms * 1_000_000)?.ok_or("three blocks")? - 2 * earlier;
++        assert_eq!(alone, after, "{ms} ms");
++        // The padding comes first, so the block keeps less than its duration.
++        assert!(alone < ms * 48, "{ms} ms: {alone}");
++    }
++    // A duration no longer than the padding leaves nothing of the block.
++    assert_eq!(frames(1, 2_000_000)?, Some(0));
++    Ok(())
++}
++
+ /// A source still loading fails a read once with `WouldBlock`. The syncframe count is
+ /// built once at open, so that error must reach the caller rather than leave the file
+ /// timed by its rounded block timestamps for the rest of the session.
+-- 
+2.43.0
+
