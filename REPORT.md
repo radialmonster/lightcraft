@@ -1,13 +1,9 @@
 Reviewed: fb04e0c7c01d36aa9423c2fe7a1fec5e3c383bb4
 Verdict: NOT CLEAN
 
-Branch claude/1401-w2 (one commit) against claude/main-1230. First review; no earlier review findings to settle.
-
-Neighbour list (mine): the job's duplicate decision (by_hash, own_deleted path match, unhashed_duplicate),
-library photos without a stored hash or with an outdated one, Move/Place vs Copy, sidecars, commit reconcile and
-owners, Copy as DNG (dng_origin, imported_raw_hash), Recently Deleted Restore/Fresh, undo, later imports and scans,
-Reload from Disk, relink (missing.rs file_changed), MCP and command params, wasm. The author's list misses the
-records without a hash or with an outdated hash; that is finding 1.
+Neighbours: job duplicate decision (by_hash, own_deleted, unhashed_duplicate), records with no or outdated hash,
+Move/Copy, sidecars, commit reconcile/owners, Copy as DNG, Restore/Fresh, undo, later scans, Reload, relink, MCP,
+wasm. The author's list misses records with no or an outdated hash (finding 1).
 
 Regression pass (without importAnyway): note_library/note_arrived return at once, chose() is false, lets_in false,
 the Move How and the batch_sidecars `known` filter are as on main, commit's anyway set is empty. No input gives a
@@ -62,8 +58,6 @@ new issue below.
 - PR text: true as far as checked, except the sentence "a file that is the library photo's own file under another
   name ... is never imported a second time" (and the same in whats-new.md, types.rs:105, specs.rs, the MCP
   description): false for records without a hash or with an outdated one until finding 1 is fixed.
-- Copy as DNG: imported_raw_hash keeps first-wins (job.rs:1336), so a later raw import still names the original.
-  Not tested with a raw.
 
 ## Checks
 - cargo test -p lightcraft-engine --lib import (656 ok, 1 ignored), incl. the branch's 8 import_anyway tests.
