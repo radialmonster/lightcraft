@@ -1,7 +1,6 @@
 # 1401-w8: a fresh study of issue #1401 on current main
 
-Base: claude/main-1230 = upstream main 13f7f1613fd78c4037f7b968bdde587d51fb91fa. Read only; no code committed.
-The issue text itself was not in the lane data (oldest-issues.json has no #1401, gh is unavailable), so "the issue"
+Base: claude/main-1230 = upstream main 13f7f1613fd78c4037f7b968bdde587d51fb91fa. Read only. The issue text itself was not in the lane data (oldest-issues.json has no #1401, gh is unavailable), so "the issue"
 below means what the commit history and the replaced pull request say it asks: show what a duplicate matches, and
 let a person import a duplicate on purpose.
 
