@@ -1644,8 +1644,10 @@ impl ImportJob {
             }
             // chosen to be imported anyway: a photo of its own (the library's photo keeps the content; a browsed file
             // keeps its own record)
-            let anyway =
-                !changed.contains_key(&path) && duplicate_of.as_ref().is_some_and(|(hash, existing)| self.anyway.lets_in(&path, hash, *existing));
+            let anyway = !changed.contains_key(&path)
+                && duplicate_of
+                    .as_ref()
+                    .is_some_and(|(hash, existing)| self.anyway.lets_in(&path, hash, *existing, self.unhashed_files(info.file_size)));
             if anyway {
                 duplicate_of = None;
                 out.anyway.insert(path.clone());
@@ -2106,6 +2108,19 @@ impl ImportJob {
         self.sidecar_done.fetch_add(files.len().saturating_sub(asked.len()), std::sync::atomic::Ordering::Relaxed);
         let found = self.sidecars(&asked, &known, &stems, cancel);
         (stems, found)
+    }
+
+    /// The originals with no stored hash and this size, as [`Self::unhashed_duplicate`] compares them; `None`: too
+    /// many to compare.
+    fn unhashed_files(&self, size: u64) -> Option<&[(PhotoId, String)]> {
+        #[cfg(not(target_arch = "wasm32"))]
+        let files = self.unhashed.get(&size).map_or(Some(&[][..]), |c| (c.len() <= MAX_UNHASHED_SAME_SIZE).then_some(c.as_slice()));
+        #[cfg(target_arch = "wasm32")]
+        let files = {
+            let _ = size;
+            Some(&[][..])
+        };
+        files
     }
 
     /// Compare a new file only with small groups of unhashed originals of the same size.

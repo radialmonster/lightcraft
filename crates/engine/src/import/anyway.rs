@@ -48,15 +48,19 @@ impl Anyway {
 
     /// Whether `path`, whose content `hash` is that of `existing` (`None`: an earlier file of this import), is imported
     /// anyway: it was chosen, the match is not in Recently Deleted (that follows [`super::OnDeleted`]), and it is
-    /// known not to be the file of any photo or earlier file with this content. A file whose identity can't be told is
-    /// not imported.
-    pub(super) fn lets_in(&self, path: &str, hash: &str, existing: Option<PhotoId>) -> bool {
-        if !self.chose(path) {
+    /// known not to be the file of any photo or earlier file with this content, nor of a library photo of its size
+    /// with no stored hash (`unhashed`; `None`: too many to tell). A file whose identity can't be told is not imported.
+    pub(super) fn lets_in(&self, path: &str, hash: &str, existing: Option<PhotoId>, unhashed: Option<&[(PhotoId, String)]>) -> bool {
+        let (true, Some(unhashed)) = (self.chose(path), unhashed) else {
             return false;
-        }
+        };
         let photos = self.library.get(base(hash)).map(Vec::as_slice).unwrap_or_default();
         let matched = existing.is_none_or(|id| photos.iter().any(|(p, deleted, _)| *p == id && !deleted));
-        let mut others = photos.iter().map(|(_, _, file)| file).chain(self.arrived.get(base(hash)).into_iter().flatten());
+        let mut others = photos
+            .iter()
+            .map(|(_, _, file)| file)
+            .chain(self.arrived.get(base(hash)).into_iter().flatten())
+            .chain(unhashed.iter().map(|(_, file)| file));
         matched && others.all(|file| lightcraft_catalog::safe_file::same_file_identity(Path::new(path), Path::new(file)) == Some(false))
     }
 }

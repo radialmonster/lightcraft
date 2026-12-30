@@ -118,6 +118,36 @@ fn a_library_photos_file_under_another_name_stays_a_duplicate() {
     let _ = std::fs::remove_dir_all(d);
 }
 
+/// A library photo with no stored hash whose file now has another photo's content: that file, reached through a
+/// linked folder, is still that photo's file and stays a duplicate; a real copy of the same size is imported.
+#[cfg(unix)]
+#[test]
+fn a_library_photos_file_with_no_stored_hash_stays_a_duplicate_under_another_name() {
+    let (d, mut s, original, x) = library_and_copy("unhashed");
+    let p = d.join("other/p.png");
+    write_png(&p, 42);
+    let r = import(&mut s, &[&p], json!({}));
+    let unhashed = PhotoId(r["imported"][0].as_u64().unwrap());
+    std::fs::copy(d.join("lib/a.png"), &p).unwrap();
+    let ph = s.catalog.photo(unhashed).unwrap();
+    let file_size = std::fs::metadata(&p).unwrap().len();
+    let (width, height, preview_only, preview_checked) = (ph.width, ph.height, ph.preview_only.clone(), ph.preview_checked.clone());
+    let op = lightcraft_catalog::Op::SetContent { id: unhashed, width, height, file_size, content_hash: None, preview_only, preview_checked };
+    s.catalog.apply(op).unwrap();
+    let link = d.join("link");
+    std::os::unix::fs::symlink(d.join("other"), &link).unwrap();
+    let linked = link.join("p.png");
+    for mode in ["add", "move"] {
+        let r = import(&mut s, &[&linked], json!({"importAnyway": [linked], "mode": mode, "destination": d.join("dest")}));
+        assert_eq!(r["imported"].as_array().map(Vec::len), Some(0), "{mode}: {r}");
+        assert_eq!(r["duplicates"][0]["existing"], original, "{mode}: {r}");
+        assert!(p.exists(), "{mode}: the library's file stays");
+    }
+    let r = import(&mut s, &[&x], json!({"importAnyway": [x]}));
+    assert_eq!(r["imported"].as_array().map(Vec::len), Some(1), "a real copy of that size still goes in: {r}");
+    let _ = std::fs::remove_dir_all(d);
+}
+
 /// Two chosen files with one new content: the first is the original, the second a photo of its own; a hard link to
 /// the first is that file and stays a duplicate.
 #[test]
