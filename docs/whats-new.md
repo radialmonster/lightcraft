@@ -15,6 +15,14 @@
   The catalog format is now version 41 (`FolderRecord.made`). Once this version has opened a library, older versions
   refuse it, as with every format change.
 
+### Import review: each duplicate says what it matches
+- A file the import review greys out as a duplicate now says, in its tooltip, what it matches: the same file already in
+  the library, a library photo with the same content (with that photo's path), whether that photo is in Recently
+  Deleted, or an earlier file in this import (with its path). Screen readers hear the badge with the file name and the
+  same words as the tooltip (part of #1401).
+- The summary above the photos counts the files already in the library apart from those that are only the same as a
+  library photo. `library.importPreview` returns the same facts (`existingPath`, `existingDeleted`, `earlier`).
+
 ### Import review: photos beside the options
 - The import review is two panes, the photos and the options, and each scrolls on its own. The window around them doesn't
   scroll, so importing from a camera shows several rows of photos in an ordinary window instead of one (#7203).

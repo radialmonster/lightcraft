@@ -94,6 +94,16 @@ pub(super) fn library_hashes<'a>(
     by_hash
 }
 
+/// Say which library photo duplicate `c` matches (its `existing`): the path of that photo's file and whether it is in
+/// Recently Deleted. A virtual copy shares its original's file, so the path is the file's either way.
+fn name_match(library: &lightcraft_catalog::Catalog, c: &mut ImportCandidate) {
+    let Some(p) = c.existing.and_then(|id| library.photo(PhotoId(id))) else { return };
+    if let Source::File { path } = &p.source {
+        c.existing_path = Some(path.clone());
+        c.existing_deleted = p.deleted;
+    }
+}
+
 /// Progress and cancellation of a running [`scan_with`].
 #[derive(Default)]
 pub struct ScanProgress {
@@ -452,6 +462,8 @@ pub(crate) fn scan_files(mut input: ScanInput, files: Vec<String>, progress: &Sc
     let mut kept = HashMap::new();
     // (a content's browsed first copy: its path, until the first file of its own with that content stands in for it)
     let mut browsed_first: HashMap<String, String> = HashMap::new();
+    // (a content no library photo has: the first file in this list with it, which a later one repeats)
+    let mut first_here: HashMap<String, String> = HashMap::new();
     for f in files {
         if let Some((id, c, hash)) = by_path.get(Path::new(&f)) {
             let mut c = c.clone();
@@ -489,12 +501,14 @@ pub(crate) fn scan_files(mut input: ScanInput, files: Vec<String>, progress: &Sc
                     Some(existing) => {
                         c.duplicate = Some("content".into());
                         c.existing = *existing;
+                        c.earlier = existing.is_none().then(|| first_here.get(h).cloned()).flatten();
                     }
                     None => {
                         // (the library doesn't have it: a browsed record isn't a library photo, and
                         // the import looks the library up when it runs)
                         seen_hash.insert(h.clone(), None);
                         browsed_first.insert(h.clone(), f.clone());
+                        first_here.insert(h.clone(), f.clone());
                     }
                 }
             }
@@ -516,6 +530,7 @@ pub(crate) fn scan_files(mut input: ScanInput, files: Vec<String>, progress: &Sc
                         Some(existing) => {
                             c.duplicate = Some("content".into());
                             c.existing = *existing;
+                            c.earlier = existing.is_none().then(|| first_here.get(h).cloned()).flatten();
                             // (the first copy of a browsed photo that is a file of its own stands in for it when
                             // copying leaves the browsed one out: said once per content; a browsed file doesn't)
                             if existing.is_none() && !replaced.contains_key(Path::new(&f)) {
@@ -524,6 +539,7 @@ pub(crate) fn scan_files(mut input: ScanInput, files: Vec<String>, progress: &Sc
                         }
                         None => {
                             seen_hash.insert(h.clone(), None);
+                            first_here.insert(h.clone(), f.clone());
                         }
                     }
                 }
@@ -544,6 +560,9 @@ pub(crate) fn scan_files(mut input: ScanInput, files: Vec<String>, progress: &Sc
             None => c.error = Some("not probed".into()),
         }
         out.push(c);
+    }
+    for c in out.iter_mut().filter(|c| c.duplicate.is_some()) {
+        name_match(&input.library, c);
     }
     // (the walks' diagnostics are [`scan_with`]'s: these files were found already)
     ScanOutput { candidates: out, probes: kept, truncated: false, unreadable: 0, inaccessible: 0, unsupported: 0, listed: input.listed }

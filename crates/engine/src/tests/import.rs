@@ -4667,6 +4667,84 @@ fn duplicate_in_recently_deleted_is_reported_as_such() {
     let _ = std::fs::remove_dir_all(&src);
 }
 
+/// Issue #1401: what the review's scan (`library.importPreview`, as automation runs it) says about `paths`.
+fn preview(s: &mut Session, paths: &[&Path]) -> Vec<Value> {
+    let paths: Vec<String> = paths.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+    let r = s.execute("library.importPreview", &json!({ "paths": paths })).unwrap();
+    r["candidates"].as_array().cloned().unwrap_or_default()
+}
+
+/// The library's own path for photo `id`'s file.
+fn library_path(s: &Session, id: &Value) -> String {
+    file_source_path(s.catalog.photo(PhotoId(id.as_u64().unwrap())).unwrap())
+}
+
+/// Issue #1401: a file the library has says so, with the photo's path, live.
+#[test]
+fn the_scan_names_the_library_photo_a_file_already_is() {
+    let dir = super::TestDir::new("scan-names-same-file");
+    let a = dir.join("a.png");
+    write_png(&a, 1);
+    let mut s = Session::new().with_fs();
+    let r = s.execute("library.import", &json!({"paths": [a.to_string_lossy()]})).unwrap();
+    let c = &preview(&mut s, &[&a])[0];
+    assert_eq!(c["duplicate"], "path", "{c}");
+    assert_eq!(c["existingPath"], library_path(&s, &r["imported"][0]), "{c}");
+    assert!(c.get("existingDeleted").is_none() && c.get("earlier").is_none(), "{c}");
+}
+
+/// Issue #1401: a file with the content of a library photo elsewhere names that photo's file.
+#[test]
+fn the_scan_names_the_library_photo_with_the_same_content() {
+    let dir = super::TestDir::new("scan-names-same-content");
+    let (a, b) = (dir.join("lib/a.png"), dir.join("card/b.png"));
+    write_png(&a, 1);
+    std::fs::create_dir_all(b.parent().unwrap()).unwrap();
+    std::fs::copy(&a, &b).unwrap();
+    let mut s = Session::new().with_fs();
+    let r = s.execute("library.import", &json!({"paths": [a.to_string_lossy()]})).unwrap();
+    let c = &preview(&mut s, &[&b])[0];
+    assert_eq!(c["duplicate"], "content", "{c}");
+    assert_eq!(c["existingPath"], library_path(&s, &r["imported"][0]), "{c}");
+    assert_ne!(c["existingPath"], c["path"], "{c}");
+    assert!(c.get("existingDeleted").is_none() && c.get("earlier").is_none(), "{c}");
+}
+
+/// Issue #1401: a match in Recently Deleted says so, by path and by content.
+#[test]
+fn the_scan_says_the_matching_photo_is_in_recently_deleted() {
+    let (mut s, src, id) = trashed_photo("scan-names-trashed");
+    let a = src.join("a.png");
+    let elsewhere = temp_dir("scan-names-trashed-copy").join("b.png");
+    std::fs::create_dir_all(elsewhere.parent().unwrap()).unwrap();
+    std::fs::copy(&a, &elsewhere).unwrap();
+    let trashed_path = library_path(&s, &json!(id));
+    for (file, reason) in [(&a, "path"), (&elsewhere, "content")] {
+        let c = &preview(&mut s, &[file])[0];
+        assert_eq!(c["duplicate"], reason, "{c}");
+        assert_eq!((&c["existingPath"], &c["existingDeleted"]), (&json!(trashed_path), &json!(true)), "{c}");
+    }
+    let _ = std::fs::remove_dir_all(&src);
+    let _ = std::fs::remove_dir_all(elsewhere.parent().unwrap());
+}
+
+/// Issue #1401: a file with the same content as one before it in this import, which the library doesn't have, names
+/// that file, and no library photo.
+#[test]
+fn the_scan_names_the_earlier_file_a_later_one_repeats() {
+    let dir = super::TestDir::new("scan-names-earlier");
+    let (a, b) = (dir.join("a.png"), dir.join("b.png"));
+    write_png(&a, 1);
+    std::fs::copy(&a, &b).unwrap();
+    let mut s = Session::new().with_fs();
+    let found = preview(&mut s, &[&a, &b]);
+    let (first, later) = (&found[0], &found[1]);
+    assert!(first.get("duplicate").is_none_or(Value::is_null) && first.get("earlier").is_none(), "{first}");
+    assert_eq!(later["duplicate"], "content", "{later}");
+    assert_eq!(later["earlier"], first["path"], "{later}");
+    assert!(later.get("existingPath").is_none(), "{later}");
+}
+
 /// A deleted Duplicate (a photo made by `photo.duplicate`, whose stored hash is its original's plus
 /// `:dup<id>`) comes back when its own file is imported, for a DNG as for any other format.
 #[test]

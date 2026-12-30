@@ -109,10 +109,10 @@ pub(crate) fn note_body_room(ui: &egui::Ui, room: f32) {
     ctx.data_mut(|m| m.insert_temp(egui::Id::unique((BODY_ROOM, measuring)), (top, room)));
 }
 
-/// Skipped candidates: (already in the library, identical copies within the source, in Recently
-/// Deleted). Files of photos in Recently Deleted are not "already in the library", and a file with
-/// the same bytes as one earlier in the list (no library photo) is a copy in the source.
-pub(super) fn dup_counts(d: &ImportDialog) -> (usize, usize, usize) {
+/// Skipped candidates: (already in the library, the same content as a library photo under another path, identical
+/// copies within the source, in Recently Deleted). Files of photos in Recently Deleted are neither of the first two, and
+/// a file with the same bytes as one earlier in the list (no library photo) is a copy in the source.
+pub(super) fn dup_counts(d: &ImportDialog) -> (usize, usize, usize, usize) {
     let trashed = d.trashed.iter().filter(|t| **t).count();
     // (a copy of a browsed photo that copying brings in, because it leaves the browsed one out, is neither)
     let twins = (0..d.candidates.len()).filter(|i| d.is_copy_twin(*i)).count();
@@ -120,7 +120,26 @@ pub(super) fn dup_counts(d: &ImportDialog) -> (usize, usize, usize) {
     // (a browsed photo isn't offered while copying: it counts as already there)
     let browsed = if d.copy { (0..d.candidates.len()).filter(|i| d.is_browsed(*i)).count() } else { 0 };
     let dups = (d.candidates.iter().filter(|c| c.duplicate.is_some()).count() + browsed).saturating_sub(trashed + twins).saturating_sub(in_source);
-    (dups, in_source, trashed)
+    let same_content = (0..d.candidates.len())
+        .filter(|&i| !d.is_trashed(i) && d.candidates.get(i).is_some_and(|c| c.duplicate.as_deref() == Some("content") && c.existing.is_some()))
+        .count();
+    (dups.saturating_sub(same_content), same_content, in_source, trashed)
+}
+
+/// What duplicate `c` matches, for its tooltip and accessible description: the same file in the library, or the same
+/// content as a library photo (with that photo's path), live or in Recently Deleted, or as a file earlier in this
+/// import (with its path). The path goes on a line of its own, so a long one wraps instead of pushing the words out.
+pub(super) fn match_line(c: &super::ImportCandidate) -> Option<String> {
+    match (c.duplicate.as_deref(), &c.earlier, &c.existing_path) {
+        (Some(_), Some(earlier), _) => Some(format!("{}\n{earlier}", crate::i18n::tr("Same content as a file earlier in this import:"))),
+        (Some("path"), None, Some(_)) if c.existing_deleted => Some(crate::i18n::tr("This file's photo is in Recently Deleted").to_owned()),
+        (Some("path"), None, Some(_)) => Some(crate::i18n::tr("This file is already in the library").to_owned()),
+        (Some(_), None, Some(path)) if c.existing_deleted => {
+            Some(format!("{}\n{path}", crate::i18n::tr("Same content as a photo in Recently Deleted:")))
+        }
+        (Some(_), None, Some(path)) => Some(format!("{}\n{path}", crate::i18n::tr("Same content as a photo in the library:"))),
+        _ => None,
+    }
 }
 
 /// The one line that says what the scan left out, for the review's header: a folder walk that
@@ -255,7 +274,7 @@ fn stacked_photos_height(height: f32, header: f32, thumb: f32) -> f32 {
 fn photos(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &mut ImportDialog, bottom: f32) {
     let t = Tokens::get(ui.ctx());
     let n = d.candidates.len();
-    let (dups, in_source, trashed) = dup_counts(d);
+    let (dups, same_content, in_source, trashed) = dup_counts(d);
     let sel = d.selected_count();
     // the buttons take their room first, and the counts wrap in what is left of the pane
     ui.horizontal(|ui| {
@@ -276,6 +295,12 @@ fn photos(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &mut ImportDialog, bott
                 ui.label(egui::RichText::new(crate::i18n::tr_format!("{n} found · {sel} selected", n = n, sel = sel)).color(t.text));
                 if dups > 0 {
                     ui.label(egui::RichText::new(crate::i18n::tr_format!("· {dups} already in the library", dups = dups)).color(t.text_dim));
+                }
+                if same_content > 0 {
+                    ui.label(egui::RichText::new(crate::i18n::tr_format!("· {n} same as library photos", n = same_content)).color(t.text_dim))
+                        .on_hover_text(crate::i18n::tr(
+                            "Files with the same content as a photo in the library, under another name or folder: they are not imported.",
+                        ));
                 }
                 if in_source > 0 {
                     ui.label(egui::RichText::new(crate::i18n::tr_format!("· {in_source} identical copies", in_source = in_source)).color(t.text_dim))
@@ -798,19 +823,24 @@ fn candidate_cell(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &mut ImportDial
     let ok = d.importable(i);
     let img = Rect::from_min_size(rect.min, vec2(rect.width(), rect.width()));
     let refused = d.restore_refused(i).map(str::to_owned);
-    let tip = match &refused {
-        Some(why) => format!("{why}\n{}", candidate_tip(&c)),
-        None => candidate_tip(&c),
-    };
+    // (the copy that stands in for a browsed photo is imported: it matches nothing to speak of)
+    let matched = if d.is_copy_twin(i) { None } else { match_line(&c) };
+    let tip = [refused, matched, Some(candidate_tip(&c))].into_iter().flatten().collect::<Vec<_>>().join("\n");
     let on = d.checked.get(i).copied().unwrap_or(false) && ok;
-    // The cell is host-painted; the framework senses it (click, tooltip, its accessible node), no Tab stop as before;
-    // none in speculative layout.
+    let in_trash = c.existing.is_some_and(|id| app.session.catalog.photo(lightcraft_catalog::PhotoId(id)).is_some_and(|p| p.deleted));
+    let badge = cell_badge(d, i, &c, in_trash);
+    // The cell is host-painted; the framework senses it (click, tooltip, its accessible node: its name with the badge,
+    // the tooltip as its description), no Tab stop as before; none in speculative layout.
     let clicked = (!controls::measuring(ui)).then(|| {
+        let label = match badge {
+            Some(b) => format!("{}, {}", c.name, crate::i18n::tr(b)),
+            None => c.name.clone(),
+        };
         let out = crate::panels::detail::host::target(
             ui,
             ("import-cell", i),
             img,
-            crate::panels::detail::host::Target::new(c.name.clone()).tooltip(tip).selected(on).pointer_only(),
+            crate::panels::detail::host::Target::new(label).tooltip(tip).selected(on).pointer_only(),
         );
         crate::widgets::register_response(format!("import:{i}"), img, &out.response);
         out.clicked()
@@ -841,21 +871,6 @@ fn candidate_cell(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &mut ImportDial
         p.line_segment([cb.left_center() + vec2(3.5, 0.5), cb.center_bottom() + vec2(-1.0, -4.0)], Stroke::new(2.0, t.on_accent));
         p.line_segment([cb.center_bottom() + vec2(-1.0, -4.0), cb.right_top() + vec2(-3.5, 4.0)], Stroke::new(2.0, t.on_accent));
     }
-    let in_trash = c.existing.is_some_and(|id| app.session.catalog.photo(lightcraft_catalog::PhotoId(id)).is_some_and(|p| p.deleted));
-    let badge = match (&c.duplicate, &c.error) {
-        // checked with "Leave them", the file goes without `onDeleted`: the engine restores it
-        (Some(_), _) if in_trash && on => Some(if d.on_deleted == "fresh" { "Will be replaced" } else { "Will be restored" }),
-        (Some(_), _) if d.is_copy_twin(i) => None,
-        // (a restore would be refused: the tooltip says why)
-        (Some(_), _) if in_trash => Some("In Recently Deleted"),
-        (Some(r), _) if r == "path" => Some("In library"),
-        (Some(_), _) => Some("Duplicate"),
-        // (its restore would be refused: the tooltip says why)
-        (None, None) if refused.is_some() => Some("In Recently Deleted"),
-        (None, None) if d.copy && d.is_browsed(i) => Some("In library"),
-        (None, Some(_)) => Some("Unreadable"),
-        _ => None,
-    };
     if let Some(b) = badge {
         let mut label = egui::text::LayoutJob::simple_singleline(crate::i18n::tr(b).to_string(), Tokens::role(ui, TypeRole::Caption), t.photo_mark);
         label.wrap.max_width = (img.width() - 16.0).max(1.0);
@@ -874,6 +889,26 @@ fn candidate_cell(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &mut ImportDial
     if clicked == Some(true) && ok {
         let shift = ui.input(|input| input.modifiers.shift);
         d.click(i, shift);
+    }
+}
+
+/// The short mark on cell `i` (`c`; `in_trash`: its photo is in Recently Deleted), as an English key: drawn on the
+/// thumbnail and said at the end of the cell's accessible name.
+fn cell_badge(d: &ImportDialog, i: usize, c: &super::ImportCandidate, in_trash: bool) -> Option<&'static str> {
+    let on = d.checked.get(i).copied().unwrap_or(false) && d.importable(i);
+    match (&c.duplicate, &c.error) {
+        // checked with "Leave them", the file goes without `onDeleted`: the engine restores it
+        (Some(_), _) if in_trash && on => Some(if d.on_deleted == "fresh" { "Will be replaced" } else { "Will be restored" }),
+        (Some(_), _) if d.is_copy_twin(i) => None,
+        // (a restore would be refused: the tooltip says why)
+        (Some(_), _) if in_trash => Some("In Recently Deleted"),
+        (Some(r), _) if r == "path" => Some("In library"),
+        (Some(_), _) => Some("Duplicate"),
+        // (its restore would be refused: the tooltip says why)
+        (None, None) if d.restore_refused(i).is_some() => Some("In Recently Deleted"),
+        (None, None) if d.copy && d.is_browsed(i) => Some("In library"),
+        (None, Some(_)) => Some("Unreadable"),
+        _ => None,
     }
 }
 

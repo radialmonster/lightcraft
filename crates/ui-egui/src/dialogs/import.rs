@@ -450,11 +450,11 @@ mod tests {
         let mut d = dialog();
         std::sync::Arc::make_mut(&mut d.candidates)[5].local = true;
         assert!(d.is_browsed(5) && d.importable(5));
-        assert_eq!(dup_counts(&d), (0, 1, 0), "adding in place: not skipped");
+        assert_eq!(dup_counts(&d), (0, 0, 1, 0), "adding in place: not skipped");
         d.copy = true;
         assert!(!d.importable(5), "copying leaves it where it is");
         assert!(!d.selected_paths().contains(&"img5.jpg".to_string()));
-        assert_eq!(dup_counts(&d), (1, 1, 0));
+        assert_eq!(dup_counts(&d), (1, 0, 1, 0));
         assert!(!d.is_browsed(3), "a duplicate isn't browsed");
         // its library twin is in Recently Deleted: still offered in place ("Import as new" brings it in), never copied
         d.copy = false;
@@ -486,7 +486,7 @@ mod tests {
     fn twins_of_a_browsed_photo_are_copies_in_the_source_not_in_the_library() {
         let d = browsed_twins();
         assert_eq!(d.selected_paths(), ["a.png"]);
-        assert_eq!(dup_counts(&d), (0, 3, 0), "three identical copies, none already in the library");
+        assert_eq!(dup_counts(&d), (0, 0, 3, 0), "three identical copies, none already in the library");
     }
 
     /// Copying leaves the browsed photo out (the engine would add it where it is), so the first
@@ -500,7 +500,7 @@ mod tests {
         assert!(!d.importable(3), "the next one is a copy of it");
         d.checked[2] = true;
         assert_eq!(d.selected_paths(), ["c.png"]);
-        assert_eq!(dup_counts(&d), (1, 2, 0), "a (browsed) counts as there already; b and d are copies; c is offered");
+        assert_eq!(dup_counts(&d), (1, 0, 2, 0), "a (browsed) counts as there already; b and d are copies; c is offered");
         // back in place: it is a copy again
         d.copy = false;
         assert!(!d.importable(2));
@@ -611,12 +611,40 @@ mod tests {
     #[test]
     fn copies_within_the_source_are_not_counted_as_in_the_library() {
         let mut d = dialog();
-        assert_eq!(dup_counts(&d), (0, 1, 0), "same bytes as an earlier file, no library photo");
+        assert_eq!(dup_counts(&d), (0, 0, 1, 0), "same bytes as an earlier file, no library photo");
         std::sync::Arc::make_mut(&mut d.candidates)[4].duplicate = Some("content".into());
         std::sync::Arc::make_mut(&mut d.candidates)[4].existing = Some(7);
         std::sync::Arc::make_mut(&mut d.candidates)[5].duplicate = Some("path".into());
         std::sync::Arc::make_mut(&mut d.candidates)[5].existing = Some(8);
-        assert_eq!(dup_counts(&d), (2, 1, 0));
+        // issue #1401: the same file and the same content under another path are counted apart, and every file the
+        // import leaves out is counted once
+        let counts = dup_counts(&d);
+        assert_eq!(counts, (1, 1, 1, 0));
+        let left_out = (0..d.candidates.len()).filter(|&i| !d.importable(i)).count();
+        assert_eq!(counts.0 + counts.1 + counts.2 + counts.3, left_out);
+    }
+
+    /// Issue #1401: each kind of duplicate says what it matches, the photo's or the earlier file's path included.
+    #[test]
+    fn each_kind_of_duplicate_says_what_it_matches() {
+        let dup = |reason: &str| ImportCandidate { path: "/in/a.jpg".into(), duplicate: Some(reason.into()), ..Default::default() };
+        let line = |c: ImportCandidate| body::match_line(&c).unwrap_or_default();
+        let same_file = line(ImportCandidate { existing: Some(1), existing_path: Some("/in/a.jpg".into()), ..dup("path") });
+        let same_file_trashed =
+            line(ImportCandidate { existing: Some(1), existing_path: Some("/in/a.jpg".into()), existing_deleted: true, ..dup("path") });
+        let library = line(ImportCandidate { existing: Some(2), existing_path: Some("/lib/b.jpg".into()), ..dup("content") });
+        let trashed = line(ImportCandidate { existing: Some(2), existing_path: Some("/lib/b.jpg".into()), existing_deleted: true, ..dup("content") });
+        let earlier = line(ImportCandidate { earlier: Some("/in/first.jpg".into()), ..dup("content") });
+        let all = [&same_file, &same_file_trashed, &library, &trashed, &earlier];
+        for (i, a) in all.iter().enumerate() {
+            assert!(!a.is_empty(), "kind {i} says nothing");
+            assert!(all.iter().skip(i + 1).all(|b| b != a), "kind {i} reads like another: {a}");
+        }
+        assert!(library.contains("/lib/b.jpg") && trashed.contains("/lib/b.jpg"), "{library} / {trashed}");
+        assert!(trashed.contains("Recently Deleted") && same_file_trashed.contains("Recently Deleted"), "{trashed}");
+        assert!(!library.contains("Recently Deleted") && !same_file.contains("Recently Deleted"), "{library}");
+        assert!(earlier.contains("/in/first.jpg"), "{earlier}");
+        assert_eq!(body::match_line(&ImportCandidate { path: "/in/a.jpg".into(), ..Default::default() }), None, "a new file matches nothing");
     }
 
     /// A toggle per file type: the raws only, without the JPEGs beside them (issue #344).

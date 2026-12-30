@@ -198,6 +198,16 @@ pub struct ImportCandidate {
     pub duplicate: Option<String>,
     /// The photo that already has it. On a browsed candidate (`local`): its record.
     pub existing: Option<u64>,
+    /// On a duplicate of a library photo (`existing`): the path of that photo's file (a virtual copy's is its
+    /// original's), so the review can say what the file matches.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub existing_path: Option<String>,
+    /// On a duplicate of a library photo: that photo is in Recently Deleted.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub existing_deleted: bool,
+    /// On a `"content"` duplicate of a file earlier in this list rather than of a library photo: that file's path.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub earlier: Option<String>,
     /// The file was only browsed in Local: the library has a record of it (`existing`) that is not in
     /// the library, so it is not a duplicate and importing it promotes that record.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
