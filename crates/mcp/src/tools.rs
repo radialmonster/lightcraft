@@ -167,6 +167,7 @@ pub fn helper_tools(has_ui: bool) -> Vec<Value> {
                 "organize": {"type": "string", "description": "Copy or move: folders inside the destination — date (YYYY/YYYY-MM-DD, default), month (YYYY/YYYY-MM), yearMonth (YYYY-MM), flat, or a folder template such as {date:%Y}/{date:%Y%m%d} (→ 2026/20260114; the template's / make the levels, tokens as for rename; relative, no ..). Dated by capture time"},
                 "missingDate": {"type": "string", "enum": ["file", "unknown", "zero"], "description": "Copy or move without a capture date: file (file date then import date, default), unknown (Unknown Date folder) or zero (0000-00 folder). Ignored for flat."},
                 "onDeleted": {"type": "string", "enum": ["restore", "skip", "fresh"], "description": "A file that is in Recently Deleted: restore (default) = bring the photo back with its edits (`restored` lists it; relinked to the file when its own is gone); skip = leave it there (the duplicate is reported with existingDeleted); fresh = delete the trashed record and import the file as a new photo"},
+                "importAnyway": {"type": "array", "items": {"type": "string"}, "description": "Files (among paths) to import although the library has their content: each becomes a photo of its own, and move copies it and keeps its source (`kept` says so). A file the library has by path, the file of a library photo under another name, or one whose match is in Recently Deleted stays in `duplicates`"},
                 "rename": {"type": "string", "description": "Copy or move: file-name template, e.g. {camera_serial_number}_{date:%Y%m%d%H%M%S}_{num}. Both import templates support {camera_serial_number}, {camera_make} and {lens_make} in addition to shared tags (command_run photo.renameTokens lists the tags); the extension is kept"}
             }),
             &["paths"],
@@ -1010,6 +1011,9 @@ pub(crate) fn call_tool_with_access(b: &mut dyn Backend, name: &str, args: &Valu
                 return ToolResult::error(format!("no photos found in {paths:?}"));
             }
             let mut p = json!({"paths": files});
+            if let Some(Value::Array(a)) = args.get("importAnyway") {
+                p["importAnyway"] = json!(expand_paths(&a.iter().filter_map(Value::as_str).map(str::to_string).collect::<Vec<_>>()));
+            }
             for k in ["album", "mode", "destination", "backup", "organize", "missingDate", "rename", "event", "onDeleted"] {
                 if let Some(v) = args.get(k).filter(|v| !v.is_null()) {
                     p[k] = v.clone();

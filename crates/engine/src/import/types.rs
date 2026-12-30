@@ -99,6 +99,13 @@ pub struct ImportOptions {
     /// one skipped as a duplicate, restored from Recently Deleted, or joined from a browsed
     /// folder (Local) is never touched, as the preset and keywords never are.
     pub recipe: Vec<(String, f64)>,
+    /// Files to import although the library, or an earlier file of this import, has their content: each becomes a
+    /// photo of its own, with the content hash form Photo ▸ Duplicate gives (`<hash>:dup<id>`), so the library's
+    /// photo stays the one later imports name. A Move copies such a file and keeps its source. A file the library
+    /// has by path, one that is (or can't be told apart from) the file of a photo or an earlier file with the same
+    /// content, and one whose match is in Recently Deleted ([`Self::on_deleted`]) stay duplicates. Empty (the
+    /// default): none.
+    pub import_anyway: std::collections::HashSet<String>,
 }
 
 /// A separate folder can keep undated files out of the dated folders, without changing

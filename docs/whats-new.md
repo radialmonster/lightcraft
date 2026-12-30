@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Import a duplicate on purpose (automation)
+- `library.import` and the MCP import tool take `importAnyway`: the files named there are imported although the library
+  already has a photo with the same content, each as a photo of its own, as Photo ▸ Duplicate makes. Later imports
+  still name the library's photo as the match. A move copies such a file and keeps the original where it was. A file
+  that is the library photo's own file under another name (a link, another spelling of its path) is never imported a
+  second time, and a match in Recently Deleted follows the Recently Deleted choice as before (part of #1401). The
+  import review gets its tick for this later.
+
 ### A folder made with New Folder on Disk… appears in Folders at once
 - Right-click a folder, choose New Folder on Disk…, name it and Create: the new folder now has its own row in Folders
   straight away, with 0 photos, and the sidebar scrolls to it (it is not chosen, so the photos you selected to move

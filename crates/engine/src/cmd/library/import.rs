@@ -152,6 +152,7 @@ pub fn import_params(s: &Session, p: &Value) -> Result<ImportRequest> {
         // (only the Lightroom import makes records of duplicates)
         read_duplicates: false,
         recipe: crate::cmd::recipe_param(p, "library.import")?,
+        import_anyway: strs(p, "importAnyway").into_iter().collect(),
     };
     // (here, not only when the import starts: the dialog creates a new album after this check)
     if let Some(e) = crate::import::backup_refusal(s, &opts) {

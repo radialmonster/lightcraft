@@ -35,6 +35,7 @@ use serde::{Deserialize, Serialize};
 use crate::Session;
 use crate::media::ProbeInfo;
 
+mod anyway;
 mod auto_read;
 pub(crate) mod claims;
 mod commit;

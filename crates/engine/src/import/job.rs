@@ -48,6 +48,8 @@ pub struct ImportJob {
     local_files: HashMap<String, (u64, String)>,
     /// content hash → the photo that has it (`None`: a file earlier in this import)
     pub(super) by_hash: HashMap<String, Option<PhotoId>>,
+    /// [`ImportOptions::import_anyway`] and the files a chosen one must not be.
+    anyway: super::anyway::Anyway,
     /// The deleted photos a Restore import can bring back, with the path and content each had.
     /// Filled by [`ImportJob::look_up_library`], on the thread that prepares the files.
     restore_sources: HashMap<PhotoId, RestoreSource>,
@@ -124,6 +126,8 @@ pub struct Prepared {
     pub(super) start: Option<std::sync::Arc<super::defaults::StartDefaults>>,
     /// [`ImportOptions::temporary_sources`]: the files imported from are downloads the import removes itself.
     pub(super) temporary_sources: bool,
+    /// The files of [`ImportOptions::import_anyway`] that go on as photos of their own (by the path imported from).
+    pub(super) anyway: std::collections::HashSet<String>,
 }
 
 /// A hash read on the worker, bound to the file that supplied it.
@@ -1186,6 +1190,7 @@ impl ImportJob {
         let auto_reader = super::auto_read::AutoReader::new(s, &opts);
         let scan_reader = super::negative_read::ScanReader::new(s, &opts);
         let header_probe = if opts.headers_only && mode == ImportMode::Add { s.media.header_probe.clone() } else { None };
+        let anyway = super::anyway::Anyway::new(&opts.import_anyway);
         Ok(ImportJob {
             seq: Some(opts.rename_start.max(1)),
             opts,
@@ -1198,6 +1203,7 @@ impl ImportJob {
             by_path: HashMap::new(),
             local_files: HashMap::new(),
             by_hash: HashMap::new(),
+            anyway,
             restore_sources: HashMap::new(),
             restore_index: None,
             probe: s.media.file_probe.clone(),
@@ -1291,6 +1297,7 @@ impl ImportJob {
         let (library, fresh) = self.library.take()?;
         let mut trashed = std::collections::HashSet::new();
         for p in library.photos() {
+            self.anyway.note_library(p);
             // a trashed photo is replaced by a fresh import, so it doesn't count as a duplicate
             if p.deleted && fresh {
                 if !self.cache.is_empty()
@@ -1635,6 +1642,17 @@ impl ImportJob {
                     }
                 }
             }
+            // chosen to be imported anyway: a photo of its own (the library's photo keeps the content; a browsed file
+            // keeps its own record)
+            let anyway =
+                !changed.contains_key(&path) && duplicate_of.as_ref().is_some_and(|(hash, existing)| self.anyway.lets_in(&path, hash, *existing));
+            if anyway {
+                duplicate_of = None;
+                out.anyway.insert(path.clone());
+            }
+            if duplicate_of.is_none() {
+                self.anyway.note_arrived(info.content_hash.as_ref(), &path);
+            }
             // a browsed file replaced since it was browsed, and not a copy of what the library has: its record takes what the
             // file is now (size, dimensions, content) as it joins the library
             if duplicate_of.is_none()
@@ -1717,11 +1735,15 @@ impl ImportJob {
                         let previous = watch.previous(&path).filter(|old| !matches!(self.by_path.get(&old.stored), Some((_, false, _))));
                         let calendar = matches!(opts.organize, super::Organize::ByDay | super::Organize::ByMonth | super::Organize::YearMonth);
                         How::Watched { previous, calendar }
-                    } else if mode == ImportMode::Move && !crate::import_move::is_symlink(Path::new(&path)) {
+                    } else if mode == ImportMode::Move && !anyway && !crate::import_move::is_symlink(Path::new(&path)) {
                         How::Place { name: name.unwrap_or(own), owns_stem: stems.owns(&path) }
                     } else {
                         if mode == ImportMode::Move {
-                            let reason = "a symbolic link: the file it points to was copied, the link and its target stay";
+                            let reason = if anyway {
+                                "imported anyway although its content was already there: copied, the original stays"
+                            } else {
+                                "a symbolic link: the file it points to was copied, the link and its target stay"
+                            };
                             plan.slots.push(Slot::Item(PreparedItem::Kept(Kept { path: path.clone(), reason: reason.into() })));
                         }
                         How::Copy { name }
@@ -2075,7 +2097,9 @@ impl ImportJob {
         let known: std::collections::HashSet<&str> = files
             .iter()
             .zip(probed)
-            .filter(|(_, p)| skipped && p.as_ref().is_ok_and(|i| i.content_hash.as_ref().is_some_and(|h| self.by_hash.contains_key(h))))
+            .filter(|(f, p)| {
+                skipped && !self.anyway.chose(f) && p.as_ref().is_ok_and(|i| i.content_hash.as_ref().is_some_and(|h| self.by_hash.contains_key(h)))
+            })
             .map(|(f, _)| f.as_str())
             .collect();
         // (a file that failed to probe has no sidecar to look for)

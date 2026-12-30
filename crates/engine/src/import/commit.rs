@@ -951,6 +951,8 @@ struct TransferBatch<'a> {
     cleanup: ImportCleanup,
     checks: &'a HashMap<PhotoId, RestoreCheck>,
     regenerate: &'a HashMap<String, PhotoId>,
+    /// [`Prepared::anyway`]: new photos although the library has their content, never matched to it again.
+    anyway: &'a std::collections::HashSet<String>,
 }
 
 impl TransferBatch<'_> {
@@ -973,7 +975,7 @@ impl TransferBatch<'_> {
             PreparedItem::Ready(r) if invalid_generated_output(&r) => {
                 PreparedItem::Failed(r.path, format!("the converted output at {} changed before import", r.stored))
             }
-            PreparedItem::Ready(r) if !opts.local => {
+            PreparedItem::Ready(r) if !opts.local && !self.anyway.contains(&r.path) => {
                 let (path, stored, backup) = (r.path.clone(), r.stored.clone(), r.backup.clone());
                 if let Some(id) = restore_regenerated(s, &r, self.regenerate, &self.owners, &self.restored, ops) {
                     self.restored.insert(id);
@@ -1083,6 +1085,7 @@ pub fn commit_batch(
         cleanup: ImportCleanup::default(),
         checks: &prepared.restore_checks,
         regenerate: &prepared.regenerate,
+        anyway: &prepared.anyway,
     };
     // Fresh: trashed photos a new import replaces (by content or by file), each removed once
     let (trash_hash, trash_path) = fresh_replacement_targets(s, opts.on_deleted);
@@ -1169,7 +1172,10 @@ pub fn commit_batch(
                 let backed_up = note_backup(&mut report, &path, &stored, backup);
                 placed.extend(pl.map(|p| (p, backed_up)));
                 let id = s.catalog.alloc_photo_id();
-                for h in info.content_hash.iter().chain(&input_hash) {
+                // imported anyway: the photo with this content stays the one duplicates name, and this one gets the
+                // content form of Photo ▸ Duplicate
+                let anyway = batch.anyway.contains(&path);
+                for h in info.content_hash.iter().chain(&input_hash).filter(|_| !anyway) {
                     batch.owners.insert(h.clone(), id);
                 }
                 for old in info.content_hash.iter().chain(&input_hash).filter_map(|h| trash_hash.get(h)).chain(trash_path.get(&stored)) {
@@ -1186,7 +1192,7 @@ pub fn commit_batch(
                 p.file_size = info.file_size;
                 p.as_shot_wb = info.as_shot_wb;
                 p.dng_origin = input_hash.zip(info.content_hash.clone()).map(Box::new);
-                p.content_hash = info.content_hash;
+                p.content_hash = info.content_hash.map(|h| if anyway { format!("{h}:dup{}", id.0) } else { h });
                 p.embedded_lens = info.embedded_lens.map(Box::new);
                 p.proraw_local_tone = info.proraw_local_tone;
                 p.set_preview_only(info.preview_only.clone());

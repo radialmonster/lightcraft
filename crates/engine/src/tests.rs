@@ -47,6 +47,7 @@ mod ids_params;
 #[cfg(not(target_arch = "wasm32"))]
 mod immich;
 mod import;
+mod import_anyway;
 mod import_move;
 mod interaction;
 mod invalidation;
